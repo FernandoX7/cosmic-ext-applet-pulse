@@ -99,6 +99,10 @@ ZBUS_TABLE_HEADER_PATTERN = re.compile(
     re.MULTILINE,
 )
 
+TELEMETRY_SUBPROCESS_PATTERN = re.compile(
+    r"\b(?:(?:std|tokio)::process::Command|Command::new)\b"
+)
+
 
 def detect_harness(payload: dict[str, Any]) -> tuple[str, str, Any]:
     """Return (harness, tool_name, tool_args)."""
@@ -296,6 +300,63 @@ def check_cargo_toml(text: str) -> str | None:
     return None
 
 
+def strip_rust_line_comments(text: str) -> str:
+    """Remove Rust line comments (// ...) outside double-quoted strings."""
+    out_lines: list[str] = []
+    for line in text.splitlines():
+        in_double = False
+        escaped = False
+        cut = len(line)
+        idx = 0
+        while idx < len(line):
+            ch = line[idx]
+            if escaped:
+                escaped = False
+                idx += 1
+                continue
+            if ch == "\\" and in_double:
+                escaped = True
+                idx += 1
+                continue
+            if ch == '"':
+                in_double = not in_double
+            elif (
+                ch == "/"
+                and not in_double
+                and idx + 1 < len(line)
+                and line[idx + 1] == "/"
+            ):
+                cut = idx
+                break
+            idx += 1
+        out_lines.append(line[:cut])
+    return "\n".join(out_lines)
+
+
+def check_telemetry_subprocess(path: str, text: str) -> str | None:
+    """Forbid subprocess spawning in crates/pulse-telemetry while allowing applet System Monitor launch."""
+    norm = path.replace("\\", "/")
+    is_telemetry_rs = (
+        norm.endswith(".rs")
+        and (
+            norm.startswith("crates/pulse-telemetry/")
+            or "/crates/pulse-telemetry/" in norm
+        )
+    )
+    if not is_telemetry_rs:
+        return None
+
+    clean = strip_rust_line_comments(text)
+    if TELEMETRY_SUBPROCESS_PATTERN.search(clean):
+        return (
+            "Policy violation: spawning subprocesses (Command) is strictly forbidden in "
+            "crates/pulse-telemetry (telemetry collection must stay 100% read-only in-process; "
+            "only user-clicked cosmic-monitor / flatpak-spawn launch in crates/cosmic-ext-applet-pulse "
+            "is permitted)."
+        )
+    return None
+
+
 def check_secrets(path: str, text: str) -> str | None:
     """Block writing secrets or .env credential files."""
     base = os.path.basename(path)
@@ -480,7 +541,12 @@ def evaluate(payload: dict[str, Any]) -> tuple[str, bool, str]:
             if err:
                 return (harness, False, err)
 
-        # 3. Block secrets and .env writes
+        # 3. Block subprocess spawning in crates/pulse-telemetry (applet System Monitor launch allowed)
+        subproc_err = check_telemetry_subprocess(path, text)
+        if subproc_err:
+            return (harness, False, subproc_err)
+
+        # 4. Block secrets and .env writes
         secret_err = check_secrets(path, text)
         if secret_err:
             return (harness, False, secret_err)

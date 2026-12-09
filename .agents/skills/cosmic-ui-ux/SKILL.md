@@ -19,7 +19,7 @@ Use this runbook when designing or auditing Pulse's visual interface and assets.
 ## 2. Theme Coherence & Typography
 
 - Use `libcosmic` semantic text styles (`widget::text::title4`, `body`, `caption`) and spacing tokens (`theme.cosmic().space_*`) rather than hardcoded pixel colors or magic light/dark hex values.
-- Use crisp, scannable layouts inside the 360 px COSMIC popup width (`popup_container`): concise labels on the left, aligned numeric readouts on the right, dividers between sensor groups.
+- Use crisp, scannable layouts inside Pulse's widened `440 px` (`420–460 px` overridden `popup_container` / `size_limits`) COSMIC popover width: Frosted-Glass-safe translucent bento cards (`cosmic.background(theme.transparent).component.*`), aligned numeric readouts, and clear dividers between sensor groups.
 - Provide clear fallback states (`sampling…`, `unavailable`, `none detected`) instead of blank rows or flickering layouts.
 
 ## 3. Clean-Room Symbolic Assets

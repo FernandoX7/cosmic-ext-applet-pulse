@@ -279,6 +279,63 @@ class GuardPolyglotTests(unittest.TestCase):
         )
         self.assertEqual(res.returncode, 0, res.stderr)
 
+    # --- Telemetry zero-subprocess vs applet System Monitor launch ---
+
+    def test_blocks_subprocess_in_pulse_telemetry_crate(self) -> None:
+        for snippet in (
+            'let _ = std::process::Command::new("sensors").output();',
+            'use tokio::process::Command;\nfn poll() { let _ = Command::new("lsblk"); }',
+        ):
+            payload = {
+                "hookEventName": "PreToolUse",
+                "toolCall": {
+                    "id": "call_tel_subproc",
+                    "name": "edit_file",
+                    "args": {
+                        "Path": "crates/pulse-telemetry/src/hwmon.rs",
+                        "Replacement": snippet,
+                    },
+                },
+            }
+            res = run_guard(payload)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            out = json.loads(res.stdout)
+            self.assertEqual(out["decision"], "deny")
+            self.assertIn("pulse-telemetry", out["reason"])
+
+        # Doc comments referencing Command in pulse-telemetry must still be allowed.
+        doc_payload = {
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Edit",
+            "tool_input": {
+                "file_path": "crates/pulse-telemetry/src/lib.rs",
+                "new_string": "//! Never spawn std::process::Command in telemetry collectors.\n",
+            },
+        }
+        res_doc = run_guard(doc_payload)
+        self.assertEqual(res_doc.returncode, 0, res_doc.stderr)
+
+    def test_allows_system_monitor_launch_in_applet_crate(self) -> None:
+        for snippet in (
+            'let _ = std::process::Command::new("cosmic-monitor").spawn();',
+            'let _ = std::process::Command::new("flatpak-spawn").args(["--host", "cosmic-monitor"]).spawn();',
+        ):
+            payload = {
+                "hookEventName": "PreToolUse",
+                "toolCall": {
+                    "id": "call_applet_launch",
+                    "name": "edit_file",
+                    "args": {
+                        "Path": "crates/cosmic-ext-applet-pulse/src/applet.rs",
+                        "Replacement": snippet,
+                    },
+                },
+            }
+            res = run_guard(payload)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            out = json.loads(res.stdout)
+            self.assertEqual(out["decision"], "allow")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

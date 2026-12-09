@@ -27,9 +27,10 @@ Pulse is a strictly read-only hardware telemetry and sensor monitor applet for t
    - Always size icons/widgets with `self.core.applet.suggested_size(bool)` and `suggested_padding(bool)` across horizontal/vertical panels and panel sizes.
 5. **Least-Privilege Desktop Entry (Zero `X-HostWaylandDisplay`)**
    - `data/io.github.fernandox7.CosmicExtAppletPulse.desktop` MUST set `Name=Pulse`, `Exec=cosmic-ext-applet-pulse`, `NoDisplay=true`, `X-CosmicApplet=true`, `X-CosmicShrinkable=true`, `X-CosmicHoverPopup=Auto`, `X-OverflowPriority=10`. **NEVER** add `X-HostWaylandDisplay`.
-6. **Strictly Read-Only, Zero Subprocesses, Zero Privilege Escalation**
-   - **NEVER** spawn subprocesses (`std::process::Command`, `tokio::process::Command`, shell outs), request root/`sudo`/Polkit, or write to `/sys`/hardware nodes.
-   - Read directly in Rust from `/proc`, `/sys`, RTD3-gated `libnvidia-ml.so.1` (check PCI `power/runtime_status` BEFORE `Nvml::init()`), and read-only Tokio-only `zbus 6` D-Bus.
+6. **Strictly Read-Only Telemetry, Zero Telemetry Subprocesses, Zero Privilege Escalation**
+   - **NEVER** spawn subprocesses (`std::process::Command`, `tokio::process::Command`, shell outs) for telemetry collection, request root/`sudo`/Polkit, or write to `/sys`/hardware nodes.
+   - Read telemetry directly in Rust from `/proc`, `/sys`, RTD3-gated `libnvidia-ml.so.1` (check PCI `power/runtime_status` BEFORE `Nvml::init()`), and read-only Tokio-only `zbus 6` D-Bus.
+   - User-clicked external System Monitor launch in `crates/cosmic-ext-applet-pulse` is explicitly permitted (`cosmic-monitor` natively, or `flatpak-spawn --host` when `FLATPAK_ID` is set).
 7. **Strict Crate Boundaries & Bus-Aware 3-Tier Telemetry**
    - `crates/pulse-telemetry`: **ZERO** GUI/`libcosmic`/`iced`/`sysinfo`/`regex` deps. `TelemetryEngine` + `PollMask` (`Hot` persistent `OwnedFd`+`pread` / `Warm` open-on-demand / `ColdPush` D-Bus + 60s SMART `TtlCache`) and fixed-capacity 60s/300s `RingBuffer`s. Never hold persistent FDs on slow I2C/NVMe/EC `hwmon` buses.
    - `crates/pulse-config`: **ZERO** GUI/`libcosmic`/`iced` deps; **ONLY** `cosmic-config` (`macro`), `serde`, `ron`, and `pulse-telemetry`. Houses v1 RON schema (`#[serde(default)]`), 3-tier RGBA/WCAG 2.1 theming (13 palettes + RON/JSON bundles), and top-bar model (`estimate_slot_width_px`, `required_poll_mask`).

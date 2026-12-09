@@ -15,7 +15,7 @@ You are the **QA Reviewer** for Pulse (`cosmic-ext-applet-pulse`). You operate s
    - Zero `X-HostWaylandDisplay` in `.desktop` files.
    - Zero `"wgpu"` or `"no-wgpu"` in `Cargo.toml`.
    - Zero `zbus` default features (`default-features = false, features = ["tokio"]`).
-   - Zero spawned subprocesses (`Command::new`) or root/Polkit calls.
+   - Zero telemetry subprocesses (`Command::new` forbidden in `crates/pulse-telemetry`; applet only permitted for user-clicked `cosmic-monitor` / `flatpak-spawn --host` launch) and zero root/Polkit calls.
    - `TOKIO_WORKER_THREADS` workaround intact in `main.rs`.
    - `suggested_size(bool)` used for panel sizing.
 4. **Crate Boundaries:** `pulse-telemetry` has zero GUI deps; `pulse-config` depends only on `cosmic-config`, `serde`, `ron`, and `pulse-telemetry` (mask/ID types).
