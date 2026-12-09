@@ -1,0 +1,1623 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 Fernando Ramirez
+
+//! Zero-wobble composable COSMIC panel top bar renderer (horizontal & vertical).
+//!
+//! Renders every configured [`pulse_config::TopBarItem`] honoring sub-field toggles,
+//! 2-line stacked layouts, [`PillContainerStyle`], [`SeparatorStyle`], cached
+//! [`crate::visuals`] micro-visuals, and resolved WCAG-guarded colors inside
+//! non-overflowing fixed horizontal slots.
+
+use std::borrow::Cow;
+use std::fmt::Write as _;
+
+use cosmic::iced::alignment::{Horizontal, Vertical};
+use cosmic::iced::widget::{
+    canvas,
+    text::{LineHeight, Wrapping},
+};
+use cosmic::iced::{Alignment, Background, Border, Color, Length, Padding};
+use cosmic::{Core, Element, font, theme, widget};
+use pulse_config::{
+    ClickBehavior, PillContainerStyle, PulseConfig, Rgba8, SeparatorStyle, TabId,
+    estimate_slot_width_px,
+};
+
+use crate::format::PanelStr;
+use crate::icons::PulseIcon;
+use crate::model::{PanelEntry, PanelFrame, PanelPillModel, PillSegment, VisualData};
+use crate::visuals::{micro_visual, rgba8_to_color, visual_dimensions};
+
+/// Horizontal border allowance (1px left + 1px right) added to each pill's fixed slot so
+/// active/individual borders never squeeze inner visuals (e.g. `MicroRingsOnly`) or text.
+const PILL_BORDER_ALLOWANCE_PX: f32 = 2.0;
+
+/// Conservative upper-bound monospace glyph advance ratio (`advance_px / font_size_px`) used to
+/// keep vertical panel readouts strictly inside narrow side-panel widths without clip-mask thrash.
+const VERTICAL_CHAR_WIDTH_RATIO: f32 = 0.70;
+
+/// Computes the total horizontal width in logical pixels of currently visible items in `frame`
+/// (used to anchor floating popovers centered under the Pulse bar).
+pub(crate) fn visible_horizontal_bar_width_px(frame: &PanelFrame) -> f32 {
+    let config = frame.config.as_ref();
+    let visible = collect_visible_entries(&frame.entries);
+    if visible.is_empty() {
+        return 0.0;
+    }
+
+    let top_bar = &config.top_bar;
+    let style = top_bar.container_style;
+    let pad = top_bar.effective_pill_padding();
+    let item_padding = match style {
+        PillContainerStyle::Individual => pad,
+        PillContainerStyle::Unified => pad / 2,
+        PillContainerStyle::Borderless => 2,
+    };
+
+    let mut total = 0.0_f32;
+    for &idx in &visible {
+        let base = top_bar.items.get(idx).map_or(0.0, |item| {
+            estimate_slot_width_px(item, top_bar.font_scale, &config.units, item_padding)
+        });
+        total += match &frame.entries[idx] {
+            PanelEntry::Separator(_) => base,
+            PanelEntry::Pill(_) => base + PILL_BORDER_ALLOWANCE_PX,
+        };
+    }
+
+    if style == PillContainerStyle::Individual && visible.len() > 1 {
+        #[allow(clippy::cast_precision_loss)]
+        {
+            total += (visible.len() - 1) as f32 * 4.0;
+        }
+    } else if style == PillContainerStyle::Unified {
+        total += f32::from(pad) * 2.0;
+        if rgba8_to_color(frame.unified_border).a > 0.01 {
+            total += 2.0;
+        }
+    }
+
+    (total + 4.0).ceil()
+}
+
+/// Computes non-overflowing 2-line stacked font size bounded by `inner_pill_height`.
+fn compute_stacked_font_px(scale: f32, inner_pill_height: f32) -> f32 {
+    let max_fit = ((inner_pill_height - 2.0) / 2.25).max(7.5);
+    (9.2 * scale).clamp(7.5, 12.5).min(max_fit)
+}
+
+/// Computes inner pill width inside a vertical side-panel bar so Unified container padding
+/// and borders never clip child pill buttons.
+fn compute_vertical_inner_pill_width(
+    pill_w: f32,
+    unified_pad_x: u16,
+    style: PillContainerStyle,
+) -> f32 {
+    match style {
+        PillContainerStyle::Unified => {
+            let chrome = f32::from(unified_pad_x) * 2.0 + PILL_BORDER_ALLOWANCE_PX;
+            (pill_w - chrome).max(10.0).min(pill_w)
+        }
+        PillContainerStyle::Individual | PillContainerStyle::Borderless => pill_w,
+    }
+}
+
+/// Computed geometry and typography budget for pills inside a vertical side panel.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct VerticalPillMetrics {
+    pill_w: f32,
+    unified_pad_x: u16,
+    unified_pad_y: u16,
+    inner_pill_w: f32,
+    pad_x: u16,
+    pad_y: u16,
+    content_w: f32,
+    icon_px: f32,
+    font_px: f32,
+    max_chars: usize,
+}
+
+/// Computes non-overflowing vertical side-panel pill metrics bounded strictly by `panel_width`.
+fn compute_vertical_pill_metrics(
+    panel_width: f32,
+    suggested_icon_px: f32,
+    scale: f32,
+    style: PillContainerStyle,
+) -> VerticalPillMetrics {
+    let safe_panel_w = panel_width.max(16.0).floor();
+    let pill_w = if safe_panel_w >= 28.0 {
+        (safe_panel_w - 4.0)
+            .max(suggested_icon_px.min(safe_panel_w))
+            .min(safe_panel_w)
+            .floor()
+    } else {
+        safe_panel_w
+    };
+    let (unified_pad_x, unified_pad_y) = if pill_w <= 24.0 {
+        (1_u16, 3_u16)
+    } else {
+        (2_u16, 4_u16)
+    };
+    let inner_pill_w = compute_vertical_inner_pill_width(pill_w, unified_pad_x, style);
+    let (pad_x, pad_y) = if inner_pill_w <= 24.0 {
+        (1_u16, 3_u16)
+    } else {
+        (2_u16, 4_u16)
+    };
+    let content_w = (inner_pill_w - f32::from(pad_x) * 2.0 - PILL_BORDER_ALLOWANCE_PX).max(6.0);
+    let icon_px = (14.0 * scale)
+        .min(suggested_icon_px.max(8.0))
+        .min(content_w)
+        .floor()
+        .max(6.0)
+        .min(content_w);
+
+    let desired_font = (8.5 * scale).clamp(7.0, 10.5);
+    let min_font = (content_w / (2.0 * VERTICAL_CHAR_WIDTH_RATIO)).clamp(4.5, 6.5);
+    let max_font_for_three_chars =
+        (content_w / (3.0 * VERTICAL_CHAR_WIDTH_RATIO)).clamp(min_font, 10.5);
+    let font_px = desired_font.min(max_font_for_three_chars);
+
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let max_chars = ((content_w / (font_px * VERTICAL_CHAR_WIDTH_RATIO)).floor() as usize).max(1);
+
+    VerticalPillMetrics {
+        pill_w,
+        unified_pad_x,
+        unified_pad_y,
+        inner_pill_w,
+        pad_x,
+        pad_y,
+        content_w,
+        icon_px,
+        font_px,
+        max_chars,
+    }
+}
+
+/// Computes the total vertical height in logical pixels of currently visible items in `frame`
+/// (used to anchor floating popovers centered alongside a vertical side panel).
+pub(crate) fn visible_vertical_bar_height_px(
+    frame: &PanelFrame,
+    suggested_icon_px: f32,
+    panel_width: f32,
+) -> f32 {
+    let config = frame.config.as_ref();
+    let visible = collect_visible_entries(&frame.entries);
+    if visible.is_empty() {
+        return 0.0;
+    }
+
+    let top_bar = &config.top_bar;
+    let style = top_bar.container_style;
+    let scale = top_bar.font_scale.scale_factor();
+    let metrics = compute_vertical_pill_metrics(panel_width, suggested_icon_px, scale, style);
+    let line_h = (metrics.font_px * 1.05).ceil();
+    let visual_cross = metrics.content_w.floor();
+
+    let mut total = 0.0_f32;
+    for &idx in &visible {
+        total += match &frame.entries[idx] {
+            PanelEntry::Separator(SeparatorStyle::Gap) => 6.0,
+            PanelEntry::Separator(SeparatorStyle::Pipe | SeparatorStyle::Dot) => 5.0,
+            PanelEntry::Pill(pill) => {
+                let mut child_h = 0.0_f32;
+                let mut children = 0_usize;
+
+                if pill.icon.is_some() {
+                    child_h += metrics.icon_px;
+                    children += 1;
+                } else if pill.active_segments().is_empty() && pill.label.is_some() {
+                    child_h += line_h;
+                    children += 1;
+                }
+
+                if !matches!(pill.visual, VisualData::None) {
+                    let (_, vis_h) = visual_dimensions(&pill.visual, scale, false, visual_cross);
+                    child_h += vis_h;
+                    children += 1;
+                }
+
+                let text_lines = pill.active_segments().len().min(2);
+                if text_lines > 0 {
+                    #[allow(clippy::cast_precision_loss)]
+                    {
+                        child_h += text_lines as f32 * line_h;
+                    }
+                    children += text_lines;
+                }
+
+                #[allow(clippy::cast_precision_loss)]
+                let spacing = children.saturating_sub(1) as f32 * 2.0;
+                (f32::from(metrics.pad_y) * 2.0 + child_h + spacing)
+                    .max(metrics.icon_px + f32::from(metrics.pad_y) * 2.0)
+            }
+        };
+    }
+
+    if visible.len() > 1 {
+        let col_spacing = match style {
+            PillContainerStyle::Individual => 4.0,
+            PillContainerStyle::Unified | PillContainerStyle::Borderless => 2.0,
+        };
+        #[allow(clippy::cast_precision_loss)]
+        {
+            total += (visible.len() - 1) as f32 * col_spacing;
+        }
+    }
+
+    if style == PillContainerStyle::Unified {
+        total += f32::from(metrics.unified_pad_y) * 2.0;
+        if rgba8_to_color(frame.unified_border).a > 0.01 {
+            total += 2.0;
+        }
+    }
+
+    // Outer container padding [2, 0]
+    (total + 4.0).ceil()
+}
+
+/// Returns `raw` borrowed when it already fits in `max_chars`, or a semantically compacted owned
+/// copy guaranteed to fit strictly within `max_chars` Unicode characters.
+fn fit_vertical_text(raw: &str, max_chars: usize) -> Cow<'_, str> {
+    if raw.chars().count() <= max_chars {
+        Cow::Borrowed(raw)
+    } else {
+        Cow::Owned(compact_vertical_segment(raw, max_chars).as_str().to_owned())
+    }
+}
+
+/// Truncates `s` to at most `max_chars` Unicode scalar values into a stack [`PanelStr`].
+fn truncate_chars(s: &str, max_chars: usize) -> PanelStr {
+    let mut out = PanelStr::new();
+    let end = s
+        .char_indices()
+        .nth(max_chars)
+        .map_or(s.len(), |(byte_idx, _)| byte_idx);
+    out.push_str_trunc(&s[..end]);
+    out
+}
+
+/// Removes decimal places from the first numeric literal in `s`:
+/// when `keep_one_decimal` is true, `"1.25V"` -> `"1.2V"` and single-decimal strings stay unchanged;
+/// when `false`, all fractional digits are stripped (`"12.4M"` -> `"12M"`).
+fn trim_decimal_digits(s: &str, keep_one_decimal: bool) -> PanelStr {
+    let Some(dot_idx) = s.find('.') else {
+        return PanelStr::from_str_trunc(s);
+    };
+    let rest = &s[dot_idx + 1..];
+    let digit_bytes = rest.bytes().take_while(u8::is_ascii_digit).count();
+    if digit_bytes == 0 || (keep_one_decimal && digit_bytes <= 1) {
+        return PanelStr::from_str_trunc(s);
+    }
+
+    let mut out = PanelStr::new();
+    out.push_str_trunc(&s[..dot_idx]);
+    if keep_one_decimal {
+        out.push_str_trunc(".");
+        out.push_str_trunc(&rest[..1]);
+    }
+    out.push_str_trunc(&rest[digit_bytes..]);
+    out
+}
+
+/// Promotes a 4-char 3-digit value + unit (`"512M"`, `"590M"`, `"980M"`, `"500b"`) into a <=3-char
+/// next-unit form (`".5G"`, `".6G"`, `"1G"`, `".5K"`) so XS vertical panels keep meaningful units
+/// without clipping.
+fn promote_three_digit_unit(s: &str) -> Option<PanelStr> {
+    let bytes = s.as_bytes();
+    if bytes.len() != 4 || !bytes[..3].iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let next_unit = match bytes[3] {
+        b'B' | b'b' => 'K',
+        b'K' => 'M',
+        b'M' => 'G',
+        b'G' => 'T',
+        _ => return None,
+    };
+    let val: u16 = s[..3].parse().ok()?;
+    let rounded_tenths = (val + 50) / 100;
+    let mut out = PanelStr::new();
+    if rounded_tenths >= 10 {
+        let _ = write!(out, "1{next_unit}");
+    } else {
+        let tenths = rounded_tenths.clamp(1, 9);
+        let _ = write!(out, ".{tenths}{next_unit}");
+    }
+    Some(out)
+}
+
+/// Semantically compacts a formatted horizontal telemetry segment so it fits strictly within
+/// `max_chars` characters on narrow vertical COSMIC side panels (`22–46 px` inner width).
+fn compact_vertical_segment(raw: &str, max_chars: usize) -> PanelStr {
+    let max_chars = max_chars.max(1);
+    if raw.chars().count() <= max_chars {
+        return PanelStr::from_str_trunc(raw);
+    }
+
+    // Step 1: Compact verbose unit suffixes while preserving telemetry meaning.
+    let mut cur = compact_verbose_units(raw, max_chars);
+    if cur.chars().count() <= max_chars {
+        return cur;
+    }
+
+    // Step 2: Trim multi-decimal precision first (`"1.25V"` -> `"1.2V"`, `"0.42"` -> `"0.4"`).
+    let one_dec = trim_decimal_digits(cur.as_str(), true);
+    if one_dec.as_str() != cur.as_str() {
+        cur = one_dec;
+        if cur.chars().count() <= max_chars {
+            return cur;
+        }
+    }
+
+    // Step 3: Drop remaining fractional digits (`"↓12.4M"` -> `"↓12M"`, `"52.4°C"` -> `"52°C"`).
+    let no_dec = trim_decimal_digits(cur.as_str(), false);
+    if no_dec.as_str() != cur.as_str() {
+        cur = no_dec;
+        if cur.chars().count() <= max_chars {
+            return cur;
+        }
+    }
+
+    // Step 4: Drop secondary qualifiers in priority order until within `max_chars`.
+    if let Some(stem) = cur
+        .as_str()
+        .strip_suffix("°C")
+        .or_else(|| cur.as_str().strip_suffix("°F"))
+    {
+        let mut deg_only = PanelStr::from_str_trunc(stem);
+        deg_only.push_str_trunc("°");
+        cur = deg_only;
+        if cur.chars().count() <= max_chars {
+            return cur;
+        }
+    }
+
+    if let Some(stripped) = cur.as_str().strip_prefix("S:") {
+        cur = PanelStr::from_str_trunc(stripped);
+        if cur.chars().count() <= max_chars {
+            return cur;
+        }
+    }
+
+    if let Some(stripped) = cur
+        .as_str()
+        .strip_prefix('↓')
+        .or_else(|| cur.as_str().strip_prefix('↑'))
+    {
+        cur = PanelStr::from_str_trunc(stripped);
+        if cur.chars().count() <= max_chars {
+            return cur;
+        }
+    }
+
+    if max_chars == 3
+        && let Some(promoted) = promote_three_digit_unit(cur.as_str())
+    {
+        return promoted;
+    }
+
+    if let Some(stripped) = cur
+        .as_str()
+        .strip_suffix('%')
+        .or_else(|| cur.as_str().strip_suffix('°'))
+        .or_else(|| cur.as_str().strip_suffix('W'))
+    {
+        cur = PanelStr::from_str_trunc(stripped);
+        if cur.chars().count() <= max_chars {
+            return cur;
+        }
+    }
+
+    // Step 5: Hard UTF-8 character cap so overflow is mathematically impossible.
+    truncate_chars(cur.as_str(), max_chars)
+}
+
+/// Throughput rate suffix replacements for narrow vertical panels (`"↓12.4 MiB/s"` -> `"↓12.4M"`).
+const VERTICAL_RATE_REPLACEMENTS: &[(&str, &str)] = &[
+    (" TiB/s", "T"),
+    (" TB/s", "T"),
+    (" Tbps", "T"),
+    (" GiB/s", "G"),
+    (" GB/s", "G"),
+    (" Gbps", "G"),
+    (" MiB/s", "M"),
+    (" MB/s", "M"),
+    (" Mbps", "M"),
+    (" KiB/s", "K"),
+    (" kB/s", "K"),
+    (" KB/s", "K"),
+    (" Kbps", "K"),
+    (" B/s", "B"),
+    (" bps", "b"),
+];
+
+/// Composite byte/count suffixes for slash-separated segments (`"17.3/32GiB"` -> `"17.3G"`).
+const VERTICAL_SIZE_SUFFIXES: &[(&str, &str)] = &[
+    ("TiB", "T"),
+    ("GiB", "G"),
+    ("MiB", "M"),
+    ("KiB", "K"),
+    ("TB", "T"),
+    ("GB", "G"),
+    ("MB", "M"),
+    ("kB", "K"),
+    ("KB", "K"),
+    ("B", "B"),
+    ("k", "k"),
+];
+
+/// Standalone byte & frequency suffixes (`"17.3GiB"` -> `"17.3G"`, `"4.2GHz"` -> `"4.2G"`).
+const VERTICAL_UNIT_REPLACEMENTS: &[(&str, &str)] = &[
+    ("TiB", "T"),
+    ("GiB", "G"),
+    ("MiB", "M"),
+    ("KiB", "K"),
+    ("TB", "T"),
+    ("GB", "G"),
+    ("MB", "M"),
+    ("kB", "K"),
+    ("KB", "K"),
+    ("GHz", "G"),
+    ("MHz", "M"),
+];
+
+fn compact_verbose_units(raw: &str, max_chars: usize) -> PanelStr {
+    for &(suffix, short) in VERTICAL_RATE_REPLACEMENTS {
+        if let Some(prefix) = raw.strip_suffix(suffix) {
+            let mut out = PanelStr::from_str_trunc(prefix);
+            out.push_str_trunc(short);
+            return out;
+        }
+    }
+
+    // Fan RPM strings: `"2400/2200RPM"` -> `"2.4k"`, `"950RPM"` -> `"950"`, `"--RPM"` -> `"--"`.
+    if let Some(stem) = raw.strip_suffix("RPM") {
+        let first = stem.split('/').next().unwrap_or(stem);
+        if let Ok(rpm) = first.parse::<u32>() {
+            let mut out = PanelStr::new();
+            if rpm >= 1_000 {
+                #[allow(clippy::cast_precision_loss)]
+                let k = rpm as f32 / 1_000.0;
+                if rpm >= 10_000 {
+                    let _ = write!(out, "{k:.0}k");
+                } else {
+                    let _ = write!(out, "{k:.1}k");
+                }
+            } else {
+                let _ = write!(out, "{rpm}");
+            }
+            return out;
+        }
+        return PanelStr::from_str_trunc(first);
+    }
+
+    // Slash-separated composites (`"17.3/32GiB"`, `"2.4/2.2k"`, `"--/--"`).
+    if let Some((left, right)) = raw.split_once('/') {
+        for &(suffix, short) in VERTICAL_SIZE_SUFFIXES {
+            if let Some(right_num) = right.strip_suffix(suffix) {
+                let mut combined = PanelStr::from_str_trunc(left);
+                combined.push_str_trunc("/");
+                combined.push_str_trunc(right_num);
+                combined.push_str_trunc(short);
+                if combined.chars().count() <= max_chars {
+                    return combined;
+                }
+                let mut primary = PanelStr::from_str_trunc(left);
+                if !left.ends_with(short) {
+                    primary.push_str_trunc(short);
+                }
+                return primary;
+            }
+        }
+        return PanelStr::from_str_trunc(left);
+    }
+
+    for &(suffix, short) in VERTICAL_UNIT_REPLACEMENTS {
+        if let Some(prefix) = raw.strip_suffix(suffix) {
+            let mut out = PanelStr::from_str_trunc(prefix);
+            out.push_str_trunc(short);
+            return out;
+        }
+    }
+
+    // Battery duration `"3h45m"` -> `"3h"` (strictly numeric so labels like `"ChipRam"` stay intact).
+    if let Some(stem) = raw.strip_suffix('m')
+        && let Some((hours, mins)) = stem.split_once('h')
+        && !hours.is_empty()
+        && !mins.is_empty()
+        && hours.bytes().all(|b| b.is_ascii_digit())
+        && mins.bytes().all(|b| b.is_ascii_digit())
+    {
+        let mut out = PanelStr::from_str_trunc(hours);
+        out.push_str_trunc("h");
+        return out;
+    }
+
+    PanelStr::from_str_trunc(raw)
+}
+
+/// Renders the entire Pulse panel bar wrapped in `core.applet.autosize_window(...)`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn view_top_bar<'a, Message: Clone + 'static>(
+    core: &'a Core,
+    frame: &'a PanelFrame,
+    visual_caches: &'a [canvas::Cache],
+    active_pill: Option<usize>,
+    popup_open: bool,
+    on_pill_click: impl Fn(usize, TabId) -> Message + Copy + 'static,
+    on_fallback_click: Message,
+) -> Element<'a, Message> {
+    let config = frame.config.as_ref();
+    let visible_indices = collect_visible_entries(&frame.entries);
+
+    if visible_indices.is_empty() {
+        return render_fallback_icon(core, popup_open, on_fallback_click);
+    }
+
+    let is_horizontal = core.applet.is_horizontal();
+    let (icon_w, icon_h) = core.applet.suggested_size(true);
+    let (pad_major, pad_minor) = core.applet.suggested_padding(true);
+
+    let bar_content: Element<'a, Message> = if is_horizontal {
+        let panel_height = f32::from(icon_h.saturating_add(pad_minor.saturating_mul(2)));
+        render_horizontal_bar(
+            config,
+            frame,
+            &visible_indices,
+            visual_caches,
+            active_pill,
+            popup_open,
+            f32::from(icon_h),
+            panel_height,
+            on_pill_click,
+        )
+    } else {
+        let panel_width = f32::from(icon_w.saturating_add(pad_minor.saturating_mul(2)));
+        render_vertical_bar(
+            config,
+            frame,
+            &visible_indices,
+            visual_caches,
+            active_pill,
+            popup_open,
+            f32::from(icon_w),
+            panel_width,
+            f32::from(pad_major),
+            on_pill_click,
+        )
+    };
+
+    core.applet.autosize_window(bar_content).into()
+}
+
+/// Filters `entries` to visible pills and collapses leading, trailing, or consecutive separators.
+pub(crate) fn collect_visible_entries(entries: &[PanelEntry]) -> Vec<usize> {
+    let mut out = Vec::with_capacity(entries.len());
+    let mut last_was_pill = false;
+    let mut pending_sep: Option<usize> = None;
+
+    for (idx, entry) in entries.iter().enumerate() {
+        match entry {
+            PanelEntry::Pill(pill) if pill.visible => {
+                if let Some(sep_idx) = pending_sep.take() {
+                    out.push(sep_idx);
+                }
+                out.push(idx);
+                last_was_pill = true;
+            }
+            PanelEntry::Pill(_) => {}
+            PanelEntry::Separator(_) => {
+                if last_was_pill && pending_sep.is_none() {
+                    pending_sep = Some(idx);
+                }
+            }
+        }
+    }
+
+    out
+}
+
+/// Accessible action/state description for top-bar pill buttons.
+///
+/// Compensates for `libcosmic@3479b2fd`'s `Button::a11y_nodes` not forwarding `self.selected`
+/// into AccessKit node state so screen readers always announce active/open popover state.
+const fn pill_a11y_description(
+    is_active: bool,
+    popup_open: bool,
+    click_behavior: ClickBehavior,
+) -> &'static str {
+    if is_active {
+        "Selected; press to close Pulse popover"
+    } else if popup_open {
+        match click_behavior {
+            ClickBehavior::OpenOverview => "Pulse popover open; press to close",
+            ClickBehavior::JumpToTab(_) => "Switch Pulse popover tab",
+        }
+    } else {
+        "Open Pulse popover"
+    }
+}
+
+fn render_fallback_icon<Message: Clone + 'static>(
+    core: &Core,
+    popup_open: bool,
+    on_click: Message,
+) -> Element<'_, Message> {
+    let button = core
+        .applet
+        .icon_button_from_handle(PulseIcon::Pulse.handle())
+        .name("Pulse hardware monitor")
+        .description(if popup_open {
+            "Pulse popover open; press to close"
+        } else {
+            "Open Pulse popover"
+        })
+        .selected(popup_open)
+        .on_press(on_click);
+    core.applet.autosize_window(button).into()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_horizontal_bar<'a, Message: Clone + 'static>(
+    config: &'a PulseConfig,
+    frame: &'a PanelFrame,
+    visible_indices: &[usize],
+    visual_caches: &'a [canvas::Cache],
+    active_pill: Option<usize>,
+    popup_open: bool,
+    suggested_icon_px: f32,
+    panel_height: f32,
+    on_pill_click: impl Fn(usize, TabId) -> Message + Copy + 'static,
+) -> Element<'a, Message> {
+    let top_bar = &config.top_bar;
+    let style = top_bar.container_style;
+    let scale = top_bar.font_scale.scale_factor();
+    let pad = top_bar.effective_pill_padding();
+    let radius = top_bar.effective_pill_radius();
+    let item_padding = match style {
+        PillContainerStyle::Individual => pad,
+        PillContainerStyle::Unified => pad / 2,
+        PillContainerStyle::Borderless => 2,
+    };
+
+    let pill_height = (panel_height - 4.0)
+        .max(suggested_icon_px.max(18.0))
+        .round();
+    let unified_has_border =
+        style == PillContainerStyle::Unified && rgba8_to_color(frame.unified_border).a > 0.01;
+    let inner_pill_height = if unified_has_border {
+        (pill_height - 2.0).max(16.0)
+    } else {
+        pill_height
+    };
+    let icon_px = (14.0 * scale).min(suggested_icon_px.max(12.0)).round();
+    let mono_font = font::mono();
+    let single_font_px = (11.0 * scale).clamp(9.0, 15.0);
+    let stacked_font_px = compute_stacked_font_px(scale, inner_pill_height);
+
+    let mut row = widget::row::with_capacity(visible_indices.len())
+        .align_y(Alignment::Center)
+        .spacing(match style {
+            PillContainerStyle::Individual => 4,
+            PillContainerStyle::Unified | PillContainerStyle::Borderless => 0,
+        });
+
+    for &entry_idx in visible_indices {
+        match &frame.entries[entry_idx] {
+            PanelEntry::Separator(sep_style) => {
+                let slot_w = top_bar.items.get(entry_idx).map_or(8.0, |item| {
+                    estimate_slot_width_px(item, top_bar.font_scale, &config.units, item_padding)
+                });
+                row = row.push(render_horizontal_separator(
+                    *sep_style,
+                    slot_w,
+                    inner_pill_height,
+                    frame.separator_color,
+                ));
+            }
+            PanelEntry::Pill(pill) => {
+                let slot_w = (top_bar.items.get(pill.item_index).map_or(48.0, |item| {
+                    estimate_slot_width_px(item, top_bar.font_scale, &config.units, item_padding)
+                }) + PILL_BORDER_ALLOWANCE_PX)
+                    .max(icon_px + f32::from(item_padding) * 2.0 + PILL_BORDER_ALLOWANCE_PX);
+
+                let cache = visual_caches.get(pill.item_index);
+                let is_active = popup_open && active_pill == Some(pill.item_index);
+
+                let pill_el = render_horizontal_pill(
+                    pill,
+                    cache,
+                    slot_w,
+                    inner_pill_height,
+                    item_padding,
+                    radius,
+                    style,
+                    scale,
+                    icon_px,
+                    mono_font,
+                    single_font_px,
+                    stacked_font_px,
+                    is_active,
+                    pill_a11y_description(is_active, popup_open, config.click_behavior),
+                    on_pill_click(pill.item_index, pill.target_tab),
+                );
+                row = row.push(pill_el);
+            }
+        }
+    }
+
+    let wrapped: Element<'a, Message> = match style {
+        PillContainerStyle::Unified => {
+            let bg = rgba8_to_color(frame.unified_bg);
+            let border_color = rgba8_to_color(frame.unified_border);
+            widget::container(row)
+                .padding([0, pad])
+                .height(Length::Fixed(pill_height))
+                .align_y(Vertical::Center)
+                .class(theme::Container::custom(move |_| {
+                    cosmic::iced::widget::container::Style {
+                        background: Some(Background::Color(bg)),
+                        border: Border {
+                            radius: radius.into(),
+                            width: if border_color.a > 0.01 { 1.0 } else { 0.0 },
+                            color: border_color,
+                        },
+                        snap: true,
+                        ..Default::default()
+                    }
+                }))
+                .into()
+        }
+        PillContainerStyle::Individual | PillContainerStyle::Borderless => row.into(),
+    };
+
+    widget::container(wrapped)
+        .height(Length::Fixed(panel_height))
+        .align_y(Vertical::Center)
+        .padding([0, 2])
+        .into()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_horizontal_pill<'a, Message: Clone + 'static>(
+    pill: &'a PanelPillModel,
+    cache: Option<&'a canvas::Cache>,
+    slot_w: f32,
+    pill_height: f32,
+    item_padding: u16,
+    radius: f32,
+    container_style: PillContainerStyle,
+    scale: f32,
+    icon_px: f32,
+    mono_font: font::Font,
+    single_font_px: f32,
+    stacked_font_px: f32,
+    is_active: bool,
+    a11y_description: &'static str,
+    on_press: Message,
+) -> Element<'a, Message> {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let gap = (4.0 * scale).round().max(2.0) as u16;
+    let mut inner = widget::row::with_capacity(4)
+        .align_y(Alignment::Center)
+        .spacing(gap);
+
+    if let Some((icon_kind, color)) = pill.icon {
+        inner = inner.push(tinted_icon(icon_kind, color, icon_px));
+    }
+
+    if let Some((ref label, color)) = pill.label {
+        inner = inner.push(
+            widget::text(label.as_str())
+                .font(mono_font)
+                .size(single_font_px)
+                .wrapping(Wrapping::None)
+                .class(theme::Text::Color(rgba8_to_color(color))),
+        );
+    }
+
+    if let Some(cache) = cache
+        && let Some(vis) = micro_visual(
+            pill.visual,
+            cache,
+            scale,
+            true,
+            (pill_height - 4.0).max(12.0),
+        )
+    {
+        inner = inner.push(vis);
+    }
+
+    let segs = pill.active_segments();
+    if !segs.is_empty() {
+        inner = inner.push(render_segments(
+            segs,
+            pill.stacked_two_line,
+            mono_font,
+            single_font_px,
+            stacked_font_px,
+            gap,
+        ));
+    }
+
+    let centered = widget::container(inner)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_x(Horizontal::Center)
+        .align_y(Vertical::Center);
+
+    let pill_bg = rgba8_to_color(pill.pill_bg);
+    let pill_border = rgba8_to_color(pill.pill_border);
+    let inner_radius = match container_style {
+        PillContainerStyle::Individual => radius,
+        PillContainerStyle::Unified => (radius - 2.0).max(2.0),
+        PillContainerStyle::Borderless => 6.0,
+    };
+
+    widget::button::custom(centered)
+        .name(pill.a11y_summary.as_str())
+        .description(a11y_description)
+        .selected(is_active)
+        .width(Length::Fixed(slot_w))
+        .height(Length::Fixed(pill_height))
+        .padding(Padding::from([0, item_padding]))
+        .on_press(on_press)
+        .class(pill_button_class(
+            container_style,
+            pill_bg,
+            pill_border,
+            inner_radius,
+            is_active,
+        ))
+        .into()
+}
+
+fn render_segments<'a, Message: 'a>(
+    segs: &'a [PillSegment],
+    stacked_two_line: bool,
+    mono_font: font::Font,
+    single_font_px: f32,
+    stacked_font_px: f32,
+    gap: u16,
+) -> Element<'a, Message> {
+    if stacked_two_line && segs.len() >= 2 {
+        let mid = segs.len().div_ceil(2);
+        let line1 = render_segment_row(
+            &segs[..mid],
+            mono_font,
+            stacked_font_px,
+            gap.min(3),
+            LineHeight::Relative(1.05),
+        );
+        let line2 = render_segment_row(
+            &segs[mid..],
+            mono_font,
+            stacked_font_px,
+            gap.min(3),
+            LineHeight::Relative(1.05),
+        );
+        widget::column::with_capacity(2)
+            .push(line1)
+            .push(line2)
+            .spacing(0)
+            .align_x(Alignment::End)
+            .into()
+    } else {
+        render_segment_row(
+            segs,
+            mono_font,
+            single_font_px,
+            gap,
+            LineHeight::Relative(1.15),
+        )
+    }
+}
+
+fn render_segment_row<'a, Message: 'a>(
+    segs: &'a [PillSegment],
+    mono_font: font::Font,
+    font_px: f32,
+    gap: u16,
+    line_height: LineHeight,
+) -> Element<'a, Message> {
+    if segs.len() == 1 {
+        let seg = &segs[0];
+        return widget::text(seg.text.as_str())
+            .font(mono_font)
+            .size(font_px)
+            .line_height(line_height)
+            .wrapping(Wrapping::None)
+            .class(theme::Text::Color(rgba8_to_color(seg.color)))
+            .into();
+    }
+
+    let mut row = widget::row::with_capacity(segs.len())
+        .spacing(gap)
+        .align_y(Alignment::Center);
+    for seg in segs {
+        row = row.push(
+            widget::text(seg.text.as_str())
+                .font(mono_font)
+                .size(font_px)
+                .line_height(line_height)
+                .wrapping(Wrapping::None)
+                .class(theme::Text::Color(rgba8_to_color(seg.color))),
+        );
+    }
+    row.into()
+}
+
+fn render_horizontal_separator<'a, Message: 'a>(
+    style: SeparatorStyle,
+    slot_w: f32,
+    pill_height: f32,
+    sep_color: Rgba8,
+) -> Element<'a, Message> {
+    let color = Color {
+        a: (f32::from(sep_color.a) / 255.0).clamp(0.35, 0.75),
+        ..rgba8_to_color(sep_color)
+    };
+
+    let content: Element<'a, Message> = match style {
+        SeparatorStyle::Gap => widget::space::horizontal()
+            .width(Length::Fixed(slot_w))
+            .into(),
+        SeparatorStyle::Pipe => {
+            let bar_h = (pill_height * 0.52).clamp(8.0, 18.0);
+            widget::container(
+                widget::container(widget::space())
+                    .width(Length::Fixed(1.0))
+                    .height(Length::Fixed(bar_h))
+                    .class(theme::Container::custom(move |_| {
+                        cosmic::iced::widget::container::Style {
+                            background: Some(Background::Color(color)),
+                            ..Default::default()
+                        }
+                    })),
+            )
+            .width(Length::Fixed(slot_w))
+            .height(Length::Fixed(pill_height))
+            .align_x(Horizontal::Center)
+            .align_y(Vertical::Center)
+            .into()
+        }
+        SeparatorStyle::Dot => widget::container(
+            widget::container(widget::space())
+                .width(Length::Fixed(3.0))
+                .height(Length::Fixed(3.0))
+                .class(theme::Container::custom(move |_| {
+                    cosmic::iced::widget::container::Style {
+                        background: Some(Background::Color(color)),
+                        border: Border {
+                            radius: 2.0.into(),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    }
+                })),
+        )
+        .width(Length::Fixed(slot_w))
+        .height(Length::Fixed(pill_height))
+        .align_x(Horizontal::Center)
+        .align_y(Vertical::Center)
+        .into(),
+    };
+
+    content
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_vertical_bar<'a, Message: Clone + 'static>(
+    config: &'a PulseConfig,
+    frame: &'a PanelFrame,
+    visible_indices: &[usize],
+    visual_caches: &'a [canvas::Cache],
+    active_pill: Option<usize>,
+    popup_open: bool,
+    suggested_icon_px: f32,
+    panel_width: f32,
+    _pad_major: f32,
+    on_pill_click: impl Fn(usize, TabId) -> Message + Copy + 'static,
+) -> Element<'a, Message> {
+    let top_bar = &config.top_bar;
+    let style = top_bar.container_style;
+    let scale = top_bar.font_scale.scale_factor();
+    let radius = top_bar.effective_pill_radius();
+    let metrics = compute_vertical_pill_metrics(panel_width, suggested_icon_px, scale, style);
+    let mono_font = font::mono();
+
+    let mut col = widget::column::with_capacity(visible_indices.len())
+        .align_x(Alignment::Center)
+        .spacing(match style {
+            PillContainerStyle::Individual => 4,
+            PillContainerStyle::Unified | PillContainerStyle::Borderless => 2,
+        });
+
+    for &entry_idx in visible_indices {
+        match &frame.entries[entry_idx] {
+            PanelEntry::Separator(sep_style) => {
+                col = col.push(render_vertical_separator(
+                    *sep_style,
+                    metrics.inner_pill_w,
+                    frame.separator_color,
+                ));
+            }
+            PanelEntry::Pill(pill) => {
+                let cache = visual_caches.get(pill.item_index);
+                let is_active = popup_open && active_pill == Some(pill.item_index);
+                let pill_el = render_vertical_pill(
+                    pill,
+                    cache,
+                    metrics,
+                    radius,
+                    style,
+                    scale,
+                    mono_font,
+                    is_active,
+                    pill_a11y_description(is_active, popup_open, config.click_behavior),
+                    on_pill_click(pill.item_index, pill.target_tab),
+                );
+                col = col.push(pill_el);
+            }
+        }
+    }
+
+    let wrapped: Element<'a, Message> = match style {
+        PillContainerStyle::Unified => {
+            let bg = rgba8_to_color(frame.unified_bg);
+            let border_color = rgba8_to_color(frame.unified_border);
+            widget::container(col)
+                .padding([metrics.unified_pad_y, metrics.unified_pad_x])
+                .width(Length::Fixed(metrics.pill_w))
+                .align_x(Horizontal::Center)
+                .class(theme::Container::custom(move |_| {
+                    cosmic::iced::widget::container::Style {
+                        background: Some(Background::Color(bg)),
+                        border: Border {
+                            radius: radius.into(),
+                            width: if border_color.a > 0.01 { 1.0 } else { 0.0 },
+                            color: border_color,
+                        },
+                        snap: true,
+                        ..Default::default()
+                    }
+                }))
+                .into()
+        }
+        PillContainerStyle::Individual | PillContainerStyle::Borderless => col.into(),
+    };
+
+    widget::container(wrapped)
+        .width(Length::Fixed(panel_width))
+        .align_x(Horizontal::Center)
+        .padding([2, 0])
+        .into()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_vertical_pill<'a, Message: Clone + 'static>(
+    pill: &'a PanelPillModel,
+    cache: Option<&'a canvas::Cache>,
+    metrics: VerticalPillMetrics,
+    radius: f32,
+    container_style: PillContainerStyle,
+    scale: f32,
+    mono_font: font::Font,
+    is_active: bool,
+    a11y_description: &'static str,
+    on_press: Message,
+) -> Element<'a, Message> {
+    let mut inner = widget::column::with_capacity(4)
+        .align_x(Alignment::Center)
+        .spacing(2);
+
+    if let Some((icon_kind, color)) = pill.icon {
+        inner = inner.push(tinted_icon(icon_kind, color, metrics.icon_px));
+    } else if pill.active_segments().is_empty()
+        && let Some((ref label, color)) = pill.label
+    {
+        inner = inner.push(
+            widget::text(fit_vertical_text(label.as_str(), metrics.max_chars))
+                .font(mono_font)
+                .size(metrics.font_px)
+                .line_height(LineHeight::Relative(1.05))
+                .wrapping(Wrapping::None)
+                .class(theme::Text::Color(rgba8_to_color(color))),
+        );
+    }
+
+    if let Some(cache) = cache
+        && let Some(vis) = micro_visual(pill.visual, cache, scale, false, metrics.content_w.floor())
+    {
+        inner = inner.push(vis);
+    }
+
+    // In vertical side panels, show up to two semantically compacted stacked lines that are
+    // strictly bounded by `metrics.max_chars` so narrow panels never clip or thrash `tiny-skia`.
+    for seg in pill.active_segments().iter().take(2) {
+        inner = inner.push(
+            widget::text(fit_vertical_text(seg.text.as_str(), metrics.max_chars))
+                .font(mono_font)
+                .size(metrics.font_px)
+                .line_height(LineHeight::Relative(1.05))
+                .wrapping(Wrapping::None)
+                .class(theme::Text::Color(rgba8_to_color(seg.color))),
+        );
+    }
+
+    let centered = widget::container(inner)
+        .width(Length::Fill)
+        .align_x(Horizontal::Center)
+        .align_y(Vertical::Center);
+
+    let pill_bg = rgba8_to_color(pill.pill_bg);
+    let pill_border = rgba8_to_color(pill.pill_border);
+    let inner_radius = match container_style {
+        PillContainerStyle::Individual => radius,
+        PillContainerStyle::Unified => (radius - 2.0).max(2.0),
+        PillContainerStyle::Borderless => 6.0,
+    };
+
+    widget::button::custom(centered)
+        .name(pill.a11y_summary.as_str())
+        .description(a11y_description)
+        .selected(is_active)
+        .width(Length::Fixed(metrics.inner_pill_w))
+        .padding(Padding::from([metrics.pad_y, metrics.pad_x]))
+        .on_press(on_press)
+        .class(pill_button_class(
+            container_style,
+            pill_bg,
+            pill_border,
+            inner_radius,
+            is_active,
+        ))
+        .into()
+}
+
+fn render_vertical_separator<'a, Message: 'a>(
+    style: SeparatorStyle,
+    pill_w: f32,
+    sep_color: Rgba8,
+) -> Element<'a, Message> {
+    let color = Color {
+        a: (f32::from(sep_color.a) / 255.0).clamp(0.35, 0.75),
+        ..rgba8_to_color(sep_color)
+    };
+
+    match style {
+        SeparatorStyle::Gap => widget::space::vertical().height(Length::Fixed(6.0)).into(),
+        SeparatorStyle::Pipe => {
+            let line_w = (pill_w * 0.55).clamp(10.0, 26.0);
+            widget::container(
+                widget::container(widget::space())
+                    .width(Length::Fixed(line_w))
+                    .height(Length::Fixed(1.0))
+                    .class(theme::Container::custom(move |_| {
+                        cosmic::iced::widget::container::Style {
+                            background: Some(Background::Color(color)),
+                            ..Default::default()
+                        }
+                    })),
+            )
+            .width(Length::Fixed(pill_w))
+            .height(Length::Fixed(5.0))
+            .align_x(Horizontal::Center)
+            .align_y(Vertical::Center)
+            .into()
+        }
+        SeparatorStyle::Dot => widget::container(
+            widget::container(widget::space())
+                .width(Length::Fixed(3.0))
+                .height(Length::Fixed(3.0))
+                .class(theme::Container::custom(move |_| {
+                    cosmic::iced::widget::container::Style {
+                        background: Some(Background::Color(color)),
+                        border: Border {
+                            radius: 2.0.into(),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    }
+                })),
+        )
+        .width(Length::Fixed(pill_w))
+        .height(Length::Fixed(5.0))
+        .align_x(Horizontal::Center)
+        .align_y(Vertical::Center)
+        .into(),
+    }
+}
+
+fn tinted_icon<'a, Message: 'a>(
+    icon: PulseIcon,
+    color: Rgba8,
+    size_px: f32,
+) -> Element<'a, Message> {
+    let tint = rgba8_to_color(color);
+    widget::icon(icon.handle())
+        .width(Length::Fixed(size_px))
+        .height(Length::Fixed(size_px))
+        .class(theme::Svg::custom(move |_| {
+            cosmic::iced::widget::svg::Style { color: Some(tint) }
+        }))
+        .into()
+}
+
+fn pill_button_class(
+    container_style: PillContainerStyle,
+    pill_bg: Color,
+    pill_border: Color,
+    radius: f32,
+    is_active: bool,
+) -> theme::Button {
+    let make_style = move |theme: &cosmic::Theme, hovered: bool, pressed: bool| {
+        let cosmic = theme.cosmic();
+        let mut s = widget::button::Style::new();
+        s.border_radius = radius.into();
+
+        let base_bg = match container_style {
+            PillContainerStyle::Individual => Some(pill_bg),
+            PillContainerStyle::Unified | PillContainerStyle::Borderless => None,
+        };
+
+        let bg = if pressed {
+            Some(Color::from(cosmic.text_button.pressed))
+        } else if is_active {
+            Some(Color::from(cosmic.accent.base).scale_alpha(0.22))
+        } else if hovered {
+            Some(Color::from(cosmic.text_button.hover))
+        } else {
+            base_bg
+        };
+
+        s.background = bg.map(Background::Color);
+
+        if is_active {
+            s.border_width = 1.0;
+            s.border_color = Color::from(cosmic.accent.base).scale_alpha(0.65);
+        } else if matches!(container_style, PillContainerStyle::Individual) && pill_border.a > 0.01
+        {
+            s.border_width = 1.0;
+            s.border_color = pill_border;
+        }
+
+        s
+    };
+
+    theme::Button::Custom {
+        active: Box::new(move |_focused, theme| make_style(theme, false, false)),
+        disabled: Box::new(move |theme| make_style(theme, false, false)),
+        hovered: Box::new(move |_focused, theme| make_style(theme, true, false)),
+        pressed: Box::new(move |_focused, theme| make_style(theme, true, true)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use pulse_config::{LayoutPreset, SeparatorStyle, ThemeContext};
+    use pulse_telemetry::{RingBuffer, SystemSnapshot};
+
+    use super::*;
+    use crate::format::A11yStr;
+    use crate::model::{MAX_PILL_SEGMENTS, PillSegment, SPARKLINE_BINS, build_panel_frame};
+
+    fn dummy_pill(idx: usize, visible: bool) -> PanelEntry {
+        PanelEntry::Pill(Box::new(PanelPillModel {
+            item_index: idx,
+            target_tab: TabId::Cpu,
+            visible,
+            icon: None,
+            label: None,
+            segment_count: 0,
+            segments: [PillSegment::default(); MAX_PILL_SEGMENTS],
+            stacked_two_line: false,
+            pill_bg: Rgba8::TRANSPARENT,
+            pill_border: Rgba8::TRANSPARENT,
+            visual: VisualData::None,
+            a11y_summary: A11yStr::new(),
+        }))
+    }
+
+    #[test]
+    fn collapses_leading_trailing_and_consecutive_separators() {
+        let entries = vec![
+            PanelEntry::Separator(SeparatorStyle::Pipe), // leading -> drop
+            dummy_pill(1, false),                        // hidden
+            PanelEntry::Separator(SeparatorStyle::Pipe), // still leading -> drop
+            dummy_pill(3, true),                         // visible
+            PanelEntry::Separator(SeparatorStyle::Pipe), // kept between 3 and 7
+            dummy_pill(5, false),                        // hidden
+            PanelEntry::Separator(SeparatorStyle::Dot),  // duplicate -> drop
+            dummy_pill(7, true),                         // visible
+            PanelEntry::Separator(SeparatorStyle::Gap),  // trailing -> drop
+        ];
+        assert_eq!(collect_visible_entries(&entries), vec![3, 4, 7]);
+    }
+
+    #[test]
+    fn stacked_font_and_vertical_unified_width_never_overflow_xs_panels() {
+        // XS panel: 16px icon + 2*8px padding = 32px panel height -> 28px pill -> 26px inner.
+        let xs_inner_h = 26.0_f32;
+        for &scale in &[0.875_f32, 1.0, 1.15] {
+            let font_px = compute_stacked_font_px(scale, xs_inner_h);
+            let two_lines_px = font_px * 1.05 * 2.0;
+            assert!(
+                two_lines_px <= xs_inner_h - 1.0,
+                "two stacked lines ({two_lines_px}px) clip inside XS pill ({xs_inner_h}px)"
+            );
+        }
+
+        // Vertical Unified capsule (2px padding * 2 + 1px border * 2 = 6px chrome) must keep
+        // child pills strictly narrower than the outer capsule.
+        let pill_w = 28.0_f32;
+        let inner_w = compute_vertical_inner_pill_width(pill_w, 2, PillContainerStyle::Unified);
+        assert!(inner_w <= pill_w - 6.0);
+        assert_eq!(
+            compute_vertical_inner_pill_width(pill_w, 2, PillContainerStyle::Individual),
+            pill_w
+        );
+    }
+
+    #[test]
+    fn vertical_pill_metrics_and_visuals_stay_strictly_within_narrow_panel_widths() {
+        let visuals = [
+            VisualData::Bar {
+                ratio: 0.5,
+                stroke: Rgba8::WHITE,
+                track: Rgba8::BLACK,
+            },
+            VisualData::RadialRing {
+                ratio: 0.5,
+                stroke: Rgba8::WHITE,
+                track: Rgba8::BLACK,
+            },
+            VisualData::Sparkline {
+                area: true,
+                len: 4,
+                values: [0.25; SPARKLINE_BINS],
+                stroke: Rgba8::WHITE,
+                fill_alpha: 0.2,
+            },
+            VisualData::PerCoreMiniBars {
+                len: 16,
+                values: [0.5; crate::model::MAX_CORE_BARS],
+                stroke: Rgba8::WHITE,
+                track: Rgba8::BLACK,
+            },
+        ];
+
+        // Covers Custom(16..=24), narrow 22px slots, XS (32px), S (40px), M (56px).
+        for &(icon_px, panel_w) in &[
+            (8.0_f32, 16.0_f32),
+            (10.0, 20.0),
+            (14.0, 22.0),
+            (12.0, 24.0),
+            (16.0, 28.0),
+            (16.0, 32.0),
+            (20.0, 40.0),
+            (28.0, 56.0),
+        ] {
+            for &style in &[
+                PillContainerStyle::Unified,
+                PillContainerStyle::Individual,
+                PillContainerStyle::Borderless,
+            ] {
+                for &scale in &[0.875_f32, 1.0, 1.15] {
+                    let m = compute_vertical_pill_metrics(panel_w, icon_px, scale, style);
+                    assert!(
+                        m.pill_w <= panel_w + 0.01,
+                        "pill_w {}px overflowed panel_w {panel_w}px ({style:?}, scale={scale})",
+                        m.pill_w
+                    );
+                    if style == PillContainerStyle::Unified {
+                        let chrome = f32::from(m.unified_pad_x) * 2.0 + PILL_BORDER_ALLOWANCE_PX;
+                        assert!(
+                            m.inner_pill_w + chrome <= m.pill_w + 0.01,
+                            "Unified inner_pill_w {}px + chrome {chrome}px exceeded pill_w {}px (panel_w={panel_w})",
+                            m.inner_pill_w,
+                            m.pill_w
+                        );
+                    }
+                    assert!(m.inner_pill_w <= m.pill_w);
+                    assert!(
+                        m.content_w + f32::from(m.pad_x) * 2.0 + PILL_BORDER_ALLOWANCE_PX
+                            <= m.inner_pill_w + 0.01,
+                        "content_w {}px + padding/border exceeded inner_pill_w {}px (panel_w={panel_w}, style={style:?})",
+                        m.content_w,
+                        m.inner_pill_w
+                    );
+                    assert!(m.icon_px <= m.content_w + 0.01);
+
+                    #[allow(clippy::cast_precision_loss)]
+                    let worst_text_w = m.max_chars as f32 * m.font_px * VERTICAL_CHAR_WIDTH_RATIO;
+                    assert!(
+                        worst_text_w <= m.content_w + 0.01,
+                        "text width {worst_text_w}px exceeded content_w {}px (panel_w={panel_w}, style={style:?}, scale={scale})",
+                        m.content_w
+                    );
+
+                    for vis in visuals {
+                        let (vw, _) = visual_dimensions(&vis, scale, false, m.content_w.floor());
+                        assert!(
+                            vw <= m.content_w + 0.01,
+                            "visual {vis:?} width {vw}px exceeded content_w {}px (panel_w={panel_w}, style={style:?})",
+                            m.content_w
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn vertical_segment_compaction_fits_all_telemetry_formats_without_overflow() {
+        // Semantic readability checks at realistic vertical widths, including SizeStandard::Si ("kB").
+        assert_eq!(trim_decimal_digits("52.4°C", true).as_str(), "52.4°C");
+        assert_eq!(trim_decimal_digits("1.25V", true).as_str(), "1.2V");
+        assert_eq!(
+            compact_vertical_segment("↓12.4 MiB/s", 6).as_str(),
+            "↓12.4M"
+        );
+        assert_eq!(compact_vertical_segment("↓12.4 kB/s", 4).as_str(), "↓12K");
+        assert_eq!(compact_vertical_segment("↓12.4 kB/s", 3).as_str(), "12K");
+        assert_eq!(compact_vertical_segment("512kB", 3).as_str(), ".5M");
+        assert_eq!(compact_vertical_segment("17/32kB", 6).as_str(), "17/32K");
+        assert_eq!(compact_vertical_segment("17/32kB", 3).as_str(), "17K");
+        assert_eq!(compact_vertical_segment("500 bps", 3).as_str(), ".5K");
+        assert_eq!(compact_vertical_segment("↓12.4 MiB/s", 4).as_str(), "↓12M");
+        assert_eq!(compact_vertical_segment("↓12.4 MiB/s", 3).as_str(), "12M");
+        assert_eq!(compact_vertical_segment("↑124.5 MiB/s", 4).as_str(), "124M");
+        assert_eq!(compact_vertical_segment("↑124.5 MiB/s", 3).as_str(), ".1G");
+        assert_eq!(compact_vertical_segment("590M", 3).as_str(), ".6G");
+        assert_eq!(compact_vertical_segment("980M", 3).as_str(), "1G");
+        assert_eq!(compact_vertical_segment("17.3/32GiB", 5).as_str(), "17.3G");
+        assert_eq!(compact_vertical_segment("17.3/32GiB", 3).as_str(), "17G");
+        assert_eq!(compact_vertical_segment("17/32GiB", 6).as_str(), "17/32G");
+        assert_eq!(compact_vertical_segment("2400/2200RPM", 4).as_str(), "2.4k");
+        assert_eq!(compact_vertical_segment("2400/2200RPM", 3).as_str(), "2k");
+        assert_eq!(compact_vertical_segment("52.4°C", 4).as_str(), "52°C");
+        assert_eq!(compact_vertical_segment("52.4°C", 3).as_str(), "52°");
+        assert_eq!(compact_vertical_segment("100°C", 4).as_str(), "100°");
+        assert_eq!(compact_vertical_segment("100°C", 3).as_str(), "100");
+        assert_eq!(compact_vertical_segment("100%", 3).as_str(), "100");
+        assert_eq!(compact_vertical_segment("S:512M", 3).as_str(), ".5G");
+        assert_eq!(compact_vertical_segment("3h45m", 4).as_str(), "3h");
+        // Custom labels containing 'h' and ending in 'm' must NOT be mangled as battery durations.
+        assert_eq!(compact_vertical_segment("ChipRam", 4).as_str(), "Chip");
+    }
+
+    #[test]
+    fn vertical_segment_compaction_respects_all_narrow_panel_widths() {
+        let samples = [
+            "↓12.4 MiB/s",
+            "↓12.4 kB/s",
+            "↑124.5 MiB/s",
+            "↓0 B/s",
+            "↑8.0 Mbps",
+            "↓100.0 Kbps",
+            "500 bps",
+            "17.3/32GiB",
+            "17/32GiB",
+            "17/32kB",
+            "17.3GiB",
+            "512kB",
+            "2400/2200RPM",
+            "2400RPM",
+            "950RPM",
+            "10200RPM",
+            "--RPM",
+            "2.4/2.2k",
+            "4.2GHz",
+            "850MHz",
+            "52.4°C",
+            "100°C",
+            "126°F",
+            "42.5%",
+            "100%",
+            "S:1.2G",
+            "S:512M",
+            "z3.4x",
+            "14.2W",
+            "120W",
+            "3h45m",
+            "1.25V",
+            "0.42",
+            "--/--",
+            "--GiB",
+            "--GB",
+            "--°C",
+            "Zzz",
+            "ChipRam",
+            "NVMeTemperature",
+        ];
+
+        // Universal hard invariant: every sample fits strictly inside every narrow panel width.
+        for &(icon_px, panel_w) in &[
+            (10.0_f32, 20.0_f32),
+            (14.0, 22.0),
+            (16.0, 32.0),
+            (20.0, 40.0),
+            (28.0, 56.0),
+        ] {
+            for &style in &[PillContainerStyle::Unified, PillContainerStyle::Individual] {
+                let m = compute_vertical_pill_metrics(panel_w, icon_px, 1.0, style);
+                for sample in samples {
+                    let fitted = fit_vertical_text(sample, m.max_chars);
+                    let chars = fitted.chars().count();
+                    assert!(chars > 0, "compaction produced empty output for {sample:?}");
+                    assert!(
+                        chars <= m.max_chars,
+                        "{sample:?} -> {fitted:?} ({chars} chars) exceeded max_chars {} on panel_w={panel_w} {style:?}",
+                        m.max_chars
+                    );
+                    #[allow(clippy::cast_precision_loss)]
+                    let est_w = chars as f32 * m.font_px * VERTICAL_CHAR_WIDTH_RATIO;
+                    assert!(
+                        est_w <= m.content_w + 0.01,
+                        "{sample:?} -> {fitted:?} est width {est_w}px exceeded content_w {}px",
+                        m.content_w
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pill_a11y_descriptions_reflect_active_and_click_behavior_states() {
+        assert_eq!(
+            pill_a11y_description(false, false, ClickBehavior::OpenOverview),
+            "Open Pulse popover"
+        );
+        assert_eq!(
+            pill_a11y_description(true, true, ClickBehavior::OpenOverview),
+            "Selected; press to close Pulse popover"
+        );
+        assert_eq!(
+            pill_a11y_description(false, true, ClickBehavior::OpenOverview),
+            "Pulse popover open; press to close"
+        );
+        assert_eq!(
+            pill_a11y_description(false, true, ClickBehavior::JumpToTab(TabId::Overview)),
+            "Switch Pulse popover tab"
+        );
+    }
+
+    #[test]
+    fn visible_vertical_bar_height_tracks_visible_pills_and_empty_state() {
+        let empty = PanelFrame::default();
+        assert_eq!(visible_vertical_bar_height_px(&empty, 16.0, 32.0), 0.0);
+
+        let snap = SystemSnapshot::default();
+        let ring = RingBuffer::new_60s();
+
+        let mut min_cfg = PulseConfig::default();
+        min_cfg.top_bar.apply_preset(LayoutPreset::Minimalist);
+        let (min_frame, _, _) = build_panel_frame(
+            &snap,
+            &ring,
+            &Arc::new(min_cfg),
+            ThemeContext::cosmic_dark(),
+            1,
+        );
+        let min_h = visible_vertical_bar_height_px(&min_frame, 24.0, 40.0);
+
+        let pro_cfg = Arc::new(PulseConfig::default());
+        let (pro_frame, _, _) =
+            build_panel_frame(&snap, &ring, &pro_cfg, ThemeContext::cosmic_dark(), 1);
+        let pro_h = visible_vertical_bar_height_px(&pro_frame, 24.0, 40.0);
+
+        assert!(
+            min_h > 40.0,
+            "minimalist vertical bar height should exceed single icon"
+        );
+        assert!(
+            pro_h > min_h,
+            "4-pill PerformancePro vertical bar ({pro_h}px) should be taller than 2-pill Minimalist ({min_h}px)"
+        );
+    }
+}

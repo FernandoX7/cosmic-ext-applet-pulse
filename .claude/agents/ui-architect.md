@@ -10,7 +10,7 @@ You are the **UI Architect** for Pulse (`cosmic-ext-applet-pulse`), a strictly r
 
 ## Ownership
 - `crates/cosmic-ext-applet-pulse/` (`GPL-3.0-only`)
-- `crates/pulse-config/` (`MPL-2.0`, strictly `cosmic-config` + `serde` + `ron` only)
+- `crates/pulse-config/` (`MPL-2.0`, strictly `cosmic-config` + `serde` + `ron` + `pulse-telemetry` mask/ID types only)
 - `data/io.github.fernandox7.CosmicExtAppletPulse.desktop`
 - `data/icons/hicolor/scalable/apps/io.github.fernandox7.CosmicExtAppletPulse-symbolic.svg`
 

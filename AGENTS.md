@@ -17,33 +17,27 @@ Pulse is a strictly read-only hardware telemetry and sensor monitor applet for t
 
 1. **Zero `wgpu` & Exact `libcosmic` Pin**
    - Pin `libcosmic` and `cosmic-config` in `[workspace.dependencies]` to Pop!_OS 26.04 rev `3479b2fdd44c91d573628afd28888beefbb62ddc`.
-   - `libcosmic` features are strictly: `["applet", "applet-token", "dbus-config", "multi-window", "tokio", "wayland", "winit", "a11y"]` with `default-features = false`.
-   - **NEVER** enable `"wgpu"` (avoids GPU/VRAM/startup overhead in a lightweight panel applet) and **NEVER** add a nonexistent `"no-wgpu"` feature.
+   - `libcosmic` features: strictly `["applet", "applet-token", "dbus-config", "multi-window", "tokio", "wayland", "winit", "a11y"]` (`default-features = false`). **NEVER** enable `"wgpu"` or add nonexistent `"no-wgpu"`.
 2. **`TOKIO_WORKER_THREADS` Workaround (`App::Executor` Ignored)**
-   - `libcosmic`'s applet runner ignores custom `App::Executor` implementations and spawns a multi-threaded Tokio runtime scaled to host core count.
-   - Before invoking `cosmic::applet::run`, `main()` MUST default `TOKIO_WORKER_THREADS` (e.g., `"1"` when unset, while no other threads exist yet) to cap idle thread count and RSS.
+   - `cosmic::applet::run` ignores custom `App::Executor` and spawns a core-scaled Tokio runtime.
+   - Before `cosmic::applet::run`, `main()` MUST default `TOKIO_WORKER_THREADS="1"` (while single-threaded) and cap glibc arenas (`M_ARENA_MAX=2`) to keep idle threads/RSS minimal.
 3. **`zbus` Tokio-Only Rule**
-   - Always configure `zbus` via workspace dependency with `default-features = false, features = ["tokio"]`.
-   - **NEVER** depend on `zbus` with default features; doing so pulls in `async-io` + `blocking` and creates a redundant executor thread pool alongside Tokio.
+   - Always depend on `zbus` with `default-features = false, features = ["tokio"]`; **NEVER** enable default features (`async-io` + `blocking`).
 4. **COSMIC Panel Sizing (`suggested_size(bool)`)**
-   - Always size applet icons and panel widgets using `self.core.applet.suggested_size(true)` (symbolic icons) / `suggested_size(bool)` and `suggested_padding(bool)` so Pulse scales across horizontal/vertical panels and panel sizes.
+   - Always size icons/widgets with `self.core.applet.suggested_size(bool)` and `suggested_padding(bool)` across horizontal/vertical panels and panel sizes.
 5. **Least-Privilege Desktop Entry (Zero `X-HostWaylandDisplay`)**
-   - `data/io.github.fernandox7.CosmicExtAppletPulse.desktop` MUST set `Name=Pulse`, `Exec=cosmic-ext-applet-pulse`, `NoDisplay=true`, `X-CosmicApplet=true`, `X-CosmicShrinkable=true`, `X-CosmicHoverPopup=Auto`, `X-OverflowPriority=10`.
-   - **NEVER** add `X-HostWaylandDisplay` to any `.desktop` file.
+   - `data/io.github.fernandox7.CosmicExtAppletPulse.desktop` MUST set `Name=Pulse`, `Exec=cosmic-ext-applet-pulse`, `NoDisplay=true`, `X-CosmicApplet=true`, `X-CosmicShrinkable=true`, `X-CosmicHoverPopup=Auto`, `X-OverflowPriority=10`. **NEVER** add `X-HostWaylandDisplay`.
 6. **Strictly Read-Only, Zero Subprocesses, Zero Privilege Escalation**
-   - **NEVER** spawn subprocesses (`std::process::Command`, `tokio::process::Command`, shell outs like `sensors`, `nvidia-smi`, `lsblk`, `dmidecode`).
-   - **NEVER** request root, `sudo`, or Polkit prompts, and never write to `/sys` or hardware control nodes.
-   - Read kernel telemetry directly in Rust from `/proc`, `/sys`, dynamic `libnvidia-ml.so.1` (RTD3-gated via PCI `power/runtime_status` BEFORE `Nvml::init()`), and read-only Tokio-only `zbus 6` D-Bus endpoints.
+   - **NEVER** spawn subprocesses (`std::process::Command`, `tokio::process::Command`, shell outs), request root/`sudo`/Polkit, or write to `/sys`/hardware nodes.
+   - Read directly in Rust from `/proc`, `/sys`, RTD3-gated `libnvidia-ml.so.1` (check PCI `power/runtime_status` BEFORE `Nvml::init()`), and read-only Tokio-only `zbus 6` D-Bus.
 7. **Strict Crate Boundaries & Bus-Aware 3-Tier Telemetry**
-   - `crates/pulse-telemetry`: **ZERO** GUI / `libcosmic` / `iced` / `sysinfo` / `regex` dependencies. Uses `TelemetryEngine` + `PollMask` (`Hot` persistent `OwnedFd` + `rustix::io::pread` / `Warm` open-on-demand / `ColdPush` D-Bus + 60s SMART `TtlCache`) and fixed-capacity zero-reallocation 60s/300s `RingBuffer`s. Never hold persistent FDs on slow I2C/NVMe/EC `hwmon` buses.
-   - `crates/pulse-config`: **ZERO** GUI / `libcosmic` dependencies; depends **ONLY** on `cosmic-config`, `serde`, and `ron`.
-   - `crates/cosmic-ext-applet-pulse`: Thin COSMIC applet UI consuming `pulse-config` and `pulse-telemetry`.
+   - `crates/pulse-telemetry`: **ZERO** GUI/`libcosmic`/`iced`/`sysinfo`/`regex` deps. `TelemetryEngine` + `PollMask` (`Hot` persistent `OwnedFd`+`pread` / `Warm` open-on-demand / `ColdPush` D-Bus + 60s SMART `TtlCache`) and fixed-capacity 60s/300s `RingBuffer`s. Never hold persistent FDs on slow I2C/NVMe/EC `hwmon` buses.
+   - `crates/pulse-config`: **ZERO** GUI/`libcosmic`/`iced` deps; **ONLY** `cosmic-config` (`macro`), `serde`, `ron`, and `pulse-telemetry`. Houses v1 RON schema (`#[serde(default)]`), 3-tier RGBA/WCAG 2.1 theming (13 palettes + RON/JSON bundles), and top-bar model (`estimate_slot_width_px`, `required_poll_mask`).
+   - `crates/cosmic-ext-applet-pulse`: Thin COSMIC applet (`pulse-poller` OS thread, `PanelRenderKey` dirty-gate, zero-wobble horizontal/vertical top bar, cached `canvas` visuals, `popup_container` shell, `a11y` metadata).
 8. **Clean-Room Originality, Licensing & Trademark (`TRADEMARK.md` §5)**
-   - Write clean-room original code and assets only; **NEVER** copy code or icons from System76 repositories or GNOME extensions.
-   - Licenses: `GPL-3.0-only` for `crates/cosmic-ext-applet-pulse`; `MPL-2.0` for `crates/pulse-telemetry` and `crates/pulse-config`.
-   - Every `.rs` source file MUST start with `// SPDX-License-Identifier: <id>` and `// Copyright (C) 2026 Fernando Ramirez`.
-   - Preserve root `LICENSE-GPL-3.0`, `LICENSE-MPL-2.0`, `NOTICE`, and `deny.toml` (only GPL-3.0/MPL-2.0-compatible licenses allowed).
-   - Never include `COSMIC` in the display name (`Pulse`); always keep the `cosmic-ext-` community prefix and `"for the COSMIC™ desktop"` phrasing.
+   - Clean-room original code/assets only; **NEVER** copy from System76 repos or GNOME extensions.
+   - Licenses: `GPL-3.0-only` (`crates/cosmic-ext-applet-pulse`), `MPL-2.0` (`pulse-telemetry`, `pulse-config`). Every `.rs` starts with `// SPDX-License-Identifier: <id>` and `// Copyright (C) 2026 Fernando Ramirez`.
+   - Preserve `LICENSE-GPL-3.0`, `LICENSE-MPL-2.0`, `NOTICE`, `deny.toml`. Keep display name `Pulse` (no `COSMIC`), `cosmic-ext-` prefix, and `"for the COSMIC™ desktop"`.
 
 ---
 
@@ -61,7 +55,7 @@ Pulse is a strictly read-only hardware telemetry and sensor monitor applet for t
 ├── opencode.jsonc              # Generated OpenCode config (DeepSeek V4 Pro / Flash)
 ├── crates/
 │   ├── pulse-telemetry/        # MPL-2.0 bare-metal 3-tier telemetry (8 domains + examples/dump.rs)
-│   ├── pulse-config/           # MPL-2.0 APP_ID & CosmicConfigEntry (cosmic-config+serde+ron)
+│   ├── pulse-config/           # MPL-2.0 v1 schema, 3-tier RGBA/WCAG theming & top-bar model
 │   └── cosmic-ext-applet-pulse/# GPL-3.0-only libcosmic panel applet binary
 ├── data/
 │   ├── io.github.fernandox7.CosmicExtAppletPulse.desktop
@@ -97,11 +91,18 @@ Pulse is a strictly read-only hardware telemetry and sensor monitor applet for t
 
 ---
 
+## Verified Live Budget (Pop!_OS 26.04 `cosmic-panel`)
+
+Measured live inside `cosmic-panel` (60s closed idle, glibc `M_ARENA_MAX=2` + `malloc_trim(0)`):
+- **Threads:** `8` at `TOKIO_WORKER_THREADS=1` vs. `9` at `=2` and `28–34` in stock COSMIC applets (0 `zbus 6` `async-io`/`blocking` threads — upstream `libcosmic` `a11y`/`accesskit_unix@6c20249` still pulls `zbus 5/async-io` for 1 `async-io` + 1 `blocking-1`; active-D0 NVIDIA adds 1 `cuda*` thread).
+- **Closed RSS:** `25.4 MB` (`5.0 MB` anon, `128 kB` shmem) at `=1` vs. `25.9 MB` at `=2` and `52.0 MB` with `mimalloc` (glibc wins `-26.6 MB`); active-D0 `libnvidia-ml.so` adds `~21 MB` driver `.bss`/`.so`.
+- **Closed Idle CPU & Wakeups:** `0.033%` single core (2 ticks/60s; 3.98 ctx-sw/s at `=1` vs. 5.08/s at `=2`; `PerformancePro` active-D0 `0.43%`); 30s live `strace -f -c` confirmed **1** `timerfd_settime` call total (zero 10–30 ms `timerfd` loops).
+
+---
+
 ## Living Context Rule (Mandatory)
 
-Documentation and harness configs are part of the build contract:
-
-1. Whenever you change workspace structure, crate dependencies, architectural invariants, `just` recipes, skills, subagents, or hook guardrails, **update `AGENTS.md` and the canonical files under `.agents/` in the same commit**.
-2. Always edit canonical sources under `.agents/` — **never hand-edit generated files** in `.claude/`, `.codex/`, `.opencode/`, or `opencode.jsonc`.
-3. After any edit to `.agents/` or `scripts/sync-agents.sh`, run `just sync-agents` followed by `just verify-agents`.
-4. Keep `AGENTS.md` concise and strictly under 10 KB; move detailed procedures into `.agents/skills/<name>/SKILL.md` (see `.agents/skills/maintain-agent-docs/SKILL.md`).
+1. Update `AGENTS.md` and canonical `.agents/` files in the same commit whenever architecture, deps, invariants, recipes, or harness configs change.
+2. Edit canonical `.agents/` sources only — **never hand-edit** `.claude/`, `.codex/`, `.opencode/`, or `opencode.jsonc`.
+3. After editing `.agents/` or `scripts/sync-agents.sh`, run `just sync-agents` and `just verify-agents`.
+4. Keep `AGENTS.md` under 10 KB; put detailed procedures in `.agents/skills/<name>/SKILL.md`.

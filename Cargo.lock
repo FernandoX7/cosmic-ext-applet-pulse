@@ -985,9 +985,13 @@ dependencies = [
 name = "cosmic-ext-applet-pulse"
 version = "0.1.0"
 dependencies = [
+ "futures-util",
  "libcosmic",
  "pulse-config",
  "pulse-telemetry",
+ "tempfile",
+ "tokio",
+ "zbus 6.6.0",
 ]
 
 [[package]]
@@ -4125,6 +4129,7 @@ name = "pulse-config"
 version = "0.1.0"
 dependencies = [
  "cosmic-config 1.0.0 (git+https://github.com/pop-os/libcosmic?rev=3479b2fdd44c91d573628afd28888beefbb62ddc)",
+ "pulse-telemetry",
  "ron",
  "serde",
 ]
