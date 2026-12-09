@@ -16,6 +16,10 @@ repository = "https://github.com/FernandoX7/cosmic-ext-applet-pulse"
 libcosmic = { git = "https://github.com/pop-os/libcosmic", rev = "3479b2fdd44c91d573628afd28888beefbb62ddc", default-features = false, features = ["applet", "applet-token", "dbus-config", "multi-window", "tokio", "wayland", "winit", "a11y"] }
 cosmic-config = { git = "https://github.com/pop-os/libcosmic", rev = "3479b2fdd44c91d573628afd28888beefbb62ddc" }
 zbus = { version = "6", default-features = false, features = ["tokio"] }
+rustix = { version = "1", features = ["fs", "param"] }
+nvml-wrapper = "0.13"
+tokio = { version = "1", default-features = false, features = ["sync", "time", "macros"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"] }
 ron = "0.12"
 thiserror = "2"

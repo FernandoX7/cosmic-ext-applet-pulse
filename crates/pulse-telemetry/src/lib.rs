@@ -3,12 +3,50 @@
 
 //! Headless, strictly read-only Linux hardware telemetry library for Pulse.
 //!
-//! All data is collected directly from Linux pseudo-filesystems (`/proc`, `/sys`)
-//! without spawning subprocesses, requesting elevated privileges, or mutating
-//! system state.
+//! All data is collected directly from Linux pseudo-filesystems (`/proc`, `/sys`),
+//! dynamic `libnvidia-ml.so.1` (gated on PCI D3cold runtime PM), and optional
+//! Tokio-only `zbus` D-Bus endpoints without spawning subprocesses, requesting
+//! elevated privileges, or mutating system state.
 
 use std::fs;
 use std::path::Path;
+
+pub mod bus_tier;
+pub mod cpu;
+pub mod fd_reader;
+pub mod gpu_drm;
+pub mod gpu_nvml;
+pub mod hwmon;
+pub mod mem_zram;
+pub mod net;
+pub mod power;
+pub mod ring;
+pub mod snapshot;
+pub mod storage_udisks;
+
+pub use bus_tier::{BusTier, CoretempMode, DEFAULT_SMART_TTL, PollMask, TelemetryEngine, TtlCache};
+#[cfg(feature = "dbus")]
+pub use bus_tier::{ColdPushEvent, watch_power_profile_signals};
+pub use cpu::CpuCollector;
+pub use fd_reader::{DEFAULT_STACK_BUF_SIZE, PersistentFile};
+pub use gpu_drm::DrmGpuCollector;
+pub use gpu_nvml::NvmlGpuCollector;
+pub use hwmon::HwmonCollector;
+pub use mem_zram::MemZramCollector;
+pub use net::NetCollector;
+pub use power::PowerCollector;
+pub use ring::{HISTORY_60S_CAPACITY, HISTORY_300S_CAPACITY, RingBuffer, RingIter};
+pub use snapshot::{
+    BatterySnapshot, BatteryStatus, CoreSnapshot, CoreTempReading, CoretempSnapshot, CpuBreakdown,
+    CpuSnapshot, DiskIoSnapshot, DiskKind, DrmEngineUsage, DrmGpuSnapshot, DrmGtFreq, FanReading,
+    GpuPowerState, GpuVendor, GraphicsMode, HistoryPoint, HwmonBusClass, HwmonChip, HwmonSensor,
+    HwmonSnapshot, InterfaceKind, LinkState, LoadAverage, MemorySnapshot, MountSnapshot,
+    NetworkInterfaceSnapshot, NetworkSnapshot, NvidiaGpuSnapshot, PowerProfile, PowerSnapshot,
+    ProcessCpuUsage, ProcessMemoryUsage, SensorId, SensorKind, SmartHealthSnapshot, SmartProtocol,
+    StorageSnapshot, SwapDeviceKind, SwapDeviceSnapshot, SweepTimings, SystemSnapshot, WifiInfo,
+    ZramSnapshot,
+};
+pub use storage_udisks::StorageCollector;
 
 /// Optional strictly read-only D-Bus connectivity backed by Tokio-only `zbus`.
 #[cfg(feature = "dbus")]
@@ -19,7 +57,7 @@ pub mod dbus {
     }
 }
 
-/// Errors returned while reading Linux kernel telemetry interfaces.
+/// Errors returned while reading Linux kernel or D-Bus telemetry interfaces.
 #[derive(Debug, thiserror::Error)]
 pub enum TelemetryError {
     /// Failed to read a `/proc` or `/sys` file.
@@ -39,7 +77,18 @@ pub enum TelemetryError {
         /// Human-readable parse error reason.
         reason: &'static str,
     },
+    /// Optional telemetry backend or hardware interface is unavailable on this host.
+    #[error("telemetry source unavailable: {0}")]
+    Unavailable(&'static str),
+    /// Read-only D-Bus query or signal subscription failed.
+    #[cfg(feature = "dbus")]
+    #[error("D-Bus telemetry query failed: {0}")]
+    Dbus(#[from] zbus::Error),
 }
+
+// ============================================================================
+// Backwards-Compatible v0.1 Façade (used by `cosmic-ext-applet-pulse`)
+// ============================================================================
 
 /// Aggregate CPU jiffies parsed from the first `cpu ` line of `/proc/stat`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,7 +167,7 @@ pub struct TemperatureReading {
     pub celsius: f32,
 }
 
-/// Combined read-only hardware telemetry snapshot.
+/// Combined read-only hardware telemetry snapshot (backwards-compatible façade).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TelemetrySnapshot {
     /// Aggregate CPU utilization percentage (requires at least two samples).
@@ -129,7 +178,7 @@ pub struct TelemetrySnapshot {
     pub temperatures: Vec<TemperatureReading>,
 }
 
-/// Stateful, strictly read-only telemetry collector.
+/// Stateful, strictly read-only telemetry collector (backwards-compatible façade).
 #[derive(Debug, Default)]
 pub struct TelemetryCollector {
     last_cpu: Option<CpuTimes>,
