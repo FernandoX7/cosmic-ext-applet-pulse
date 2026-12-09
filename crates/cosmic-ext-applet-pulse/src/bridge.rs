@@ -28,8 +28,8 @@ use cosmic::iced::futures::Stream;
 use futures_util::SinkExt as _;
 use pulse_config::{PollMask, PollPlan, PulseConfig, ThemeContext};
 use pulse_telemetry::{
-    NetCollector, PowerCollector, PowerSnapshot, SmartHealthSnapshot, StorageCollector,
-    SystemSnapshot, TelemetryEngine, WifiInfo,
+    HistoryPoint, NetCollector, PowerCollector, PowerSnapshot, SmartHealthSnapshot,
+    StorageCollector, SystemSnapshot, TelemetryEngine, WifiInfo,
 };
 
 use crate::model::{
@@ -146,6 +146,8 @@ pub(crate) enum BridgeEvent {
         panel: PanelFrame,
         dirty_visuals: DirtyVisualMask,
         popup_snapshot: Option<Box<SystemSnapshot>>,
+        /// Chronological 60s history slice cloned ONLY while the popover is open (`None` when closed).
+        popup_history: Option<Vec<HistoryPoint>>,
     },
 }
 
@@ -259,12 +261,20 @@ impl DirtyGateState {
 
         let gen_changed = self.generation != schedule.generation;
         let dirty_visuals = diff_visual_keys(&self.visual_keys, &visual_keys, gen_changed);
-        let popup_snapshot = schedule.popover_open.then(|| Box::new(snap.clone()));
+        let (popup_snapshot, popup_history) = if schedule.popover_open {
+            (
+                Some(Box::new(snap.clone())),
+                Some(engine.history_60s().iter().copied().collect()),
+            )
+        } else {
+            (None, None)
+        };
 
         let event = BridgeEvent::Frame {
             panel,
             dirty_visuals,
             popup_snapshot,
+            popup_history,
         };
         let commit = GateCommit {
             render_key,
@@ -573,10 +583,22 @@ mod tests {
         let _ = engine.sweep(schedule.poll_plan.mask);
         let first = gate.prepare(&engine, &schedule);
         assert!(first.is_some(), "initial frame must always emit");
-        if let Some((BridgeEvent::Frame { popup_snapshot, .. }, staged)) = first {
+        if let Some((
+            BridgeEvent::Frame {
+                popup_snapshot,
+                popup_history,
+                ..
+            },
+            staged,
+        )) = first
+        {
             assert!(
                 popup_snapshot.is_none(),
                 "closed ticks must not clone full SystemSnapshot"
+            );
+            assert!(
+                popup_history.is_none(),
+                "closed ticks must not clone 60s HistoryPoint buffer"
             );
             gate.commit(staged);
         }
@@ -633,10 +655,22 @@ mod tests {
         schedule.popover_open = true;
         let on_open = gate.prepare(&engine, &schedule);
         assert!(on_open.is_some(), "open popover must emit snapshot updates");
-        if let Some((BridgeEvent::Frame { popup_snapshot, .. }, staged)) = on_open {
+        if let Some((
+            BridgeEvent::Frame {
+                popup_snapshot,
+                popup_history,
+                ..
+            },
+            staged,
+        )) = on_open
+        {
             assert!(
                 popup_snapshot.is_some(),
                 "open popover must attach snapshot"
+            );
+            assert!(
+                popup_history.as_ref().is_some_and(|h| !h.is_empty()),
+                "open popover must attach populated 60s history"
             );
             gate.commit(staged);
         }

@@ -10,7 +10,9 @@ mod icons;
 mod model;
 mod popup;
 mod top_bar;
+mod views;
 mod visuals;
+mod widgets;
 
 /// Tunes glibc heap arena count before worker threads spawn to prevent multi-arena
 /// RSS bloat across Tokio, Wayland, and poller threads.

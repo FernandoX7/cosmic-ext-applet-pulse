@@ -3,201 +3,117 @@
 
 //! Floating COSMIC `popup_container` shell for Pulse.
 //!
-//! Provides a clean header (`Pulse`), accessible tab bar (`Overview | CPU | GPU |
-//! Fans | Storage | Memory | Net | Power | Settings`), live telemetry summary
-//! panels ready for Slices 5–7, and a diagnostic footer.
+//! Overrides `libcosmic@3479b2fd`'s default `360.0 px` popup width clamp to a widened
+//! `440.0 px` (`420.0–460.0 px`) dashboard layout so the 2-column Overview Bento grid
+//! and Slice 7's RGBA Color/Hex Studio never clip, while preserving native COSMIC
+//! Frosted Glass (`theme.frosted_applets`) translucency.
 
 use cosmic::iced::alignment::Horizontal;
 use cosmic::iced::widget::text::Wrapping;
-use cosmic::iced::{Alignment, Background, Border, Color, Length, Padding};
-use cosmic::{Core, Element, font, theme, widget};
-use pulse_config::{PulseConfig, TabId};
-use pulse_telemetry::{GpuPowerState, SystemSnapshot};
+use cosmic::iced::{Alignment, Length, Limits};
+use cosmic::{Core, Element, font, widget};
+use pulse_config::{PulseConfig, TabId, ThemeContext};
+use pulse_telemetry::{GpuPowerState, HistoryPoint, SystemSnapshot};
 
+use crate::applet::Message;
 use crate::format::{
     fmt_bytes_compact, fmt_cpu_freq_mhz, fmt_fan_rpm, fmt_net_rate, fmt_percent, fmt_storage_rate,
     fmt_temp, fmt_watts,
 };
-use crate::icons::PulseIcon;
+use crate::views::footer::{self, FooterProps};
+use crate::views::header::{self, HeaderProps};
+use crate::views::overview;
+use crate::widgets::charts::OverviewChartCaches;
 
-/// Row 1 tabs in the compact 360 px popup header bar: `(tab_id, label, width_portion)`.
-const TAB_ROW_PRIMARY: &[(TabId, &str, u16)] = &[
-    (TabId::Overview, "Overview", 11),
-    (TabId::Cpu, "CPU", 6),
-    (TabId::Gpu, "GPU", 6),
-    (TabId::Sensors, "Fans", 7),
-    (TabId::Storage, "Storage", 9),
-];
+/// Minimum floating popover width in logical pixels (overrides `libcosmic`'s 360 px clamp).
+pub(crate) const POPUP_MIN_WIDTH: f32 = 420.0;
 
-/// Row 2 tabs in the compact 360 px popup header bar: `(tab_id, label, width_portion)`.
-const TAB_ROW_SECONDARY: &[(TabId, &str, u16)] = &[
-    (TabId::Memory, "Memory", 9),
-    (TabId::Network, "Net", 6),
-    (TabId::Power, "Power", 7),
-    (TabId::Settings, "Settings", 10),
-];
+/// Target floating popover width in logical pixels for the 2-column Bento dashboard.
+pub(crate) const POPUP_TARGET_WIDTH: f32 = 440.0;
 
-/// Renders the complete Pulse floating popover shell wrapped in `core.applet.popup_container`.
-pub(crate) fn view_popup<'a, Message: Clone + 'static>(
-    core: &'a Core,
-    config: &'a PulseConfig,
-    snapshot: Option<&'a SystemSnapshot>,
-    active_tab: TabId,
-    on_select_tab: impl Fn(TabId) -> Message + Copy + 'static,
-    on_close: Message,
-) -> Element<'a, Message> {
-    let header = render_header(snapshot, on_close);
-    let tab_bar = render_tab_bar(active_tab, on_select_tab);
-    let body = render_tab_body(config, snapshot, active_tab);
-    let footer = render_footer(config, snapshot, active_tab, on_select_tab);
+/// Maximum floating popover width in logical pixels (overrides `libcosmic`'s 360 px clamp).
+pub(crate) const POPUP_MAX_WIDTH: f32 = 460.0;
 
-    let content = widget::column::with_capacity(6)
-        .push(header)
-        .push(tab_bar)
+/// Maximum `Autosize` container height in logical pixels.
+pub(crate) const POPUP_MAX_HEIGHT: f32 = 1000.0;
+
+/// Maximum Wayland `xdg_positioner` height in logical pixels.
+pub(crate) const POPUP_POSITIONER_MAX_HEIGHT: f32 = 1080.0;
+
+/// Returns widened `Autosize` limits for `core.applet.popup_container(content)`.
+pub(crate) fn popup_container_limits() -> Limits {
+    Limits::NONE
+        .min_height(1.0)
+        .min_width(POPUP_MIN_WIDTH)
+        .max_width(POPUP_MAX_WIDTH)
+        .max_height(POPUP_MAX_HEIGHT)
+}
+
+/// Returns matching widened `xdg_positioner` size limits for `get_popup_settings`.
+pub(crate) fn popup_positioner_limits() -> Limits {
+    Limits::NONE
+        .min_height(1.0)
+        .min_width(POPUP_MIN_WIDTH)
+        .max_width(POPUP_MAX_WIDTH)
+        .max_height(POPUP_POSITIONER_MAX_HEIGHT)
+}
+
+/// Read-only view inputs passed from [`crate::applet::PulseApplet::view_window`] to [`view_popup`].
+pub(crate) struct PopupViewProps<'a> {
+    pub(crate) core: &'a Core,
+    pub(crate) config: &'a PulseConfig,
+    pub(crate) snapshot: Option<&'a SystemSnapshot>,
+    pub(crate) history_60s: &'a [HistoryPoint],
+    pub(crate) theme_ctx: ThemeContext,
+    pub(crate) active_tab: TabId,
+    pub(crate) paused: bool,
+    pub(crate) settings_focus_top_bar: bool,
+    pub(crate) overview_caches: &'a OverviewChartCaches,
+}
+
+/// Renders the complete Pulse floating popover shell wrapped in `core.applet.popup_container`
+/// with widened `420–460 px` (`440 px` target) width limits.
+pub(crate) fn view_popup<'a>(props: &PopupViewProps<'a>) -> Element<'a, Message> {
+    let header_el = header::view(&HeaderProps {
+        config: props.config,
+        snapshot: props.snapshot,
+        theme_ctx: props.theme_ctx,
+        active_tab: props.active_tab,
+        paused: props.paused,
+    });
+    let body_el = render_tab_body(props);
+    let footer_el = footer::view(&FooterProps {
+        config: props.config,
+        snapshot: props.snapshot,
+        theme_ctx: props.theme_ctx,
+        active_tab: props.active_tab,
+        paused: props.paused,
+    });
+
+    let content = widget::column::with_capacity(5)
+        .push(header_el)
         .push(widget::divider::horizontal::default())
-        .push(body)
+        .push(body_el)
         .push(widget::divider::horizontal::default())
-        .push(footer)
+        .push(footer_el)
         .spacing(8)
         .padding(12)
-        .width(Length::Fill);
+        .width(Length::Fixed(POPUP_TARGET_WIDTH));
 
-    core.applet.popup_container(content).into()
-}
-
-fn render_header<Message: Clone + 'static>(
-    snapshot: Option<&SystemSnapshot>,
-    on_close: Message,
-) -> Element<'_, Message> {
-    let icon = widget::icon(PulseIcon::Pulse.handle())
-        .width(Length::Fixed(18.0))
-        .height(Length::Fixed(18.0));
-
-    let title = widget::text::title4("Pulse");
-
-    let mut row = widget::row::with_capacity(4)
-        .align_y(Alignment::Center)
-        .spacing(8)
-        .push(icon)
-        .push(title)
-        .push(widget::space::horizontal().width(Length::Fill));
-
-    if let Some(profile) = snapshot.and_then(|s| s.power.active_profile.as_ref()) {
-        let label = match profile {
-            pulse_telemetry::PowerProfile::Battery => "Battery",
-            pulse_telemetry::PowerProfile::Balanced => "Balanced",
-            pulse_telemetry::PowerProfile::Performance => "Performance",
-            pulse_telemetry::PowerProfile::Other(s) => s.as_str(),
-        };
-        row = row.push(
-            widget::container(widget::text::caption(label))
-                .padding([2, 6])
-                .class(theme::Container::custom(|theme| {
-                    let cosmic = theme.cosmic();
-                    cosmic::iced::widget::container::Style {
-                        background: Some(Background::Color(
-                            Color::from(cosmic.accent.base).scale_alpha(0.18),
-                        )),
-                        text_color: Some(cosmic.accent_text_color().into()),
-                        border: Border {
-                            radius: cosmic.corner_radii.radius_xs.into(),
-                            ..Default::default()
-                        },
-                        ..Default::default()
-                    }
-                })),
-        );
-    }
-
-    let close_btn = widget::button::custom(widget::text::body("×"))
-        .name("Close Pulse")
-        .description("Close Pulse popover")
-        .on_press(on_close)
-        .padding([2, 6])
-        .class(theme::Button::Text);
-
-    row = row.push(close_btn);
-    row.into()
-}
-
-fn render_tab_bar<'a, Message: Clone + 'static>(
-    active_tab: TabId,
-    on_select_tab: impl Fn(TabId) -> Message + Copy + 'static,
-) -> Element<'a, Message> {
-    let build_row = |tabs: &'static [(TabId, &'static str, u16)]| -> Element<'a, Message> {
-        let mut r = widget::row::with_capacity(tabs.len()).spacing(4);
-        for &(tab_id, label, portion) in tabs {
-            let is_active = tab_id == active_tab;
-            let btn = widget::button::custom(
-                widget::container(widget::text::caption(label).wrapping(Wrapping::None))
-                    .width(Length::Fill)
-                    .align_x(Horizontal::Center),
-            )
-            .name(label)
-            .description(if is_active {
-                format!("{label} tab, selected")
-            } else {
-                format!("Switch to {label} tab")
-            })
-            .selected(is_active)
-            .width(Length::FillPortion(portion))
-            .padding(Padding::from([4, 4]))
-            .on_press(on_select_tab(tab_id))
-            .class(tab_button_class(is_active));
-            r = r.push(btn);
-        }
-        r.into()
-    };
-
-    widget::column::with_capacity(2)
-        .push(build_row(TAB_ROW_PRIMARY))
-        .push(build_row(TAB_ROW_SECONDARY))
-        .spacing(4)
-        .width(Length::Fill)
+    props
+        .core
+        .applet
+        .popup_container(content)
+        .limits(popup_container_limits())
         .into()
 }
 
-fn tab_button_class(is_active: bool) -> theme::Button {
-    let make_style = move |theme: &cosmic::Theme, hovered: bool, pressed: bool| {
-        let cosmic = theme.cosmic();
-        let mut s = widget::button::Style::new();
-        s.border_radius = cosmic.corner_radii.radius_xs.into();
-        if is_active {
-            s.background = Some(Background::Color(cosmic.accent.base.into()));
-            s.text_color = Some(cosmic.accent.on.into());
-        } else if pressed {
-            s.background = Some(Background::Color(cosmic.button.pressed.into()));
-            s.text_color = Some(cosmic.button.on.into());
-        } else if hovered {
-            s.background = Some(Background::Color(cosmic.button.hover.into()));
-            s.text_color = Some(cosmic.button.on.into());
-        } else {
-            s.background = Some(Background::Color(
-                Color::from(cosmic.button.base).scale_alpha(0.45),
-            ));
-            s.text_color = Some(cosmic.on_bg_color().into());
-        }
-        s
-    };
-
-    theme::Button::Custom {
-        active: Box::new(move |_focused, theme| make_style(theme, false, false)),
-        disabled: Box::new(move |theme| make_style(theme, false, false)),
-        hovered: Box::new(move |_focused, theme| make_style(theme, true, false)),
-        pressed: Box::new(move |_focused, theme| make_style(theme, true, true)),
-    }
-}
-
-fn render_tab_body<'a, Message: 'a>(
-    config: &'a PulseConfig,
-    snapshot: Option<&'a SystemSnapshot>,
-    active_tab: TabId,
-) -> Element<'a, Message> {
-    if active_tab == TabId::Settings {
-        return render_settings_summary(config);
+fn render_tab_body<'a>(props: &PopupViewProps<'a>) -> Element<'a, Message> {
+    if props.active_tab == TabId::Settings {
+        return render_settings_summary(props.config, props.settings_focus_top_bar);
     }
 
-    let Some(snap) = snapshot else {
+    let Some(snap) = props.snapshot else {
         return widget::container(widget::text::body("Sampling telemetry…"))
             .padding([16, 4])
             .width(Length::Fill)
@@ -205,23 +121,27 @@ fn render_tab_body<'a, Message: 'a>(
             .into();
     };
 
-    match active_tab {
-        TabId::Overview => render_overview(config, snap),
-        TabId::Cpu => render_cpu_summary(config, snap),
-        TabId::Gpu => render_gpu_summary(config, snap),
-        TabId::Sensors => render_fans_sensors_summary(config, snap),
-        TabId::Storage => render_storage_summary(config, snap),
-        TabId::Memory => render_memory_summary(config, snap),
-        TabId::Network => render_network_summary(config, snap),
+    match props.active_tab {
+        TabId::Overview => overview::view(
+            props.config,
+            snap,
+            props.history_60s,
+            props.theme_ctx,
+            props.overview_caches,
+            props.paused,
+        ),
+        TabId::Cpu => render_cpu_summary(props.config, snap),
+        TabId::Gpu => render_gpu_summary(props.config, snap),
+        TabId::Sensors => render_fans_sensors_summary(props.config, snap),
+        TabId::Storage => render_storage_summary(props.config, snap),
+        TabId::Memory => render_memory_summary(props.config, snap),
+        TabId::Network => render_network_summary(props.config, snap),
         TabId::Power => render_power_summary(snap),
-        TabId::Settings => render_settings_summary(config),
+        TabId::Settings => render_settings_summary(props.config, props.settings_focus_top_bar),
     }
 }
 
-fn kv_row<'a, Message: 'a>(
-    label: impl Into<String>,
-    value: impl Into<String>,
-) -> Element<'a, Message> {
+fn kv_row<'a>(label: impl Into<String>, value: impl Into<String>) -> Element<'a, Message> {
     widget::row::with_capacity(3)
         .align_y(Alignment::Center)
         .spacing(8)
@@ -236,114 +156,7 @@ fn kv_row<'a, Message: 'a>(
         .into()
 }
 
-fn render_overview<'a, Message: 'a>(
-    config: &'a PulseConfig,
-    snap: &'a SystemSnapshot,
-) -> Element<'a, Message> {
-    let cpu_val = format!(
-        "{}  ·  {}",
-        fmt_percent(snap.cpu.usage_percent, 1),
-        fmt_temp(snap.cpu.coretemp.package_celsius, config.units.temp, 0)
-    );
-
-    let mem_val = if snap.memory.total_kib > 0 {
-        format!(
-            "{} / {} ({})",
-            fmt_bytes_compact(
-                snap.memory.used_kib.saturating_mul(1024),
-                config.units.size_standard,
-                1
-            ),
-            fmt_bytes_compact(
-                snap.memory.total_kib.saturating_mul(1024),
-                config.units.size_standard,
-                0
-            ),
-            fmt_percent(Some(snap.memory.usage_percent), 0),
-        )
-    } else {
-        String::from("unavailable")
-    };
-
-    let gpu_val = if let Some(nv) = snap.nvidia_gpus.first() {
-        match nv.power_state {
-            GpuPowerState::SuspendedD3 => String::from("dGPU suspended (D3cold)"),
-            GpuPowerState::Transitioning => String::from("dGPU waking…"),
-            GpuPowerState::Active | GpuPowerState::Unknown => {
-                #[allow(clippy::cast_precision_loss)]
-                let pct = nv.gpu_util_percent.map(|v| v as f32);
-                format!(
-                    "{}  ·  {}",
-                    fmt_percent(pct, 0),
-                    fmt_temp(nv.temperature_celsius, config.units.temp, 0),
-                )
-            }
-        }
-    } else if let Some(drm) = snap.drm_gpus.first() {
-        format!(
-            "{}  ·  {}",
-            fmt_percent(drm.gpu_busy_percent, 0),
-            fmt_temp(drm.temperature_celsius, config.units.temp, 0),
-        )
-    } else {
-        String::from("none detected")
-    };
-
-    let net_val = format!(
-        "{}  {}",
-        fmt_net_rate(
-            '↓',
-            snap.network.total_rx_bytes_per_sec,
-            config.units.net,
-            config.units.size_standard,
-            1,
-        ),
-        fmt_net_rate(
-            '↑',
-            snap.network.total_tx_bytes_per_sec,
-            config.units.net,
-            config.units.size_standard,
-            1,
-        ),
-    );
-
-    let (disk_r, disk_w) = snap.storage.disks.iter().fold((0.0, 0.0), |(r, w), d| {
-        (r + d.read_bytes_per_sec, w + d.write_bytes_per_sec)
-    });
-    let disk_val = format!(
-        "{}  {}",
-        fmt_storage_rate('↓', disk_r, config.units.size_standard, 1),
-        fmt_storage_rate('↑', disk_w, config.units.size_standard, 1),
-    );
-
-    let mut col = widget::column::with_capacity(7)
-        .spacing(6)
-        .push(kv_row("CPU", cpu_val))
-        .push(kv_row("GPU", gpu_val))
-        .push(kv_row("Memory", mem_val))
-        .push(kv_row("Storage I/O", disk_val))
-        .push(kv_row("Network", net_val));
-
-    if let Some(bat) = snap.power.batteries.first() {
-        let bat_val = format!(
-            "{}  ·  {}",
-            fmt_percent(bat.capacity_percent, 0),
-            fmt_watts(bat.power_watts, 1),
-        );
-        col = col.push(kv_row("Battery", bat_val));
-    }
-
-    if let Some(fastest) = snap.hwmon.fans.iter().max_by_key(|f| f.rpm) {
-        col = col.push(kv_row(
-            "Max Fan",
-            fmt_fan_rpm(Some(fastest.rpm)).to_string(),
-        ));
-    }
-
-    col.into()
-}
-
-fn render_cpu_summary<'a, Message: 'a>(
+fn render_cpu_summary<'a>(
     config: &'a PulseConfig,
     snap: &'a SystemSnapshot,
 ) -> Element<'a, Message> {
@@ -377,7 +190,7 @@ fn render_cpu_summary<'a, Message: 'a>(
     col.into()
 }
 
-fn render_gpu_summary<'a, Message: 'a>(
+fn render_gpu_summary<'a>(
     config: &'a PulseConfig,
     snap: &'a SystemSnapshot,
 ) -> Element<'a, Message> {
@@ -424,7 +237,7 @@ fn render_gpu_summary<'a, Message: 'a>(
     col.into()
 }
 
-fn render_fans_sensors_summary<'a, Message: 'a>(
+fn render_fans_sensors_summary<'a>(
     config: &'a PulseConfig,
     snap: &'a SystemSnapshot,
 ) -> Element<'a, Message> {
@@ -465,7 +278,7 @@ fn render_fans_sensors_summary<'a, Message: 'a>(
     col.into()
 }
 
-fn render_storage_summary<'a, Message: 'a>(
+fn render_storage_summary<'a>(
     config: &'a PulseConfig,
     snap: &'a SystemSnapshot,
 ) -> Element<'a, Message> {
@@ -515,7 +328,7 @@ fn render_storage_summary<'a, Message: 'a>(
     col.into()
 }
 
-fn render_memory_summary<'a, Message: 'a>(
+fn render_memory_summary<'a>(
     config: &'a PulseConfig,
     snap: &'a SystemSnapshot,
 ) -> Element<'a, Message> {
@@ -570,7 +383,7 @@ fn render_memory_summary<'a, Message: 'a>(
     col.into()
 }
 
-fn render_network_summary<'a, Message: 'a>(
+fn render_network_summary<'a>(
     config: &'a PulseConfig,
     snap: &'a SystemSnapshot,
 ) -> Element<'a, Message> {
@@ -620,7 +433,7 @@ fn render_network_summary<'a, Message: 'a>(
     col.into()
 }
 
-fn render_power_summary<'a, Message: 'a>(snap: &'a SystemSnapshot) -> Element<'a, Message> {
+fn render_power_summary(snap: &SystemSnapshot) -> Element<'_, Message> {
     let mut col = widget::column::with_capacity(6).spacing(6);
 
     let ac_str = match snap.power.ac_online {
@@ -658,8 +471,8 @@ fn render_power_summary<'a, Message: 'a>(snap: &'a SystemSnapshot) -> Element<'a
     col.into()
 }
 
-fn render_settings_summary<'a, Message: 'a>(config: &'a PulseConfig) -> Element<'a, Message> {
-    widget::column::with_capacity(6)
+fn render_settings_summary(config: &PulseConfig, focus_top_bar: bool) -> Element<'_, Message> {
+    let mut col = widget::column::with_capacity(7)
         .spacing(6)
         .push(kv_row("Palette", config.theme.palette.display_name()))
         .push(kv_row(
@@ -684,53 +497,32 @@ fn render_settings_summary<'a, Message: 'a>(config: &'a PulseConfig) -> Element<
                 pulse_config::ClickBehavior::OpenOverview => String::from("Open Overview"),
                 pulse_config::ClickBehavior::JumpToTab(_) => String::from("Jump to Pill Tab"),
             },
-        ))
-        .push(widget::text::caption(
-            "Live cosmic-config v1 watching is active; full interactive editor arrives in Slice 7.",
-        ))
-        .into()
+        ));
+
+    let note = if focus_top_bar {
+        "Top Bar customization section selected — full interactive Top Bar & RGBA Studio arrives in Slice 7."
+    } else {
+        "Live cosmic-config v1 watching is active; full interactive editor arrives in Slice 7."
+    };
+    col = col.push(widget::text::caption(note));
+    col.into()
 }
 
-fn render_footer<'a, Message: Clone + 'static>(
-    config: &'a PulseConfig,
-    snapshot: Option<&'a SystemSnapshot>,
-    active_tab: TabId,
-    on_select_tab: impl Fn(TabId) -> Message + Copy + 'static,
-) -> Element<'a, Message> {
-    let sweep_text = match snapshot {
-        Some(s) => format!(
-            "Sweep: {} µs · {} ms",
-            s.timings.total_us,
-            config.effective_open_poll_ms()
-        ),
-        None => format!("Poll: {} ms", config.effective_open_poll_ms()),
-    };
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    let target_tab = if active_tab == TabId::Settings {
-        TabId::Overview
-    } else {
-        TabId::Settings
-    };
-    let toggle_label = if active_tab == TabId::Settings {
-        "Overview"
-    } else {
-        "Settings"
-    };
+    #[test]
+    fn popup_width_limits_override_libcosmic_360px_clamp_consistently() {
+        let container = popup_container_limits();
+        let positioner = popup_positioner_limits();
 
-    widget::row::with_capacity(3)
-        .align_y(Alignment::Center)
-        .push(widget::text::caption(sweep_text))
-        .push(widget::space::horizontal().width(Length::Fill))
-        .push(
-            widget::button::text(toggle_label)
-                .description(if active_tab == TabId::Settings {
-                    "Return to Overview tab"
-                } else {
-                    "Open Settings tab"
-                })
-                .on_press(on_select_tab(target_tab))
-                .padding([2, 6])
-                .class(theme::Button::Text),
-        )
-        .into()
+        assert!((container.min().width - 420.0).abs() < f32::EPSILON);
+        assert!((container.max().width - 460.0).abs() < f32::EPSILON);
+        assert!((positioner.min().width - 420.0).abs() < f32::EPSILON);
+        assert!((positioner.max().width - 460.0).abs() < f32::EPSILON);
+        assert!(POPUP_TARGET_WIDTH >= container.min().width);
+        assert!(POPUP_TARGET_WIDTH <= container.max().width);
+        assert!((POPUP_TARGET_WIDTH - 440.0).abs() < f32::EPSILON);
+    }
 }
