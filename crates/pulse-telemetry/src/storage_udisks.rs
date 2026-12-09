@@ -78,6 +78,7 @@ struct RawMountEntry {
 pub struct StorageCollector {
     proc_root: PathBuf,
     sys_root: PathBuf,
+    in_flatpak: bool,
     diskstats_file: PersistentFile,
     diskstats_buf: Vec<u8>,
     mounts_buf: Vec<u8>,
@@ -109,6 +110,7 @@ impl StorageCollector {
         Self {
             proc_root,
             sys_root,
+            in_flatpak: is_running_in_flatpak(),
             diskstats_file,
             diskstats_buf: Vec::with_capacity(DEFAULT_STACK_BUF_SIZE),
             mounts_buf: Vec::new(),
@@ -118,6 +120,14 @@ impl StorageCollector {
             disk_meta_cache: HashMap::new(),
             smart_cache: TtlCache::new(DEFAULT_SMART_TTL),
         }
+    }
+
+    /// Overrides detected Flatpak sandbox status for deterministic testing.
+    #[cfg(test)]
+    #[must_use]
+    const fn with_flatpak(mut self, in_flatpak: bool) -> Self {
+        self.in_flatpak = in_flatpak;
+        self
     }
 
     /// Overrides the TTL used to cache `UDisks2` SMART query results.
@@ -268,8 +278,8 @@ impl StorageCollector {
             return Vec::new();
         }
 
-        let raw_entries = parse_proc_mounts(&self.mounts_buf);
-        let deduped = deduplicate_mounts(raw_entries);
+        let raw_entries = parse_proc_mounts(&self.mounts_buf, self.in_flatpak);
+        let deduped = deduplicate_mounts(raw_entries, self.in_flatpak);
 
         let mut mounts = Vec::with_capacity(deduped.len());
         for entry in deduped {
@@ -509,9 +519,27 @@ fn classify_disk_kind(name: &str, rotational: Option<u64>) -> DiskKind {
 // Warm Tier: /proc/mounts Octal Unescaping, Filtering & statvfs
 // ============================================================================
 
+/// Detects whether the current process is executing inside a Flatpak sandbox.
+fn is_running_in_flatpak() -> bool {
+    std::env::var_os("FLATPAK_ID").is_some() || Path::new("/.flatpak-info").exists()
+}
+
+/// Returns `true` when `mount_point` is an internal Flatpak sandbox bind-mount target
+/// (`/app`, `/app/*`, `/usr`, `/usr/*`, `/etc`, `/etc/*`, `/run/host`, `/run/host/*`)
+/// that should be hidden so host block devices do not appear as container system directories.
+fn is_flatpak_internal_mount(mount_point: &str) -> bool {
+    const INTERNAL_PREFIXES: &[&str] = &["/app", "/usr", "/etc", "/run/host"];
+    INTERNAL_PREFIXES.iter().any(|&prefix| {
+        mount_point == prefix
+            || mount_point
+                .strip_prefix(prefix)
+                .is_some_and(|rest| rest.starts_with('/'))
+    })
+}
+
 /// Parses `/proc/self/mounts` or `/proc/mounts` bytes, decoding octal escapes and filtering out
-/// kernel/desktop pseudo-filesystems.
-fn parse_proc_mounts(bytes: &[u8]) -> Vec<RawMountEntry> {
+/// kernel/desktop pseudo-filesystems (plus container-internal bind-mount targets when `in_flatpak`).
+fn parse_proc_mounts(bytes: &[u8], in_flatpak: bool) -> Vec<RawMountEntry> {
     let mut entries = Vec::new();
 
     for line in split_lines(bytes) {
@@ -531,7 +559,7 @@ fn parse_proc_mounts(bytes: &[u8]) -> Vec<RawMountEntry> {
 
         let device = unescape_mount_field(dev_raw);
         let mount_point = unescape_mount_field(mnt_raw);
-        if mount_point.is_empty() {
+        if mount_point.is_empty() || (in_flatpak && is_flatpak_internal_mount(&mount_point)) {
             continue;
         }
 
@@ -621,10 +649,16 @@ fn is_pseudo_filesystem(fs_type: &str) -> bool {
 
 /// Collapses over-mounts (keeping the newest mount per mount point) and deduplicates bind mounts
 /// sharing the same backing device (keeping the shortest canonical mount point).
-fn deduplicate_mounts(entries: Vec<RawMountEntry>) -> Vec<RawMountEntry> {
+///
+/// When `in_flatpak` is `true`, container-internal bind-mount targets (`/app`, `/usr`, `/etc`,
+/// `/run/host` and their subtrees) are filtered prior to deduplication so real host volumes win.
+fn deduplicate_mounts(entries: Vec<RawMountEntry>, in_flatpak: bool) -> Vec<RawMountEntry> {
     // Pass 1: Later mounts at the exact same mount point shadow earlier ones.
     let mut by_mount_point: HashMap<String, RawMountEntry> = HashMap::new();
     for entry in entries {
+        if in_flatpak && is_flatpak_internal_mount(&entry.mount_point) {
+            continue;
+        }
         by_mount_point.insert(entry.mount_point.clone(), entry);
     }
 
@@ -1477,10 +1511,10 @@ gvfsd-fuse /run/user/1000/gvfs fuse.gvfsd-fuse rw 0 0
 /dev/nvme1n1p1 /boot/efi vfat rw,relatime 0 0
 ";
 
-        let parsed = parse_proc_mounts(raw.as_bytes());
+        let parsed = parse_proc_mounts(raw.as_bytes(), false);
         assert_eq!(parsed.len(), 4);
 
-        let deduped = deduplicate_mounts(parsed);
+        let deduped = deduplicate_mounts(parsed, false);
         assert_eq!(deduped.len(), 3);
 
         // `/` beats longer bind mount `/var/lib/containers/bind` for `/dev/nvme1n1p3`.
@@ -1496,6 +1530,99 @@ gvfsd-fuse /run/user/1000/gvfs fuse.gvfsd-fuse rw 0 0
 
         assert_eq!(deduped[2].mount_point, "/mnt/My Backup");
         assert!(deduped[2].read_only);
+    }
+
+    #[test]
+    fn filters_flatpak_internal_bind_mounts_while_preserving_native_mounts() {
+        let flatpak_mounts = "\
+tmpfs / tmpfs rw,nosuid,nodev 0 0
+proc /proc proc rw,nosuid,nodev,noexec 0 0
+/dev/nvme1n1p3 /usr ext4 ro,relatime 0 0
+/dev/nvme1n1p3 /usr/lib/GL/default ext4 ro,relatime 0 0
+/dev/nvme1n1p3 /app ext4 ro,relatime 0 0
+/dev/nvme1n1p3 /app/share/icons ext4 ro,relatime 0 0
+/dev/nvme1n1p3 /etc ext4 ro,relatime 0 0
+/dev/nvme1n1p3 /etc/resolv.conf ext4 ro,relatime 0 0
+/dev/nvme1n1p3 /run/host ext4 ro,relatime 0 0
+/dev/nvme1n1p3 /run/host/fonts ext4 ro,relatime 0 0
+/dev/nvme1n1p3 /home/fernando ext4 rw,noatime 0 0
+/dev/nvme0n1p1 /apps/data ext4 rw,noatime 0 0
+/dev/sda1 /run/media/fernando/USB\\040Drive exfat rw,nosuid,nodev 0 0
+";
+
+        // Inside Flatpak: internal bind-mounts (/app, /usr, /etc, /run/host and children) are
+        // excluded BEFORE deduplication so `/dev/nvme1n1p3` resolves to `/home/fernando`
+        // rather than `/usr`, while non-internal siblings (`/apps/data`, `/run/media/...`) stay.
+        let flatpak_parsed = parse_proc_mounts(flatpak_mounts.as_bytes(), true);
+        let flatpak_deduped = deduplicate_mounts(flatpak_parsed, true);
+        let flatpak_points: Vec<&str> = flatpak_deduped
+            .iter()
+            .map(|e| e.mount_point.as_str())
+            .collect();
+        assert_eq!(
+            flatpak_points,
+            vec![
+                "/apps/data",
+                "/home/fernando",
+                "/run/media/fernando/USB Drive"
+            ]
+        );
+        assert_eq!(flatpak_deduped[1].device, "/dev/nvme1n1p3");
+
+        // Direct deduplicate_mounts(..., true) also strips internal targets defensively.
+        let raw_unfiltered = parse_proc_mounts(flatpak_mounts.as_bytes(), false);
+        assert!(
+            raw_unfiltered.iter().any(|e| e.mount_point == "/usr"),
+            "native parse must keep /usr"
+        );
+        let deduped_defensive = deduplicate_mounts(raw_unfiltered, true);
+        assert_eq!(
+            deduped_defensive
+                .iter()
+                .map(|e| e.mount_point.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "/apps/data",
+                "/home/fernando",
+                "/run/media/fernando/USB Drive"
+            ]
+        );
+
+        // Native (non-Flatpak) host with dedicated `/`, `/usr`, and `/etc/opt` partitions works cleanly.
+        let native_mounts = "\
+/dev/nvme1n1p2 / ext4 rw,noatime 0 0
+/dev/nvme1n1p3 /usr ext4 ro,noatime 0 0
+/dev/nvme0n1p1 /etc/opt ext4 rw,noatime 0 0
+/dev/nvme0n1p2 /app btrfs rw,noatime 0 0
+";
+        let native_parsed = parse_proc_mounts(native_mounts.as_bytes(), false);
+        let native_deduped = deduplicate_mounts(native_parsed, false);
+        let native_points: Vec<&str> = native_deduped
+            .iter()
+            .map(|e| e.mount_point.as_str())
+            .collect();
+        assert_eq!(native_points, vec!["/", "/app", "/etc/opt", "/usr"]);
+
+        // Collector honors `in_flatpak` flag end-to-end when polling mock mounts.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let proc_root = dir.path().join("proc");
+        let sys_root = dir.path().join("sys");
+        let real_mnt = dir.path().join("host_vol");
+        fs::create_dir_all(&real_mnt).expect("create host_vol");
+        let fixture = format!(
+            "/dev/nvme1n1p3 /usr ext4 ro 0 0\n/dev/nvme1n1p3 {} ext4 rw 0 0\n",
+            real_mnt.to_string_lossy()
+        );
+        write_fixture(&proc_root.join("mounts"), fixture.as_bytes());
+
+        let mut flatpak_collector =
+            StorageCollector::with_roots(&proc_root, &sys_root).with_flatpak(true);
+        let flatpak_snap = flatpak_collector.poll(true);
+        assert_eq!(flatpak_snap.mounts.len(), 1);
+        assert_eq!(
+            flatpak_snap.mounts[0].mount_point,
+            real_mnt.to_string_lossy()
+        );
     }
 
     #[test]
