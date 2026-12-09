@@ -1,6 +1,6 @@
 [package]
 name = "pulse-config"
-description = "Configuration schema and constants for Pulse (cosmic-ext-applet-pulse)"
+description = "Versioned cosmic-config schema, 3-tier RGBA theming engine, and composable top-bar model for Pulse"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
@@ -11,6 +11,7 @@ license = "MPL-2.0"
 cosmic-config.workspace = true
 serde.workspace = true
 ron.workspace = true
+pulse-telemetry.workspace = true
 
 [lints]
 workspace = true
