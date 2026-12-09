@@ -949,27 +949,34 @@ fn accumulate_tab_poll_plan(plan: &mut PollPlan, active_tab: Option<TabId>) {
                 | PollMask::POWER_BATTERY
                 | PollMask::GPU_NVML
                 | PollMask::GPU_DRM
+                | PollMask::HWMON_SLOW
+                | PollMask::STORAGE_MOUNTS
+                | PollMask::STORAGE_SMART
                 | PollMask::POWER_PROFILES;
         }
         Some(TabId::Cpu) => {
-            plan.mask |= PollMask::CPU | PollMask::CPU_FREQ | PollMask::TOP_PROCS;
+            plan.mask |=
+                PollMask::CPU | PollMask::CPU_FREQ | PollMask::TOP_PROCS | PollMask::POWER_PROFILES;
             plan.coretemp_mode = CoretempMode::AllCores;
         }
         Some(TabId::Gpu) => {
-            plan.mask |= PollMask::GPU_NVML | PollMask::GPU_DRM;
+            plan.mask |= PollMask::GPU_NVML | PollMask::GPU_DRM | PollMask::POWER_PROFILES;
         }
         Some(TabId::Memory) => {
-            plan.mask |= PollMask::MEMORY | PollMask::TOP_PROCS;
+            plan.mask |= PollMask::MEMORY | PollMask::TOP_PROCS | PollMask::POWER_PROFILES;
         }
         Some(TabId::Sensors) => {
-            plan.mask |= PollMask::CPU | PollMask::HWMON_SLOW;
+            plan.mask |= PollMask::CPU | PollMask::HWMON_SLOW | PollMask::POWER_PROFILES;
             plan.coretemp_mode = CoretempMode::AllCores;
         }
         Some(TabId::Storage) => {
-            plan.mask |= PollMask::DISK_IO | PollMask::STORAGE_MOUNTS | PollMask::STORAGE_SMART;
+            plan.mask |= PollMask::DISK_IO
+                | PollMask::STORAGE_MOUNTS
+                | PollMask::STORAGE_SMART
+                | PollMask::POWER_PROFILES;
         }
         Some(TabId::Network) => {
-            plan.mask |= PollMask::NETWORK_IO | PollMask::NETWORK_WIFI;
+            plan.mask |= PollMask::NETWORK_IO | PollMask::NETWORK_WIFI | PollMask::POWER_PROFILES;
         }
         Some(TabId::Power) => {
             plan.mask |= PollMask::POWER_BATTERY | PollMask::POWER_PROFILES;

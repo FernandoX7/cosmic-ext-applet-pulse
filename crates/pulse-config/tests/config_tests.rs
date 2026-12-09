@@ -1460,32 +1460,6 @@ fn required_poll_mask_edge_cases_empty_bar_and_all_open_tabs() {
     assert_eq!(open_default.coretemp_mode, CoretempMode::AllCores);
     assert!(!open_default.mask.contains(PollMask::GPU_DRM_FDINFO));
 
-    // Overview, Cpu, Memory, Power tabs stay strictly scoped.
-    let overview = empty_bar.required_poll_mask(true, Some(TabId::Overview));
-    assert!(
-        overview
-            .mask
-            .contains(PollMask::CPU | PollMask::MEMORY | PollMask::POWER_PROFILES)
-    );
-    assert!(!overview.mask.contains(PollMask::HWMON_SLOW));
-    assert!(!overview.mask.contains(PollMask::STORAGE_SMART));
-
-    let cpu_tab = empty_bar.required_poll_mask(true, Some(TabId::Cpu));
-    assert_eq!(
-        cpu_tab.mask,
-        PollMask::CPU | PollMask::CPU_FREQ | PollMask::TOP_PROCS
-    );
-    assert_eq!(cpu_tab.coretemp_mode, CoretempMode::AllCores);
-
-    let mem_tab = empty_bar.required_poll_mask(true, Some(TabId::Memory));
-    assert_eq!(mem_tab.mask, PollMask::MEMORY | PollMask::TOP_PROCS);
-
-    let power_tab = empty_bar.required_poll_mask(true, Some(TabId::Power));
-    assert_eq!(
-        power_tab.mask,
-        PollMask::POWER_BATTERY | PollMask::POWER_PROFILES
-    );
-
     // FanSensorTarget::from_sensor_id constructs canonical cross-reboot key.
     let sensor_id = SensorId {
         chip_name: String::from("acpi_fan"),
@@ -1496,6 +1470,108 @@ fn required_poll_mask_edge_cases_empty_bar_and_all_open_tabs() {
     assert_eq!(
         FanSensorTarget::from_sensor_id(&sensor_id),
         FanSensorTarget::SpecificSensor(String::from("acpi_fan/INTC1063:00/fan1"))
+    );
+}
+
+#[test]
+fn required_poll_mask_overview_and_header_power_profile_on_all_open_tabs() {
+    let empty_bar = TopBarConfig {
+        items: Vec::new(),
+        ..TopBarConfig::default()
+    };
+
+    // Overview includes fans/thermals, mounts, SMART, and header power profile while staying
+    // free of expensive top-process walks, Wi-Fi scans, and opt-in DRM fdinfo.
+    let overview = empty_bar.required_poll_mask(true, Some(TabId::Overview));
+    assert!(overview.mask.contains(
+        PollMask::CPU
+            | PollMask::CPU_FREQ
+            | PollMask::MEMORY
+            | PollMask::DISK_IO
+            | PollMask::NETWORK_IO
+            | PollMask::POWER_BATTERY
+            | PollMask::GPU_NVML
+            | PollMask::GPU_DRM
+            | PollMask::HWMON_SLOW
+            | PollMask::STORAGE_MOUNTS
+            | PollMask::STORAGE_SMART
+            | PollMask::POWER_PROFILES
+    ));
+    assert!(!overview.mask.contains(PollMask::TOP_PROCS));
+    assert!(!overview.mask.contains(PollMask::NETWORK_WIFI));
+    assert!(!overview.mask.contains(PollMask::GPU_DRM_FDINFO));
+
+    // All non-Settings open tabs include POWER_PROFILES so the header Power Profile badge
+    // populates even when the popover opens directly via ClickBehavior::JumpToTab.
+    for tab in [
+        TabId::Overview,
+        TabId::Cpu,
+        TabId::Gpu,
+        TabId::Sensors,
+        TabId::Storage,
+        TabId::Memory,
+        TabId::Network,
+        TabId::Power,
+    ] {
+        let plan = empty_bar.required_poll_mask(true, Some(tab));
+        assert!(
+            plan.mask.contains(PollMask::POWER_PROFILES),
+            "open tab {tab:?} must include PollMask::POWER_PROFILES for header badge"
+        );
+    }
+    assert!(
+        !empty_bar
+            .required_poll_mask(true, Some(TabId::Settings))
+            .mask
+            .contains(PollMask::POWER_PROFILES),
+        "Settings tab should not add extra D-Bus polling beyond pinned top-bar items"
+    );
+
+    let cpu_tab = empty_bar.required_poll_mask(true, Some(TabId::Cpu));
+    assert_eq!(
+        cpu_tab.mask,
+        PollMask::CPU | PollMask::CPU_FREQ | PollMask::TOP_PROCS | PollMask::POWER_PROFILES
+    );
+    assert_eq!(cpu_tab.coretemp_mode, CoretempMode::AllCores);
+
+    let gpu_tab = empty_bar.required_poll_mask(true, Some(TabId::Gpu));
+    assert_eq!(
+        gpu_tab.mask,
+        PollMask::GPU_NVML | PollMask::GPU_DRM | PollMask::POWER_PROFILES
+    );
+
+    let mem_tab = empty_bar.required_poll_mask(true, Some(TabId::Memory));
+    assert_eq!(
+        mem_tab.mask,
+        PollMask::MEMORY | PollMask::TOP_PROCS | PollMask::POWER_PROFILES
+    );
+
+    let sensors_tab = empty_bar.required_poll_mask(true, Some(TabId::Sensors));
+    assert_eq!(
+        sensors_tab.mask,
+        PollMask::CPU | PollMask::HWMON_SLOW | PollMask::POWER_PROFILES
+    );
+    assert_eq!(sensors_tab.coretemp_mode, CoretempMode::AllCores);
+
+    let storage_tab = empty_bar.required_poll_mask(true, Some(TabId::Storage));
+    assert_eq!(
+        storage_tab.mask,
+        PollMask::DISK_IO
+            | PollMask::STORAGE_MOUNTS
+            | PollMask::STORAGE_SMART
+            | PollMask::POWER_PROFILES
+    );
+
+    let network_tab = empty_bar.required_poll_mask(true, Some(TabId::Network));
+    assert_eq!(
+        network_tab.mask,
+        PollMask::NETWORK_IO | PollMask::NETWORK_WIFI | PollMask::POWER_PROFILES
+    );
+
+    let power_tab = empty_bar.required_poll_mask(true, Some(TabId::Power));
+    assert_eq!(
+        power_tab.mask,
+        PollMask::POWER_BATTERY | PollMask::POWER_PROFILES
     );
 }
 
