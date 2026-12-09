@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<!-- Copyright (C) 2026 Fernando Ramirez -->
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none">
+  <path
+    d="M1.25 8.5H4.1L6.15 3.1L8.95 12.9L11.05 6.75L12.15 8.5H14.75"
+    stroke="#232323"
+    stroke-width="1.65"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+</svg>

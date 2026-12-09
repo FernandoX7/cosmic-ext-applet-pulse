@@ -1,0 +1,75 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  agent-adapters:
+    name: Verify Agent Adapters & Guardrails
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify zero-drift agent adapters
+        run: ./scripts/sync-agents.sh --check
+      - name: Run polyglot guard.py unit tests
+        run: python3 scripts/test-guard.py
+      - name: Validate desktop entry & policy invariants
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends desktop-file-utils
+          desktop-file-validate data/io.github.fernandox7.CosmicExtAppletPulse.desktop
+          ! grep -qi "X-HostWaylandDisplay" data/io.github.fernandox7.CosmicExtAppletPulse.desktop
+      - name: Verify SPDX headers on Rust sources
+        run: |
+          while IFS= read -r -d '' file; do
+            head -n 3 "$file" | grep -q "SPDX-License-Identifier:" || {
+              echo "Missing SPDX-License-Identifier header in $file" >&2
+              exit 1
+            }
+          done < <(find crates -name '*.rs' -print0)
+
+  rust-workspace:
+    name: Check, Test, Lint & License Audit
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang \
+            mold \
+            pkg-config \
+            libxkbcommon-dev \
+            libwayland-dev \
+            libfontconfig1-dev \
+            libfreetype-dev
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Cache Cargo registry & target
+        uses: Swatinem/rust-cache@v2
+      - name: Install cargo-deny
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Check workspace
+        run: cargo check --workspace --all-targets
+      - name: Run workspace tests
+        run: |
+          cargo test --workspace
+          cargo test -p pulse-telemetry --all-features
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Verify headless crate boundaries
+        run: |
+          ! cargo tree -p pulse-telemetry --all-features --prefix none | awk '{print $1}' | grep -qxE 'libcosmic|iced|wgpu|async-io|blocking'
+          ! cargo tree -p pulse-config --prefix none | awk '{print $1}' | grep -qxE 'libcosmic|wgpu'

@@ -1,0 +1,30 @@
+# Rust / Cargo build outputs
+/target/
+**/*.rs.bk
+*.pdb
+
+# Packaging / staging outputs
+/dist/
+/debian/
+/*.deb
+/*.flatpak
+
+# Editor & OS files
+.DS_Store
+Thumbs.db
+*~
+*.swp
+*.swo
+.vscode/
+.idea/
+
+# Local private overrides & secrets
+.env
+.env.*
+!.env.example
+.claude/settings.local.json
+.codex/local.toml
+
+# Python bytecode from local hook tests
+__pycache__/
+*.py[cod]

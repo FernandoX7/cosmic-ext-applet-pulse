@@ -1,0 +1,19 @@
+[package]
+name = "pulse-telemetry"
+description = "Headless, strictly read-only Linux hardware telemetry library for Pulse"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license = "MPL-2.0"
+
+[features]
+default = []
+dbus = ["dep:zbus"]
+
+[dependencies]
+thiserror.workspace = true
+zbus = { workspace = true, optional = true }
+
+[lints]
+workspace = true

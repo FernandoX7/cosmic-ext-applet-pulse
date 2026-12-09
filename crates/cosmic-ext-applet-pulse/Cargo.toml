@@ -1,0 +1,20 @@
+[package]
+name = "cosmic-ext-applet-pulse"
+description = "Hardware telemetry and sensor monitor for the COSMIC™ desktop"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license = "GPL-3.0-only"
+
+[[bin]]
+name = "cosmic-ext-applet-pulse"
+path = "src/main.rs"
+
+[dependencies]
+libcosmic.workspace = true
+pulse-config.workspace = true
+pulse-telemetry.workspace = true
+
+[lints]
+workspace = true

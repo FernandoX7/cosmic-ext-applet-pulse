@@ -1,0 +1,14 @@
+[Desktop Entry]
+Name=Pulse
+Comment=Hardware telemetry and sensor monitor for the COSMIC™ desktop
+Type=Application
+Exec=cosmic-ext-applet-pulse
+Icon=io.github.fernandox7.CosmicExtAppletPulse-symbolic
+Terminal=false
+StartupNotify=false
+NoDisplay=true
+Categories=System;Monitor;
+X-CosmicApplet=true
+X-CosmicShrinkable=true
+X-CosmicHoverPopup=Auto
+X-OverflowPriority=10

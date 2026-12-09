@@ -1,0 +1,9 @@
+Pulse (cosmic-ext-applet-pulse)
+Copyright (C) 2026 Fernando Ramirez
+
+COSMIC™ is a trademark of System76, Inc. Pulse (cosmic-ext-applet-pulse) is an independent community project and is not affiliated with or endorsed by System76, Inc.
+
+Licensing Summary:
+- crates/cosmic-ext-applet-pulse: GNU General Public License v3.0 only (GPL-3.0-only). See LICENSE-GPL-3.0.
+- crates/pulse-telemetry: Mozilla Public License 2.0 (MPL-2.0). See LICENSE-MPL-2.0.
+- crates/pulse-config: Mozilla Public License 2.0 (MPL-2.0). See LICENSE-MPL-2.0.

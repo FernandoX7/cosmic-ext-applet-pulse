@@ -1,0 +1,108 @@
+# cargo-deny configuration for Pulse (cosmic-ext-applet-pulse)
+# Allows only GPL-3.0-only / MPL-2.0 compatible open-source dependency licenses.
+
+[graph]
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+]
+all-features = false
+no-default-features = false
+
+[advisories]
+ignore = []
+
+[licenses]
+confidence-threshold = 0.8
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "MPL-2.0",
+    "GPL-3.0-only",
+    "Unicode-3.0",
+    "BSL-1.0",
+]
+
+# Narrow exceptions for public-domain (FSF Free/Libre, GPL-3.0/MPL-2.0 compatible)
+# transitive crates pulled in exclusively by pinned libcosmic / cosmic-config.
+[[licenses.exceptions]]
+allow = ["CC0-1.0"]
+crate = "almost"
+
+[[licenses.exceptions]]
+allow = ["Unlicense"]
+crate = "apply"
+
+[[licenses.exceptions]]
+allow = ["CC0-1.0"]
+crate = "hexf-parse"
+
+[[licenses.exceptions]]
+allow = ["CC0-1.0"]
+crate = "notify"
+
+# Upstream workspace subcrates in pinned git repos omit `package.license` in their
+# member Cargo.toml while inheriting the repository root LICENSE file.
+[[licenses.clarify]]
+crate = "cosmic-config"
+expression = "MPL-2.0"
+license-files = []
+
+[[licenses.clarify]]
+crate = "cosmic-config-derive"
+expression = "MPL-2.0"
+license-files = []
+
+[[licenses.clarify]]
+crate = "cosmic-theme"
+expression = "MPL-2.0"
+license-files = []
+
+[[licenses.clarify]]
+crate = "iced_accessibility"
+expression = "MIT"
+license-files = []
+
+[[licenses.clarify]]
+crate = "cosmic-panel-config"
+expression = "GPL-3.0-only"
+license-files = []
+
+[[licenses.clarify]]
+crate = "xdg-shell-wrapper-config"
+expression = "GPL-3.0-only"
+license-files = []
+
+[[licenses.clarify]]
+crate = "dnd"
+expression = "MIT"
+license-files = []
+
+[[licenses.clarify]]
+crate = "mime"
+expression = "MIT"
+license-files = []
+
+[bans]
+multiple-versions = "warn"
+wildcards = "allow"
+highlight = "all"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = [
+    "https://github.com/jackpot51/rust-atomicwrites",
+    "https://github.com/wash2/accesskit",
+]
+
+[sources.allow-org]
+github = [
+    "pop-os",
+    "iced-rs",
+]
