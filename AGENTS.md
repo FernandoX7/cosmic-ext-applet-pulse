@@ -33,9 +33,9 @@ Pulse is a strictly read-only hardware telemetry and sensor monitor applet for t
 6. **Strictly Read-Only, Zero Subprocesses, Zero Privilege Escalation**
    - **NEVER** spawn subprocesses (`std::process::Command`, `tokio::process::Command`, shell outs like `sensors`, `nvidia-smi`, `lsblk`, `dmidecode`).
    - **NEVER** request root, `sudo`, or Polkit prompts, and never write to `/sys` or hardware control nodes.
-   - Read kernel telemetry directly in Rust from `/proc`, `/sys/class/hwmon`, `/sys/class/thermal`, `/sys/class/power_supply`, `/sys/devices/system/cpu`, and read-only D-Bus endpoints.
-7. **Strict Crate Boundaries**
-   - `crates/pulse-telemetry`: **ZERO** GUI / `libcosmic` / `iced` dependencies.
+   - Read kernel telemetry directly in Rust from `/proc`, `/sys`, dynamic `libnvidia-ml.so.1` (RTD3-gated via PCI `power/runtime_status` BEFORE `Nvml::init()`), and read-only Tokio-only `zbus 6` D-Bus endpoints.
+7. **Strict Crate Boundaries & Bus-Aware 3-Tier Telemetry**
+   - `crates/pulse-telemetry`: **ZERO** GUI / `libcosmic` / `iced` / `sysinfo` / `regex` dependencies. Uses `TelemetryEngine` + `PollMask` (`Hot` persistent `OwnedFd` + `rustix::io::pread` / `Warm` open-on-demand / `ColdPush` D-Bus + 60s SMART `TtlCache`) and fixed-capacity zero-reallocation 60s/300s `RingBuffer`s. Never hold persistent FDs on slow I2C/NVMe/EC `hwmon` buses.
    - `crates/pulse-config`: **ZERO** GUI / `libcosmic` dependencies; depends **ONLY** on `cosmic-config`, `serde`, and `ron`.
    - `crates/cosmic-ext-applet-pulse`: Thin COSMIC applet UI consuming `pulse-config` and `pulse-telemetry`.
 8. **Clean-Room Originality, Licensing & Trademark (`TRADEMARK.md` §5)**
@@ -60,7 +60,7 @@ Pulse is a strictly read-only hardware telemetry and sensor monitor applet for t
 ├── LICENSE-MPL-2.0             # Official MPL 2.0 text (library crates)
 ├── opencode.jsonc              # Generated OpenCode config (DeepSeek V4 Pro / Flash)
 ├── crates/
-│   ├── pulse-telemetry/        # MPL-2.0 headless Linux hardware telemetry (zero GUI deps)
+│   ├── pulse-telemetry/        # MPL-2.0 bare-metal 3-tier telemetry (8 domains + examples/dump.rs)
 │   ├── pulse-config/           # MPL-2.0 APP_ID & CosmicConfigEntry (cosmic-config+serde+ron)
 │   └── cosmic-ext-applet-pulse/# GPL-3.0-only libcosmic panel applet binary
 ├── data/

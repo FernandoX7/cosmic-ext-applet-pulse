@@ -416,11 +416,11 @@ impl TelemetryEngine {
             );
             let us = elapsed_us(t0);
             timings.cpu_us = us;
-            if include_top_procs || mask.contains(PollMask::CPU_FREQ) || include_slow_hwmon {
-                timings.warm_tier_us = timings.warm_tier_us.saturating_add(us);
-            } else {
-                timings.hot_tier_us = timings.hot_tier_us.saturating_add(us);
-            }
+            add_tier_timing(
+                &mut timings,
+                us,
+                include_top_procs || mask.contains(PollMask::CPU_FREQ) || include_slow_hwmon,
+            );
         }
 
         // Domain 2: Memory, Swap & ZRAM (Hot meminfo/zram + optional Warm top procs)
@@ -429,11 +429,7 @@ impl TelemetryEngine {
             self.latest.memory = self.memory.poll(include_top_procs);
             let us = elapsed_us(t0);
             timings.memory_us = us;
-            if include_top_procs {
-                timings.warm_tier_us = timings.warm_tier_us.saturating_add(us);
-            } else {
-                timings.hot_tier_us = timings.hot_tier_us.saturating_add(us);
-            }
+            add_tier_timing(&mut timings, us, include_top_procs);
         }
 
         // Domain 3: Hwmon sensor tree & fan RPMs (Warm slow-bus gated)
@@ -442,16 +438,16 @@ impl TelemetryEngine {
             self.latest.hwmon = self.hwmon.poll(true);
             let us = elapsed_us(t0);
             timings.hwmon_us = us;
-            timings.warm_tier_us = timings.warm_tier_us.saturating_add(us);
+            add_tier_timing(&mut timings, us, true);
         }
 
-        // Domain 4: NVIDIA GPU via NVML (D3cold gated)
+        // Domain 4: NVIDIA GPU via NVML (D3cold gated; PCIe counter RPCs gated to popup/Warm)
         if mask.contains(PollMask::GPU_NVML) {
             let t0 = Instant::now();
-            self.latest.nvidia_gpus = self.nvidia_gpu.poll();
+            self.latest.nvidia_gpus = self.nvidia_gpu.poll_with_pcie(include_slow_hwmon);
             let us = elapsed_us(t0);
             timings.nvidia_gpu_us = us;
-            timings.hot_tier_us = timings.hot_tier_us.saturating_add(us);
+            add_tier_timing(&mut timings, us, include_slow_hwmon);
         }
 
         // Domain 5: DRM Multi-GPU AMD/Intel (+ optional Tier-2 fdinfo)
@@ -461,11 +457,7 @@ impl TelemetryEngine {
             self.latest.drm_gpus = self.drm_gpu.poll(include_fdinfo);
             let us = elapsed_us(t0);
             timings.drm_gpu_us = us;
-            if include_fdinfo {
-                timings.warm_tier_us = timings.warm_tier_us.saturating_add(us);
-            } else {
-                timings.hot_tier_us = timings.hot_tier_us.saturating_add(us);
-            }
+            add_tier_timing(&mut timings, us, include_fdinfo);
         }
 
         // Domain 6: Storage diskstats + optional statvfs mounts (preserves 60s cached SMART)
@@ -475,11 +467,7 @@ impl TelemetryEngine {
             self.latest.storage = self.storage.poll(include_mounts);
             let us = elapsed_us(t0);
             timings.storage_us = us;
-            if include_mounts {
-                timings.warm_tier_us = timings.warm_tier_us.saturating_add(us);
-            } else {
-                timings.hot_tier_us = timings.hot_tier_us.saturating_add(us);
-            }
+            add_tier_timing(&mut timings, us, include_mounts);
         }
 
         // Domain 7: Network I/O + link state + optional procfs/cached Wi-Fi
@@ -488,16 +476,16 @@ impl TelemetryEngine {
             self.latest.network = self.network.poll(mask.contains(PollMask::NETWORK_WIFI));
             let us = elapsed_us(t0);
             timings.network_us = us;
-            timings.hot_tier_us = timings.hot_tier_us.saturating_add(us);
+            add_tier_timing(&mut timings, us, false);
         }
 
         // Domain 8: Power supplies (BAT*/AC) + cached system76-power/UPower profiles
         if mask.contains(PollMask::POWER_BATTERY) {
             let t0 = Instant::now();
-            self.latest.power = self.power.poll();
+            self.latest.power = self.power.poll_fast(include_slow_hwmon);
             let us = elapsed_us(t0);
             timings.power_us = us;
-            timings.hot_tier_us = timings.hot_tier_us.saturating_add(us);
+            add_tier_timing(&mut timings, us, false);
         }
 
         timings.total_us = elapsed_us(sweep_start);
@@ -627,6 +615,14 @@ pub async fn watch_power_profile_signals(
         }
     }
     Ok(())
+}
+
+fn add_tier_timing(timings: &mut SweepTimings, us: u64, is_warm: bool) {
+    if is_warm {
+        timings.warm_tier_us = timings.warm_tier_us.saturating_add(us);
+    } else {
+        timings.hot_tier_us = timings.hot_tier_us.saturating_add(us);
+    }
 }
 
 fn elapsed_us(start: Instant) -> u64 {

@@ -17,12 +17,20 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use crate::fd_reader::{
     PersistentFile, parse_i64_ascii, parse_u64_ascii, read_sysfs_i64, read_sysfs_trimmed,
     read_sysfs_u64, trim_ascii,
 };
 use crate::snapshot::{BatterySnapshot, BatteryStatus, GraphicsMode, PowerProfile, PowerSnapshot};
+
+/// Refresh cadence for ACPI `Mains/online` on Hot-Tier ticks when battery status is unchanged.
+///
+/// On laptops with ACPI Embedded Controllers (e.g. Bonobo WS), reading `AC/online` executes
+/// AML `_PSR` synchronously (~160 µs). Any battery `status` transition bypasses this interval
+/// and refreshes `AC/online` immediately.
+const AC_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
 
 /// Micro-unit divisor (`µV -> V`, `µA -> A`, `µW -> W`, `µWh -> Wh`).
 const MICRO_SCALE: f64 = 1_000_000.0;
@@ -131,6 +139,9 @@ pub struct PowerCollector {
     topology_discovered: bool,
     mains: Vec<MainsEntry>,
     batteries: Vec<BatteryEntry>,
+    cached_ac_online: Option<bool>,
+    ac_refreshed_at: Option<Instant>,
+    last_bat_statuses: Vec<BatteryStatus>,
     cached_profile: Option<PowerProfile>,
     cached_graphics_mode: Option<GraphicsMode>,
     cached_dgpu_power: Option<bool>,
@@ -156,6 +167,9 @@ impl PowerCollector {
             topology_discovered: false,
             mains: Vec::new(),
             batteries: Vec::new(),
+            cached_ac_online: None,
+            ac_refreshed_at: None,
+            last_bat_statuses: Vec::new(),
             cached_profile: None,
             cached_graphics_mode: None,
             cached_dgpu_power: None,
@@ -168,6 +182,9 @@ impl PowerCollector {
     pub fn rescan_topology(&mut self) {
         self.mains.clear();
         self.batteries.clear();
+        self.cached_ac_online = None;
+        self.ac_refreshed_at = None;
+        self.last_bat_statuses.clear();
         self.topology_discovered = true;
 
         let psy_root = self.sys_root.join("class").join("power_supply");
@@ -258,24 +275,67 @@ impl PowerCollector {
 
     /// Polls `/sys/class/power_supply/*` (`BAT*` and `AC`) and merges cached D-Bus profiles.
     pub fn poll(&mut self) -> PowerSnapshot {
+        self.poll_fast(true)
+    }
+
+    /// Hot-Tier power poll with optional ACPI `AC/online` throttling.
+    ///
+    /// When `force_ac_refresh` is `false`, `Mains/online` (which executes an ~160 µs ACPI EC
+    /// `_PSR` read on laptops) is refreshed on the first poll, immediately whenever any battery's
+    /// charging status changes, or every [`AC_REFRESH_INTERVAL`] seconds.
+    pub fn poll_fast(&mut self, force_ac_refresh: bool) -> PowerSnapshot {
         if !self.topology_discovered {
             self.rescan_topology();
         }
 
+        let now = Instant::now();
         let mut buf = [0_u8; 64];
-        let ac_online = poll_mains_online(&mut self.mains, &mut buf);
 
         let mut batteries = Vec::with_capacity(self.batteries.len());
         let fallback_thresholds = self.cached_charge_thresholds;
-        for entry in &mut self.batteries {
+        let mut status_changed = self.last_bat_statuses.len() != self.batteries.len();
+
+        for (idx, entry) in self.batteries.iter_mut().enumerate() {
             let sample = poll_battery_entry(entry, &mut buf);
-            batteries.push(compute_battery_snapshot(
+            let bat_snap = compute_battery_snapshot(
                 &entry.name,
                 &entry.static_info,
                 &sample,
                 fallback_thresholds,
-            ));
+            );
+            if !status_changed
+                && self
+                    .last_bat_statuses
+                    .get(idx)
+                    .is_some_and(|&prev| prev != bat_snap.status)
+            {
+                status_changed = true;
+            }
+            batteries.push(bat_snap);
         }
+
+        if status_changed {
+            self.last_bat_statuses.clear();
+            self.last_bat_statuses
+                .extend(batteries.iter().map(|b| b.status));
+        }
+
+        let ac_due = force_ac_refresh
+            || status_changed
+            || self
+                .ac_refreshed_at
+                .is_none_or(|t| now.saturating_duration_since(t) >= AC_REFRESH_INTERVAL);
+
+        let ac_online = if self.mains.is_empty() {
+            None
+        } else if ac_due {
+            let fresh = poll_mains_online(&mut self.mains, &mut buf);
+            self.cached_ac_online = fresh;
+            self.ac_refreshed_at = Some(now);
+            fresh
+        } else {
+            self.cached_ac_online
+        };
 
         let mut snap = PowerSnapshot {
             ac_online,
@@ -530,17 +590,17 @@ fn poll_battery_entry(entry: &mut BatteryEntry, buf: &mut [u8; 64]) -> RawBatter
 }
 
 fn read_pf_u64(pf: &mut Option<PersistentFile>, buf: &mut [u8; 64]) -> Option<u64> {
-    let bytes = pf.as_mut()?.read_into(buf).ok()?;
+    let bytes = pf.as_mut()?.read_single_into(buf).ok()?;
     parse_u64_ascii(bytes)
 }
 
 fn read_pf_i64(pf: &mut Option<PersistentFile>, buf: &mut [u8; 64]) -> Option<i64> {
-    let bytes = pf.as_mut()?.read_into(buf).ok()?;
+    let bytes = pf.as_mut()?.read_single_into(buf).ok()?;
     parse_i64_ascii(bytes)
 }
 
 fn read_pf_str<'a>(pf: &mut Option<PersistentFile>, buf: &'a mut [u8; 64]) -> Option<&'a str> {
-    let bytes = pf.as_mut()?.read_into(buf).ok()?;
+    let bytes = pf.as_mut()?.read_single_into(buf).ok()?;
     std::str::from_utf8(trim_ascii(bytes)).ok()
 }
 
@@ -1302,6 +1362,35 @@ mod tests {
         write_attr(&ac, "online", "0\n");
         let snap2 = collector.poll();
         assert_eq!(snap2.ac_online, Some(false));
+    }
+
+    #[test]
+    fn poll_fast_caches_ac_until_battery_status_changes_or_forced() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let ac = root.path().join("class/power_supply/AC");
+        let bat = root.path().join("class/power_supply/BAT0");
+        write_attr(&ac, "type", "Mains\n");
+        write_attr(&ac, "online", "1\n");
+        write_attr(&bat, "type", "Battery\n");
+        write_attr(&bat, "present", "1\n");
+        write_attr(&bat, "status", "Full\n");
+        write_attr(&bat, "capacity", "100\n");
+
+        let mut collector = PowerCollector::with_sys_root(root.path());
+        let s1 = collector.poll_fast(false);
+        assert_eq!(s1.ac_online, Some(true));
+
+        // While BAT0 status is unchanged and < 5s elapsed, Hot-Tier poll_fast(false) reuses
+        // cached AC state (avoiding the ~160 us ACPI EC `_PSR` transaction).
+        write_attr(&ac, "online", "0\n");
+        let s2 = collector.poll_fast(false);
+        assert_eq!(s2.ac_online, Some(true));
+
+        // As soon as BAT0 status transitions (e.g. Full -> Discharging), AC refreshes immediately.
+        write_attr(&bat, "status", "Discharging\n");
+        let s3 = collector.poll_fast(false);
+        assert_eq!(s3.ac_online, Some(false));
+        assert_eq!(s3.batteries[0].status, BatteryStatus::Discharging);
     }
 
     #[test]

@@ -129,6 +129,11 @@ fn main() {
         PollMask::popup_open()
     };
     let _ = engine.sweep(popup_mask);
+    if opts.include_fdinfo {
+        // Tier-2 `/proc/<pid>/fdinfo` computes engine busy % across two monotonic samples.
+        thread::sleep(Duration::from_millis(opts.sleep_ms.clamp(50, 250)));
+        let _ = engine.sweep(popup_mask);
+    }
 
     // 4. Refresh Cold-Tier D-Bus sources when compiled with `--features dbus`.
     let dbus_note = run_cold_dbus(&mut engine, popup_mask);

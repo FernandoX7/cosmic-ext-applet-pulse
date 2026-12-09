@@ -315,9 +315,9 @@ impl CpuCollector {
         // 2. Build per-core snapshots (online + offline cores) & optional Warm-Tier cpufreq.
         self.populate_cores_and_cpufreq(stat_read_ok, include_freq, &mut snapshot);
 
-        // 3. Hot Tier: `/proc/loadavg` via persistent FD + stack buffer.
+        // 3. Hot Tier: `/proc/loadavg` via persistent FD + stack buffer (single pread64).
         let mut load_buf = [0_u8; 128];
-        if let Ok(bytes) = self.loadavg_file.read_into(&mut load_buf) {
+        if let Ok(bytes) = self.loadavg_file.read_single_into(&mut load_buf) {
             snapshot.load_avg = parse_loadavg(bytes);
         }
 
@@ -563,7 +563,7 @@ impl CpuCollector {
         if let Some(pkg) = self.coretemp.package.as_mut() {
             snap.package_max_celsius = pkg.max_celsius;
             snap.package_crit_celsius = pkg.crit_celsius;
-            match pkg.input.read_into(&mut temp_buf) {
+            match pkg.input.read_single_into(&mut temp_buf) {
                 Ok(bytes) => {
                     snap.package_celsius = parse_millidegrees_bytes(bytes);
                 }

@@ -86,6 +86,18 @@ impl PersistentFile {
         self.read_slice_with_retry(buf, |fd, dst| pread_all_into_slice(fd, dst))
     }
 
+    /// Reads a single-record sysfs or tiny procfs attribute from offset `0` in one `pread64`
+    /// syscall (omitting the second EOF-probing `pread64`), with automatic reopen on
+    /// hotplug/stale-FD errors (`ENODEV`, `EIO`, `ESTALE`, `EBADF`, `ENOENT`, `ENXIO`).
+    ///
+    /// Use this for small kernel attributes guaranteed to fit in `buf` (`temp*_input`,
+    /// `runtime_status`, `operstate`, `carrier`, `BAT0/*`, `/proc/loadavg`). For multi-page
+    /// files (`/proc/stat`, `/proc/diskstats`, `/proc/net/dev`), use [`Self::read_into`] or
+    /// [`Self::read_all_into`].
+    pub fn read_single_into<'a>(&mut self, buf: &'a mut [u8]) -> io::Result<&'a [u8]> {
+        self.read_slice_with_retry(buf, |fd, dst| pread_once_into_slice(fd, dst))
+    }
+
     fn read_slice_with_retry<'a, F>(
         &mut self,
         buf: &'a mut [u8],
@@ -219,6 +231,16 @@ const fn is_reopenable_errno(err: Errno) -> bool {
         err,
         Errno::NODEV | Errno::IO | Errno::STALE | Errno::BADF | Errno::NOENT | Errno::NXIO
     )
+}
+
+fn pread_once_into_slice(fd: impl AsFd, buf: &mut [u8]) -> Result<usize, Errno> {
+    loop {
+        match pread(&fd, &mut *buf, 0) {
+            Ok(n) => return Ok(n),
+            Err(Errno::INTR) => {}
+            Err(err) => return Err(err),
+        }
+    }
 }
 
 fn pread_all_into_slice(fd: impl AsFd, buf: &mut [u8]) -> Result<usize, Errno> {
@@ -482,6 +504,9 @@ mod tests {
 
         let second = pf.read_into(&mut buf).expect("second read");
         assert_eq!(parse_u64_ascii(second), Some(51_500));
+
+        let single = pf.read_single_into(&mut buf).expect("single-shot read");
+        assert_eq!(parse_u64_ascii(single), Some(51_500));
     }
 
     #[test]

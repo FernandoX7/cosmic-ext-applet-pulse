@@ -17,8 +17,9 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use crate::fd_reader::{
-    DEFAULT_STACK_BUF_SIZE, parse_hex_u64_ascii, parse_u64_ascii, read_file_into, read_sysfs_i64,
-    read_sysfs_trimmed, read_sysfs_u64, split_ascii_whitespace, split_lines, trim_ascii,
+    DEFAULT_STACK_BUF_SIZE, PersistentFile, parse_hex_u64_ascii, parse_u64_ascii, read_file_into,
+    read_sysfs_i64, read_sysfs_trimmed, read_sysfs_u64, split_ascii_whitespace, split_lines,
+    trim_ascii,
 };
 use crate::snapshot::{DrmEngineUsage, DrmGpuSnapshot, DrmGtFreq, GpuPowerState, GpuVendor};
 
@@ -27,16 +28,51 @@ const MIN_VALID_TEMP_MILLIC: i64 = -50_000;
 /// Maximum valid `hwmon` temperature in millidegrees Celsius (`200.0 °C`).
 const MAX_VALID_TEMP_MILLIC: i64 = 200_000;
 
+#[derive(Debug)]
+struct CachedI915Gt {
+    gt_index: u32,
+    act_fd: Option<PersistentFile>,
+    cur_fd: Option<PersistentFile>,
+    min_freq_mhz: Option<u32>,
+    max_freq_mhz: Option<u32>,
+    boost_freq_mhz: Option<u32>,
+}
+
+#[derive(Debug)]
+struct CachedI915 {
+    top_act_fd: Option<PersistentFile>,
+    top_cur_fd: Option<PersistentFile>,
+    top_min_mhz: Option<u32>,
+    top_max_mhz: Option<u32>,
+    gts: Vec<CachedI915Gt>,
+}
+
+#[derive(Debug)]
+struct CachedDrmCard {
+    card_name: String,
+    card_dir: PathBuf,
+    device_dir: PathBuf,
+    pci_bus_id: String,
+    vendor: GpuVendor,
+    vendor_id: u16,
+    device_id: u16,
+    driver: String,
+    has_hwmon: bool,
+    runtime_status_fd: Option<PersistentFile>,
+    /// Lazily populated ONLY on the first awake read (never touches GPU sysfs while D3-suspended).
+    i915_cache: Option<CachedI915>,
+}
+
 /// Stateful read-only DRM GPU collector for non-NVML GPUs (Intel, AMD, etc.).
 ///
-/// Reads Tier-1 sysfs frequencies (including multi-GT `gt/gt*/rps_*_freq_mhz` on Intel
-/// Arrow/Meteor Lake `i915` and `device/tile*/gt*/freq*` on Intel `xe`), `amdgpu` busy/VRAM/GTT
-/// and DPM clocks, embedded DRM `hwmon` sensors, and strictly opt-in Tier-2
-/// `/proc/<pid>/fdinfo` engine busy deltas.
+/// Caches static DRM card topology and uses persistent FDs for `runtime_status` and Intel `i915`
+/// frequency reads so Hot-Tier sweeps avoid repeated directory walks and `open`/`close` churn.
 #[derive(Debug)]
 pub struct DrmGpuCollector {
     proc_root: PathBuf,
     sys_root: PathBuf,
+    topology_discovered: bool,
+    cards: Vec<CachedDrmCard>,
     current_uid: Option<u32>,
     prev_fdinfo: Option<FdinfoBaseline>,
     #[cfg(test)]
@@ -60,11 +96,19 @@ impl DrmGpuCollector {
         Self {
             proc_root: proc_root.into(),
             sys_root: sys_root.into(),
+            topology_discovered: false,
+            cards: Vec::new(),
             current_uid: detect_current_uid(),
             prev_fdinfo: None,
             #[cfg(test)]
             fdinfo_scans: 0,
         }
+    }
+
+    /// Forces rediscovery of `/sys/class/drm/card*` topology on the next poll (e.g. eGPU hotplug).
+    pub fn rescan_topology(&mut self) {
+        self.topology_discovered = false;
+        self.cards.clear();
     }
 
     /// Polls DRM GPUs, optionally computing Tier-2 `/proc/<pid>/fdinfo` engine utilization.
@@ -77,7 +121,15 @@ impl DrmGpuCollector {
     /// Deterministic timestamped variant of [`Self::poll`] used for unit testing delta windows
     /// without sleeping.
     fn poll_at(&mut self, include_fdinfo: bool, now: Instant) -> Vec<DrmGpuSnapshot> {
-        let mut gpus = discover_and_read_tier1(&self.sys_root);
+        if !self.topology_discovered {
+            self.cards = discover_drm_cards(&self.sys_root);
+            self.topology_discovered = true;
+        }
+
+        let mut gpus = Vec::with_capacity(self.cards.len());
+        for card in &mut self.cards {
+            gpus.push(poll_cached_drm_card(card));
+        }
 
         if !include_fdinfo {
             // Clear stale Tier-2 baseline so re-enabling later starts cleanly.
@@ -131,8 +183,9 @@ fn detect_current_uid() -> Option<u32> {
 // Tier 1: Multi-GPU DRM Sysfs Discovery & Driver Readers
 // ============================================================================
 
-/// Discovers all non-NVIDIA DRM cards under `<sys_root>/class/drm/card*` and populates Tier-1 data.
-fn discover_and_read_tier1(sys_root: &Path) -> Vec<DrmGpuSnapshot> {
+/// Discovers all non-NVIDIA DRM cards under `<sys_root>/class/drm/card*` once and caches static
+/// identity + `runtime_status` persistent handles.
+fn discover_drm_cards(sys_root: &Path) -> Vec<CachedDrmCard> {
     let drm_dir = sys_root.join("class/drm");
     let Ok(entries) = fs::read_dir(&drm_dir) else {
         return Vec::new();
@@ -151,13 +204,13 @@ fn discover_and_read_tier1(sys_root: &Path) -> Vec<DrmGpuSnapshot> {
 
     cards.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
 
-    let mut snapshots = Vec::with_capacity(cards.len());
+    let mut discovered = Vec::with_capacity(cards.len());
     for (_, card_name, card_dir) in cards {
-        if let Some(snap) = read_drm_card(&card_name, &card_dir) {
-            snapshots.push(snap);
+        if let Some(card) = probe_drm_card(&card_name, &card_dir) {
+            discovered.push(card);
         }
     }
-    snapshots
+    discovered
 }
 
 /// Parses a DRM card directory name (`"card0"`, `"card1"`, ...), rejecting connectors (`"card0-DP-1"`),
@@ -170,8 +223,8 @@ fn parse_card_index(name: &str) -> Option<u32> {
     suffix.parse::<u32>().ok()
 }
 
-/// Reads static identity, runtime PM state, and (when awake) Tier-1 metrics for a single DRM card.
-fn read_drm_card(card_name: &str, card_dir: &Path) -> Option<DrmGpuSnapshot> {
+/// Probes static identity for a single DRM card without waking D3-suspended GPUs.
+fn probe_drm_card(card_name: &str, card_dir: &Path) -> Option<CachedDrmCard> {
     let device_dir = card_dir.join("device");
     if !device_dir.exists() {
         return None;
@@ -210,41 +263,73 @@ fn read_drm_card(card_name: &str, card_dir: &Path) -> Option<DrmGpuSnapshot> {
     let device_id = device_id.unwrap_or(0);
     let vendor = GpuVendor::from_pci_id(vendor_id);
     let pci_bus_id = pci_bus_id.map_or_else(String::new, |bdf| normalize_pci_bdf(&bdf));
+    let has_hwmon = device_dir.join("hwmon").is_dir();
+    let runtime_status_fd = PersistentFile::open(device_dir.join("power/runtime_status")).ok();
 
-    // Check PCI runtime PM state BEFORE touching any GPU frequency/VRAM/hwmon sysfs files.
-    let mut pm_buf = [0_u8; 64];
-    let power_state = read_sysfs_trimmed(device_dir.join("power/runtime_status"), &mut pm_buf)
-        .map_or(GpuPowerState::Unknown, GpuPowerState::parse_runtime_status);
-
-    let mut snap = DrmGpuSnapshot {
+    Some(CachedDrmCard {
         card_name: card_name.to_owned(),
+        card_dir: card_dir.to_path_buf(),
+        device_dir,
         pci_bus_id,
         vendor,
         vendor_id,
         device_id,
-        driver: driver.clone(),
+        driver,
+        has_hwmon,
+        runtime_status_fd,
+        i915_cache: None,
+    })
+}
+
+/// Polls runtime PM state and (when awake) Tier-1 metrics for a cached DRM card.
+fn poll_cached_drm_card(card: &mut CachedDrmCard) -> DrmGpuSnapshot {
+    // Check PCI runtime PM state BEFORE touching any GPU frequency/VRAM/hwmon sysfs files.
+    let mut pm_buf = [0_u8; 64];
+    let power_state = card
+        .runtime_status_fd
+        .as_mut()
+        .and_then(|fd| fd.read_single_into(&mut pm_buf).ok())
+        .and_then(|bytes| std::str::from_utf8(trim_ascii(bytes)).ok())
+        .map_or(GpuPowerState::Unknown, GpuPowerState::parse_runtime_status);
+
+    let mut snap = DrmGpuSnapshot {
+        card_name: card.card_name.clone(),
+        pci_bus_id: card.pci_bus_id.clone(),
+        vendor: card.vendor,
+        vendor_id: card.vendor_id,
+        device_id: card.device_id,
+        driver: card.driver.clone(),
         power_state,
         ..Default::default()
     };
 
     if is_suspended_state(power_state) {
-        return Some(snap);
+        return snap;
     }
 
-    // Read embedded DRM hwmon (temp, power, fan, optional sclk) when present.
-    let hwmon = read_drm_hwmon(&device_dir);
+    // Read embedded DRM hwmon (temp, power, fan, optional sclk) only when hwmon directory exists.
+    let hwmon = if card.has_hwmon {
+        read_drm_hwmon(&card.device_dir)
+    } else {
+        DrmHwmonReadings::default()
+    };
     snap.temperature_celsius = hwmon.temperature_celsius;
     snap.power_watts = hwmon.power_watts;
     snap.fan_rpm = hwmon.fan_rpm;
 
-    match driver.as_str() {
-        "i915" => populate_intel_i915(card_dir, &mut snap),
-        "xe" => populate_intel_xe(&device_dir, &mut snap),
-        "amdgpu" => populate_amdgpu(&device_dir, hwmon.sclk_mhz, &mut snap),
+    match card.driver.as_str() {
+        "i915" => {
+            let cache = card
+                .i915_cache
+                .get_or_insert_with(|| discover_i915_cache(&card.card_dir));
+            poll_intel_i915_cached(cache, &mut snap);
+        }
+        "xe" => populate_intel_xe(&card.device_dir, &mut snap),
+        "amdgpu" => populate_amdgpu(&card.device_dir, hwmon.sclk_mhz, &mut snap),
         _ => {}
     }
 
-    Some(snap)
+    snap
 }
 
 /// Resolves the kernel driver name from `<device_dir>/driver` symlink basename.
@@ -340,20 +425,100 @@ fn normalize_pci_bdf(raw: &str) -> String {
 // Intel `i915` Driver Reader (Multi-GT + Top-Level Fallback)
 // ============================================================================
 
-/// Populates Intel `i915` multi-GT (`gt/gt*/rps_*_freq_mhz`) and top-level (`gt_*_freq_mhz`)
-/// frequencies, handling the Arrow/Meteor Lake quirk where top-level `gt_act_freq_mhz` can report
-/// `0` while `gt/gt0/rps_act_freq_mhz` reports active MHz.
-fn populate_intel_i915(card_dir: &Path, snap: &mut DrmGpuSnapshot) {
-    let gt_freqs = read_i915_multi_gt(card_dir);
-
-    let top_act = read_sysfs_u32(&card_dir.join("gt_act_freq_mhz"));
-    let top_cur = read_sysfs_u32(&card_dir.join("gt_cur_freq_mhz"));
-    let top_min = read_sysfs_u32(&card_dir.join("gt_min_freq_mhz"))
+/// Discovers Intel `i915` top-level and multi-GT frequency paths once (only after confirming
+/// the card is awake) and opens persistent handles for live frequency attributes.
+fn discover_i915_cache(card_dir: &Path) -> CachedI915 {
+    let top_act_fd = PersistentFile::open(card_dir.join("gt_act_freq_mhz")).ok();
+    let top_cur_fd = PersistentFile::open(card_dir.join("gt_cur_freq_mhz")).ok();
+    let top_min_mhz = read_sysfs_u32(&card_dir.join("gt_min_freq_mhz"))
         .or_else(|| read_sysfs_u32(&card_dir.join("gt_RPn_freq_mhz")))
         .or_else(|| read_sysfs_u32(&card_dir.join("gt_RP1_freq_mhz")));
-    let top_max = read_sysfs_u32(&card_dir.join("gt_max_freq_mhz"))
+    let top_max_mhz = read_sysfs_u32(&card_dir.join("gt_max_freq_mhz"))
         .or_else(|| read_sysfs_u32(&card_dir.join("gt_RP0_freq_mhz")))
         .or_else(|| read_sysfs_u32(&card_dir.join("gt_RP1_freq_mhz")));
+
+    let mut gts = Vec::new();
+    let gt_root = card_dir.join("gt");
+    if let Ok(entries) = fs::read_dir(&gt_root) {
+        let mut dirs: Vec<(u32, PathBuf)> = Vec::new();
+        for entry in entries.flatten() {
+            let name_os = entry.file_name();
+            if let Some(name) = name_os.to_str()
+                && let Some(idx) = parse_prefixed_u32(name, "gt")
+            {
+                dirs.push((idx, entry.path()));
+            }
+        }
+        dirs.sort_by_key(|(idx, _)| *idx);
+
+        for (gt_index, gt_dir) in dirs {
+            let act_fd = PersistentFile::open(gt_dir.join("rps_act_freq_mhz")).ok();
+            let cur_fd = PersistentFile::open(gt_dir.join("rps_cur_freq_mhz")).ok();
+            let min_freq_mhz = read_sysfs_u32(&gt_dir.join("rps_min_freq_mhz"))
+                .or_else(|| read_sysfs_u32(&gt_dir.join("rps_RPn_freq_mhz")))
+                .or_else(|| read_sysfs_u32(&gt_dir.join("rps_RP1_freq_mhz")));
+            let max_freq_mhz = read_sysfs_u32(&gt_dir.join("rps_max_freq_mhz"))
+                .or_else(|| read_sysfs_u32(&gt_dir.join("rps_RP0_freq_mhz")))
+                .or_else(|| read_sysfs_u32(&gt_dir.join("rps_RP1_freq_mhz")));
+            let boost_freq_mhz = read_sysfs_u32(&gt_dir.join("rps_boost_freq_mhz"));
+
+            if act_fd.is_some()
+                || cur_fd.is_some()
+                || min_freq_mhz.is_some()
+                || max_freq_mhz.is_some()
+                || boost_freq_mhz.is_some()
+            {
+                gts.push(CachedI915Gt {
+                    gt_index,
+                    act_fd,
+                    cur_fd,
+                    min_freq_mhz,
+                    max_freq_mhz,
+                    boost_freq_mhz,
+                });
+            }
+        }
+    }
+
+    CachedI915 {
+        top_act_fd,
+        top_cur_fd,
+        top_min_mhz,
+        top_max_mhz,
+        gts,
+    }
+}
+
+fn read_persistent_u32(fd: Option<&mut PersistentFile>, buf: &mut [u8; 64]) -> Option<u32> {
+    let bytes = fd?.read_single_into(buf).ok()?;
+    let val = parse_u64_ascii(bytes)?;
+    u32::try_from(val).ok()
+}
+
+/// Polls Intel `i915` multi-GT and top-level frequencies using cached persistent FDs, handling
+/// the Arrow/Meteor Lake quirk where top-level `gt_act_freq_mhz` can report `0` while
+/// `gt/gt0/rps_act_freq_mhz` reports active MHz.
+fn poll_intel_i915_cached(cache: &mut CachedI915, snap: &mut DrmGpuSnapshot) {
+    let mut buf = [0_u8; 64];
+    let mut gt_freqs = Vec::with_capacity(cache.gts.len());
+
+    for gt in &mut cache.gts {
+        let act_freq_mhz = read_persistent_u32(gt.act_fd.as_mut(), &mut buf);
+        let cur_freq_mhz = read_persistent_u32(gt.cur_fd.as_mut(), &mut buf);
+        gt_freqs.push(DrmGtFreq {
+            gt_index: gt.gt_index,
+            act_freq_mhz,
+            cur_freq_mhz,
+            min_freq_mhz: gt.min_freq_mhz,
+            max_freq_mhz: gt.max_freq_mhz,
+            boost_freq_mhz: gt.boost_freq_mhz,
+        });
+    }
+
+    let top_act = read_persistent_u32(cache.top_act_fd.as_mut(), &mut buf);
+    let top_cur = read_persistent_u32(cache.top_cur_fd.as_mut(), &mut buf);
+    let top_min = cache.top_min_mhz;
+    let top_max = cache.top_max_mhz;
 
     let gt_act_peak = gt_freqs.iter().filter_map(|g| g.act_freq_mhz).max();
     let gt_cur_peak = gt_freqs.iter().filter_map(|g| g.cur_freq_mhz).max();
@@ -365,57 +530,6 @@ fn populate_intel_i915(card_dir: &Path, snap: &mut DrmGpuSnapshot) {
     snap.min_freq_mhz = top_min.filter(|&v| v > 0).or(gt_min_floor).or(top_min);
     snap.max_freq_mhz = max_option_u32(top_max, gt_max_peak);
     snap.gt_freqs = gt_freqs;
-}
-
-/// Reads per-GT frequencies under `<card_dir>/gt/gt*`.
-fn read_i915_multi_gt(card_dir: &Path) -> Vec<DrmGtFreq> {
-    let gt_root = card_dir.join("gt");
-    let Ok(entries) = fs::read_dir(&gt_root) else {
-        return Vec::new();
-    };
-
-    let mut dirs: Vec<(u32, PathBuf)> = Vec::new();
-    for entry in entries.flatten() {
-        let name_os = entry.file_name();
-        let Some(name) = name_os.to_str() else {
-            continue;
-        };
-        if let Some(idx) = parse_prefixed_u32(name, "gt") {
-            dirs.push((idx, entry.path()));
-        }
-    }
-    dirs.sort_by_key(|(idx, _)| *idx);
-
-    let mut results = Vec::with_capacity(dirs.len());
-    for (gt_index, gt_dir) in dirs {
-        let act_freq_mhz = read_sysfs_u32(&gt_dir.join("rps_act_freq_mhz"));
-        let cur_freq_mhz = read_sysfs_u32(&gt_dir.join("rps_cur_freq_mhz"));
-        let min_freq_mhz = read_sysfs_u32(&gt_dir.join("rps_min_freq_mhz"))
-            .or_else(|| read_sysfs_u32(&gt_dir.join("rps_RPn_freq_mhz")))
-            .or_else(|| read_sysfs_u32(&gt_dir.join("rps_RP1_freq_mhz")));
-        let max_freq_mhz = read_sysfs_u32(&gt_dir.join("rps_max_freq_mhz"))
-            .or_else(|| read_sysfs_u32(&gt_dir.join("rps_RP0_freq_mhz")))
-            .or_else(|| read_sysfs_u32(&gt_dir.join("rps_RP1_freq_mhz")));
-        let boost_freq_mhz = read_sysfs_u32(&gt_dir.join("rps_boost_freq_mhz"));
-
-        if act_freq_mhz.is_some()
-            || cur_freq_mhz.is_some()
-            || min_freq_mhz.is_some()
-            || max_freq_mhz.is_some()
-            || boost_freq_mhz.is_some()
-        {
-            results.push(DrmGtFreq {
-                gt_index,
-                act_freq_mhz,
-                cur_freq_mhz,
-                min_freq_mhz,
-                max_freq_mhz,
-                boost_freq_mhz,
-            });
-        }
-    }
-
-    results
 }
 
 // ============================================================================

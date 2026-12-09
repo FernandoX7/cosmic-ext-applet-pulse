@@ -5,15 +5,14 @@
 //! status, virtual/VPN classification, and Wi-Fi SSID/signal via `NetworkManager` D-Bus or
 //! `/proc/net/wireless`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::fd_reader::{
     DEFAULT_STACK_BUF_SIZE, PersistentFile, parse_i64_ascii, parse_u64_ascii, read_file_into,
-    read_sysfs_i64, read_sysfs_trimmed, read_sysfs_u64, split_ascii_whitespace, split_lines,
-    trim_ascii,
+    read_sysfs_i64, read_sysfs_u64, split_ascii_whitespace, split_lines, trim_ascii,
 };
 use crate::snapshot::{
     InterfaceKind, LinkState, NetworkInterfaceSnapshot, NetworkSnapshot, WifiInfo,
@@ -73,10 +72,11 @@ struct PrevCounters {
     rx_packets: u64,
     tx_packets: u64,
     sampled_at: Instant,
+    last_seen_gen: u64,
 }
 
-/// Cached static topology + dynamic link metadata for a single interface.
-#[derive(Debug, Clone)]
+/// Cached static topology + persistent dynamic link handles for a single interface.
+#[derive(Debug)]
 struct CachedIfaceMeta {
     kind: InterfaceKind,
     is_virtual: bool,
@@ -86,6 +86,9 @@ struct CachedIfaceMeta {
     carrier: Option<bool>,
     speed_mbps: Option<u32>,
     speed_refreshed_at: Instant,
+    operstate_fd: Option<PersistentFile>,
+    carrier_fd: Option<PersistentFile>,
+    last_seen_gen: u64,
 }
 
 /// Hardware backing classification derived from `/sys/class/net/<iface>/device`.
@@ -135,6 +138,7 @@ pub struct NetCollector {
     wifi_cache: HashMap<String, WifiInfo>,
     wifi_bssid_cache: HashMap<String, String>,
     dbus_wifi_synced: bool,
+    poll_gen: u64,
 }
 
 impl Default for NetCollector {
@@ -166,6 +170,7 @@ impl NetCollector {
             wifi_cache: HashMap::new(),
             wifi_bssid_cache: HashMap::new(),
             dbus_wifi_synced: false,
+            poll_gen: 0,
         }
     }
 
@@ -238,8 +243,9 @@ impl NetCollector {
             &stack_buf[..stack_len]
         };
 
-        let mut seen_ifaces: HashSet<String> = HashSet::new();
-        let mut interfaces = Vec::new();
+        self.poll_gen = self.poll_gen.wrapping_add(1);
+        let current_gen = self.poll_gen;
+        let mut interfaces = Vec::with_capacity(self.meta_cache.len().max(4));
         let mut agg_receive_bps = 0.0_f64;
         let mut agg_transmit_bps = 0.0_f64;
 
@@ -248,30 +254,38 @@ impl NetCollector {
                 continue;
             };
 
-            let name = row.name.to_owned();
-            let rates = compute_and_store_rates(&mut self.prev_counters, &name, row, now);
+            let rates =
+                compute_and_store_rates(&mut self.prev_counters, row.name, row, now, current_gen);
             let meta = refresh_interface_meta(
                 &self.sys_root,
                 &mut self.sys_path_buf,
                 &mut self.meta_cache,
-                &name,
+                row.name,
                 now,
+                current_gen,
             );
-            let wifi = merge_wifi_info(self.wifi_cache.get(&name), proc_wireless.get(&name));
+            let wifi = merge_wifi_info(self.wifi_cache.get(row.name), proc_wireless.get(row.name));
 
             if !meta.is_virtual {
                 agg_receive_bps += rates.rx_bps;
                 agg_transmit_bps += rates.tx_bps;
             }
 
-            interfaces.push(build_iface_snapshot(name.clone(), row, rates, meta, wifi));
-            seen_ifaces.insert(name);
+            interfaces.push(build_iface_snapshot(
+                row.name.to_owned(),
+                row,
+                rates,
+                meta,
+                wifi,
+            ));
         }
 
         // Evict disappeared/ephemeral interfaces (e.g. stopped container `veth*`) so state maps
-        // stay bounded over long desktop sessions.
-        self.prev_counters.retain(|k, _| seen_ifaces.contains(k));
-        self.meta_cache.retain(|k, _| seen_ifaces.contains(k));
+        // stay bounded over long desktop sessions without allocating a per-tick HashSet.
+        self.prev_counters
+            .retain(|_, v| v.last_seen_gen == current_gen);
+        self.meta_cache
+            .retain(|_, v| v.last_seen_gen == current_gen);
 
         interfaces.sort_by(|a, b| {
             interface_sort_rank(a.kind)
@@ -418,18 +432,24 @@ fn compute_and_store_rates(
     name: &str,
     row: RawNetDevRow<'_>,
     now: Instant,
+    current_gen: u64,
 ) -> ComputedRates {
-    let rates = if let Some(prev) = prev_counters.get(name) {
+    if let Some(prev) = prev_counters.get_mut(name) {
         let dt = now.saturating_duration_since(prev.sampled_at).as_secs_f64();
-        ComputedRates {
+        let rates = ComputedRates {
             rx_bps: delta_rate(prev.rx_bytes, row.rx_bytes, dt),
             tx_bps: delta_rate(prev.tx_bytes, row.tx_bytes, dt),
             rx_pps: delta_rate(prev.rx_packets, row.rx_packets, dt),
             tx_pps: delta_rate(prev.tx_packets, row.tx_packets, dt),
-        }
-    } else {
-        ComputedRates::default()
-    };
+        };
+        prev.rx_bytes = row.rx_bytes;
+        prev.tx_bytes = row.tx_bytes;
+        prev.rx_packets = row.rx_packets;
+        prev.tx_packets = row.tx_packets;
+        prev.sampled_at = now;
+        prev.last_seen_gen = current_gen;
+        return rates;
+    }
 
     prev_counters.insert(
         name.to_owned(),
@@ -439,17 +459,18 @@ fn compute_and_store_rates(
             rx_packets: row.rx_packets,
             tx_packets: row.tx_packets,
             sampled_at: now,
+            last_seen_gen: current_gen,
         },
     );
 
-    rates
+    ComputedRates::default()
 }
 
 fn build_iface_snapshot(
     name: String,
     row: RawNetDevRow<'_>,
     rates: ComputedRates,
-    meta: CachedIfaceMeta,
+    meta: &CachedIfaceMeta,
     wifi: Option<WifiInfo>,
 ) -> NetworkInterfaceSnapshot {
     NetworkInterfaceSnapshot {
@@ -460,7 +481,7 @@ fn build_iface_snapshot(
         link_state: meta.link_state,
         carrier: meta.carrier,
         speed_mbps: meta.speed_mbps,
-        driver: meta.driver,
+        driver: meta.driver.clone(),
         rx_bytes_per_sec: rates.rx_bps,
         tx_bytes_per_sec: rates.tx_bps,
         rx_packets_per_sec: rates.rx_pps,
@@ -478,49 +499,57 @@ fn build_iface_snapshot(
 }
 
 // ============================================================================
-// Pure Sysfs Helpers (Zero-Allocation Stack Buffers)
+// Pure Sysfs Helpers (Zero-Allocation Stack Buffers & Persistent Link FDs)
 // ============================================================================
 
 /// Refreshes sysfs metadata for `iface`, serving static topology from `meta_cache` while
-/// updating live link state cleanly on every tick.
-fn refresh_interface_meta(
+/// updating live link state via persistent `operstate`/`carrier` FDs (`pread64`).
+fn refresh_interface_meta<'a>(
     sys_root: &Path,
     sys_path_buf: &mut PathBuf,
-    meta_cache: &mut HashMap<String, CachedIfaceMeta>,
+    meta_cache: &'a mut HashMap<String, CachedIfaceMeta>,
     iface: &str,
     now: Instant,
-) -> CachedIfaceMeta {
+    current_gen: u64,
+) -> &'a CachedIfaceMeta {
+    if meta_cache.contains_key(iface) {
+        if let Some(cached) = meta_cache.get_mut(iface) {
+            cached.last_seen_gen = current_gen;
+
+            let link_state = read_operstate_fd(cached.operstate_fd.as_mut());
+            let carrier = read_carrier_fd(cached.carrier_fd.as_mut());
+            let link_changed = cached.link_state != link_state || cached.carrier != carrier;
+            cached.link_state = link_state;
+            cached.carrier = carrier;
+
+            let periodic_speed_due = !cached.is_virtual
+                && cached.kind != InterfaceKind::Wifi
+                && link_state == LinkState::Up
+                && now.saturating_duration_since(cached.speed_refreshed_at)
+                    >= SPEED_REFRESH_INTERVAL;
+
+            if link_changed || periodic_speed_due {
+                sys_path_buf.clear();
+                sys_path_buf.push(sys_root);
+                sys_path_buf.push("class");
+                sys_path_buf.push("net");
+                sys_path_buf.push(iface);
+                cached.speed_mbps = read_speed_mbps(sys_path_buf);
+                cached.speed_refreshed_at = now;
+            }
+        }
+        return &meta_cache[iface];
+    }
+
     sys_path_buf.clear();
     sys_path_buf.push(sys_root);
     sys_path_buf.push("class");
     sys_path_buf.push("net");
     sys_path_buf.push(iface);
 
-    // Read fast in-memory dynamic link attributes using zero-alloc stack buffers.
-    let link_state = read_operstate(sys_path_buf);
-    let carrier = read_carrier(sys_path_buf);
-
-    if let Some(cached) = meta_cache.get_mut(iface) {
-        let link_changed = cached.link_state != link_state || cached.carrier != carrier;
-        cached.link_state = link_state;
-        cached.carrier = carrier;
-
-        let periodic_speed_due = !cached.is_virtual
-            && cached.kind != InterfaceKind::Wifi
-            && link_state == LinkState::Up
-            && now.saturating_duration_since(cached.speed_refreshed_at) >= SPEED_REFRESH_INTERVAL;
-
-        if link_changed || periodic_speed_due {
-            cached.speed_mbps = read_speed_mbps(sys_path_buf);
-            cached.speed_refreshed_at = now;
-        }
-
-        return cached.clone();
-    }
-
     // First sighting of this interface: probe static sysfs topology once and cache it.
     let sysfs_exists = fs::symlink_metadata(&*sys_path_buf).is_ok();
-    let (hints, driver) = if sysfs_exists {
+    let (hints, driver, mut operstate_fd, mut carrier_fd) = if sysfs_exists {
         let arphrd_type = read_arphrd_type(sys_path_buf);
         let has_wireless = path_child_exists(sys_path_buf, "wireless")
             || path_child_exists(sys_path_buf, "phy80211");
@@ -536,6 +565,8 @@ fn refresh_interface_meta(
         } else {
             None
         };
+        let oper_fd = PersistentFile::open(sys_path_buf.join("operstate")).ok();
+        let carr_fd = PersistentFile::open(sys_path_buf.join("carrier")).ok();
         (
             SysfsClassHints {
                 backing,
@@ -544,6 +575,8 @@ fn refresh_interface_meta(
                 has_bridge,
             },
             driver,
+            oper_fd,
+            carr_fd,
         )
     } else {
         (
@@ -554,28 +587,57 @@ fn refresh_interface_meta(
                 has_bridge: false,
             },
             None,
+            None,
+            None,
         )
     };
 
     let (kind, is_virtual, is_vpn) = classify_interface(iface, hints);
+    let link_state = read_operstate_fd(operstate_fd.as_mut());
+    let carrier = read_carrier_fd(carrier_fd.as_mut());
     let speed_mbps = if sysfs_exists {
         read_speed_mbps(sys_path_buf)
     } else {
         None
     };
 
-    let meta = CachedIfaceMeta {
-        kind,
-        is_virtual,
-        is_vpn,
-        driver,
-        link_state,
-        carrier,
-        speed_mbps,
-        speed_refreshed_at: now,
+    meta_cache
+        .entry(iface.to_owned())
+        .or_insert(CachedIfaceMeta {
+            kind,
+            is_virtual,
+            is_vpn,
+            driver,
+            link_state,
+            carrier,
+            speed_mbps,
+            speed_refreshed_at: now,
+            operstate_fd,
+            carrier_fd,
+            last_seen_gen: current_gen,
+        })
+}
+
+fn read_operstate_fd(fd: Option<&mut PersistentFile>) -> LinkState {
+    let Some(pf) = fd else {
+        return LinkState::Unknown;
     };
-    meta_cache.insert(iface.to_owned(), meta.clone());
-    meta
+    let mut buf = [0_u8; 32];
+    let Ok(bytes) = pf.read_single_into(&mut buf) else {
+        return LinkState::Unknown;
+    };
+    std::str::from_utf8(trim_ascii(bytes)).map_or(LinkState::Unknown, LinkState::parse_operstate)
+}
+
+fn read_carrier_fd(fd: Option<&mut PersistentFile>) -> Option<bool> {
+    let pf = fd?;
+    let mut buf = [0_u8; 16];
+    let bytes = pf.read_single_into(&mut buf).ok()?;
+    match parse_u64_ascii(bytes)? {
+        0 => Some(false),
+        1 => Some(true),
+        _ => None,
+    }
 }
 
 fn path_child_exists(base: &mut PathBuf, child: &str) -> bool {
@@ -583,26 +645,6 @@ fn path_child_exists(base: &mut PathBuf, child: &str) -> bool {
     let exists = fs::symlink_metadata(&*base).is_ok();
     base.pop();
     exists
-}
-
-fn read_operstate(base: &mut PathBuf) -> LinkState {
-    base.push("operstate");
-    let mut buf = [0_u8; 32];
-    let state =
-        read_sysfs_trimmed(&*base, &mut buf).map_or(LinkState::Unknown, LinkState::parse_operstate);
-    base.pop();
-    state
-}
-
-fn read_carrier(base: &mut PathBuf) -> Option<bool> {
-    base.push("carrier");
-    let carrier = read_sysfs_u64(&*base).and_then(|v| match v {
-        0 => Some(false),
-        1 => Some(true),
-        _ => None,
-    });
-    base.pop();
-    carrier
 }
 
 fn read_speed_mbps(base: &mut PathBuf) -> Option<u32> {
