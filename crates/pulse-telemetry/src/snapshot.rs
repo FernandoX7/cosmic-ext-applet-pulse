@@ -1193,11 +1193,12 @@ impl HistoryPoint {
         let swap_percent =
             (snap.memory.swap_total_kib > 0).then_some(snap.memory.swap_usage_percent);
 
-        // Prefer active NVIDIA GPU metrics when awake, else fall back to first active DRM GPU.
+        // Prefer non-suspended NVIDIA GPU metrics, else fall back to first non-suspended DRM GPU
+        // (includes `GpuPowerState::Unknown` for desktop GPUs reporting `"unsupported"` runtime PM).
         let (gpu_percent, gpu_temp_celsius) = snap
             .nvidia_gpus
             .iter()
-            .find(|g| g.power_state == GpuPowerState::Active)
+            .find(|g| g.power_state != GpuPowerState::SuspendedD3)
             .map(|g| {
                 #[allow(clippy::cast_precision_loss)]
                 (g.gpu_util_percent.map(|v| v as f32), g.temperature_celsius)
@@ -1205,7 +1206,7 @@ impl HistoryPoint {
             .or_else(|| {
                 snap.drm_gpus
                     .iter()
-                    .find(|g| g.power_state == GpuPowerState::Active)
+                    .find(|g| g.power_state != GpuPowerState::SuspendedD3)
                     .map(|g| (g.gpu_busy_percent, g.temperature_celsius))
             })
             .unwrap_or((None, None));
@@ -1344,5 +1345,31 @@ mod tests {
         assert!((pt.disk_write_bytes_per_sec - 250.0).abs() < f64::EPSILON);
         assert_eq!(pt.battery_percent, Some(98.0));
         assert_eq!(pt.battery_power_watts, Some(14.2));
+    }
+
+    #[test]
+    fn history_point_accepts_unknown_runtime_pm_desktop_gpus() {
+        let mut snap = SystemSnapshot::default();
+        snap.drm_gpus.push(DrmGpuSnapshot {
+            power_state: GpuPowerState::Unknown,
+            gpu_busy_percent: Some(33.0),
+            temperature_celsius: Some(52.0),
+            ..Default::default()
+        });
+
+        let pt = HistoryPoint::from_snapshot(&snap);
+        assert_eq!(pt.gpu_percent, Some(33.0));
+        assert_eq!(pt.gpu_temp_celsius, Some(52.0));
+
+        // Desktop NVIDIA GPU with Unknown runtime_status takes precedence over DRM fallback.
+        snap.nvidia_gpus.push(NvidiaGpuSnapshot {
+            power_state: GpuPowerState::Unknown,
+            gpu_util_percent: Some(67),
+            temperature_celsius: Some(61.5),
+            ..Default::default()
+        });
+        let pt2 = HistoryPoint::from_snapshot(&snap);
+        assert_eq!(pt2.gpu_percent, Some(67.0));
+        assert_eq!(pt2.gpu_temp_celsius, Some(61.5));
     }
 }

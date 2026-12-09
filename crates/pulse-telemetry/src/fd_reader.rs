@@ -83,6 +83,17 @@ impl PersistentFile {
     /// If `pread` returns a recoverable hotplug/stale-FD error (`ENODEV`, `EIO`, `ESTALE`,
     /// `EBADF`, `ENOENT`, `ENXIO`), the descriptor is reopened once and the read is retried.
     pub fn read_into<'a>(&mut self, buf: &'a mut [u8]) -> io::Result<&'a [u8]> {
+        self.read_slice_with_retry(buf, |fd, dst| pread_all_into_slice(fd, dst))
+    }
+
+    fn read_slice_with_retry<'a, F>(
+        &mut self,
+        buf: &'a mut [u8],
+        mut read_fn: F,
+    ) -> io::Result<&'a [u8]>
+    where
+        F: FnMut(&OwnedFd, &mut [u8]) -> Result<usize, Errno>,
+    {
         if self.fd.is_none() {
             self.fd = Some(open_readonly(&self.path)?);
         }
@@ -92,7 +103,7 @@ impl PersistentFile {
                 .fd
                 .as_ref()
                 .expect("descriptor initialized immediately above");
-            pread_all_into_slice(fd, buf)
+            read_fn(fd, buf)
         };
 
         match first_attempt {
@@ -101,7 +112,7 @@ impl PersistentFile {
                 // Drop stale descriptor and retry once after reopening.
                 self.fd = None;
                 let fresh = open_readonly(&self.path)?;
-                let retry = pread_all_into_slice(&fresh, buf);
+                let retry = read_fn(&fresh, buf);
                 match retry {
                     Ok(n) => {
                         self.fd = Some(fresh);
@@ -407,11 +418,12 @@ pub fn parse_f32_ascii(bytes: &[u8]) -> Option<f32> {
 
     let val = int_part + frac_part;
     let signed = if negative { -val } else { val };
-    if !signed.is_finite() {
+    #[allow(clippy::cast_possible_truncation)]
+    let narrowed = signed as f32;
+    if !narrowed.is_finite() {
         return None;
     }
-    #[allow(clippy::cast_possible_truncation)]
-    Some(signed as f32)
+    Some(narrowed)
 }
 
 /// Parses Linux sysfs millidegrees Celsius ASCII bytes (e.g. `b"45250\n"`) into degrees Celsius.
@@ -593,6 +605,11 @@ mod tests {
         assert_eq!(parse_f32_ascii(b"."), None);
         assert_eq!(parse_f32_ascii(b"1.2.3"), None);
         assert_eq!(parse_f32_ascii(b"abc"), None);
+        // Values exceeding f32::MAX (~3.4e38) must return None rather than Some(inf).
+        let huge_pos = "9".repeat(50);
+        let huge_neg = format!("-{huge_pos}");
+        assert_eq!(parse_f32_ascii(huge_pos.as_bytes()), None);
+        assert_eq!(parse_f32_ascii(huge_neg.as_bytes()), None);
 
         let lines: Vec<&[u8]> = split_lines(b"a\r\nb\nc\n").collect();
         assert_eq!(lines, vec![&b"a"[..], &b"b"[..], &b"c"[..]]);
@@ -600,5 +617,73 @@ mod tests {
 
         let toks: Vec<&[u8]> = split_ascii_whitespace(b"  cpu   10\t20\n").collect();
         assert_eq!(toks, vec![&b"cpu"[..], &b"10"[..], &b"20"[..]]);
+    }
+
+    #[test]
+    fn reopenable_errno_classification_and_auto_reopen_on_replaced_inode() {
+        for err in [
+            Errno::NODEV,
+            Errno::IO,
+            Errno::STALE,
+            Errno::BADF,
+            Errno::NOENT,
+            Errno::NXIO,
+        ] {
+            assert!(is_reopenable_errno(err), "{err:?} should trigger reopen");
+        }
+        for err in [Errno::ACCESS, Errno::PERM, Errno::INVAL, Errno::INTR] {
+            assert!(!is_reopenable_errno(err), "{err:?} should not reopen");
+        }
+
+        // Open v1, replace inode at same path with v2, and simulate ENODEV on the stale FD:
+        // auto-reopen must drop the old inode FD, open v2 via openat, and pread v2 contents.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("temp1_input");
+        fs::write(&path, b"41000\n").expect("write v1");
+
+        let mut pf = PersistentFile::open(&path).expect("open v1");
+        let mut buf = [0_u8; 64];
+        assert_eq!(
+            parse_u64_ascii(pf.read_into(&mut buf).expect("read v1")),
+            Some(41_000)
+        );
+
+        let replacement = dir.path().join("temp1_input.new");
+        fs::write(&replacement, b"52000\n").expect("write v2");
+        fs::rename(&replacement, &path).expect("atomic replace inode");
+
+        // Without reopen, the old FD still points at the unlinked v1 inode.
+        assert_eq!(
+            parse_u64_ascii(pf.read_into(&mut buf).expect("old inode still readable")),
+            Some(41_000)
+        );
+
+        // Simulate hotplug ENODEV on the first attempt -> triggers real reopen + pread of v2.
+        let mut attempts = 0_u8;
+        let recovered = pf
+            .read_slice_with_retry(&mut buf, |fd, dst| {
+                attempts += 1;
+                if attempts == 1 {
+                    Err(Errno::NODEV)
+                } else {
+                    pread_all_into_slice(fd, dst)
+                }
+            })
+            .expect("reopen should recover and read replaced inode");
+        assert_eq!(attempts, 2);
+        assert!(pf.is_open());
+        assert_eq!(parse_u64_ascii(recovered), Some(52_000));
+
+        // Non-reopenable errno must NOT retry or drop the open descriptor.
+        let mut non_retry_attempts = 0_u8;
+        let err = pf
+            .read_slice_with_retry(&mut buf, |_fd, _dst| {
+                non_retry_attempts += 1;
+                Err(Errno::ACCESS)
+            })
+            .expect_err("EACCES must fail without retry");
+        assert_eq!(non_retry_attempts, 1);
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        assert!(pf.is_open());
     }
 }

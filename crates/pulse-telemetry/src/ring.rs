@@ -19,13 +19,21 @@ pub const HISTORY_300S_CAPACITY: usize = 300;
 ///
 /// Elements are ordered from oldest to newest when iterated via [`RingBuffer::iter`].
 /// Pushing into a full buffer overwrites the oldest entry in place in O(1) time.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct RingBuffer<T> {
     buf: Vec<T>,
     cap: usize,
     /// Index of the oldest element once the buffer has wrapped; `0` while filling.
     head: usize,
 }
+
+impl<T: PartialEq> PartialEq for RingBuffer<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.len() == other.len() && self.iter().eq(other.iter())
+    }
+}
+
+impl<T: Eq> Eq for RingBuffer<T> {}
 
 impl<T: fmt::Debug> fmt::Debug for RingBuffer<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -304,5 +312,41 @@ mod tests {
         assert_eq!(one.buf.as_ptr(), ptr_before_clear);
         one.push(99);
         assert_eq!(one.latest(), Some(&99));
+    }
+
+    #[test]
+    fn logical_equality_ignores_internal_wrap_layout() {
+        let mut unwrapped = RingBuffer::with_capacity(4);
+        unwrapped.push(20);
+        unwrapped.push(30);
+        unwrapped.push(40);
+        unwrapped.push(50);
+
+        let mut wrapped = RingBuffer::with_capacity(4);
+        wrapped.push(10);
+        wrapped.push(20);
+        wrapped.push(30);
+        wrapped.push(40);
+        wrapped.push(50);
+
+        assert_eq!(unwrapped.head, 0);
+        assert_eq!(wrapped.head, 1);
+        assert_ne!(unwrapped.buf, wrapped.buf);
+        assert_eq!(unwrapped, wrapped);
+
+        let mut different_cap_same_seq = RingBuffer::with_capacity(8);
+        for v in [20, 30, 40, 50] {
+            different_cap_same_seq.push(v);
+        }
+        assert_eq!(wrapped, different_cap_same_seq);
+
+        different_cap_same_seq.push(60);
+        assert_ne!(wrapped, different_cap_same_seq);
+
+        let mut different_order = RingBuffer::with_capacity(4);
+        for v in [20, 40, 30, 50] {
+            different_order.push(v);
+        }
+        assert_ne!(wrapped, different_order);
     }
 }
