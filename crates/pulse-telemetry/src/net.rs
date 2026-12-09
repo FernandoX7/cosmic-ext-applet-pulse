@@ -179,6 +179,20 @@ impl NetCollector {
         self.wifi_cache.insert(iface.into(), info);
     }
 
+    /// Replaces the entire cached Wi-Fi metadata map with `entries` and marks D-Bus Wi-Fi
+    /// synchronization active so disconnected wireless interfaces clear stale AP metadata.
+    pub fn replace_cached_wifi(&mut self, entries: impl IntoIterator<Item = (String, WifiInfo)>) {
+        self.wifi_cache.clear();
+        self.wifi_cache.extend(entries);
+        self.dbus_wifi_synced = true;
+    }
+
+    /// Iterates over all cached `(interface_name, WifiInfo)` pairs populated by
+    /// `NetworkManager` D-Bus or [`Self::set_cached_wifi`].
+    pub fn cached_wifi_iter(&self) -> impl Iterator<Item = (&str, &WifiInfo)> {
+        self.wifi_cache.iter().map(|(k, v)| (k.as_str(), v))
+    }
+
     /// Returns the most recently cached Access Point BSSID (`HwAddress`) for `iface`, if queried
     /// via `NetworkManager`.
     pub fn cached_wifi_bssid(&self, iface: &str) -> Option<&str> {
@@ -1811,6 +1825,44 @@ Inter-| sta-|   Quality        |   Discarded packets               | Missed | WE
             ..Default::default()
         };
 
+        collector.sync_cached_wifi(&mut snap);
+        assert_eq!(snap.interfaces[0].wifi, None);
+    }
+
+    #[test]
+    fn replace_cached_wifi_updates_iterator_and_clears_disconnected_interfaces() {
+        let mut collector = NetCollector::new();
+        collector.replace_cached_wifi([(
+            String::from("wlp131s0f0"),
+            WifiInfo {
+                ssid: Some(String::from("PulseWiFi")),
+                signal_percent: Some(74),
+                ..Default::default()
+            },
+        )]);
+
+        let entries: Vec<_> = collector.cached_wifi_iter().collect();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].0, "wlp131s0f0");
+        assert_eq!(entries[0].1.ssid.as_deref(), Some("PulseWiFi"));
+
+        // Replacing with an empty iterator clears cache and triggers disconnect cleanup on sync.
+        collector.replace_cached_wifi(std::iter::empty());
+        assert_eq!(collector.cached_wifi_iter().count(), 0);
+
+        let mut snap = NetworkSnapshot {
+            interfaces: vec![NetworkInterfaceSnapshot {
+                name: String::from("wlp131s0f0"),
+                kind: InterfaceKind::Wifi,
+                wifi: Some(WifiInfo {
+                    ssid: Some(String::from("PulseWiFi")),
+                    signal_percent: Some(74),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
         collector.sync_cached_wifi(&mut snap);
         assert_eq!(snap.interfaces[0].wifi, None);
     }
