@@ -1,36 +1,71 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Fernando Ramirez
 
-//! Popover header bar, Power Profile badge, Pause/Settings/Close controls, and tab navigation.
-//!
-//! Owned by the `header_footer` worker during Slice 5 parallel implementation.
+//! Popover header bar, Pop!_OS Power Profile pill badge, Pause/Resume freeze toggle,
+//! Settings/Close controls, and single-row 8-tab navigation bar.
+
+use std::rc::Rc;
+use std::sync::LazyLock;
 
 use cosmic::iced::alignment::Horizontal;
 use cosmic::iced::widget::text::Wrapping;
-use cosmic::iced::{Alignment, Background, Color, Length, Padding};
-use cosmic::{Element, theme, widget};
-use pulse_config::{PulseConfig, Rgba8, TabId, ThemeContext};
+use cosmic::iced::{Alignment, Background, Border, Color, Length, Padding};
+use cosmic::{Element, font, theme, widget};
+use pulse_config::{ColorResolver, PresetSwatch, PulseConfig, Rgba8, TabId, ThemeContext};
 use pulse_telemetry::{PowerProfile, SystemSnapshot};
 
 use crate::applet::Message;
 use crate::icons::PulseIcon;
-use crate::widgets::status_badge;
+use crate::widgets::{rgba8_to_color, status_badge, tinted_icon};
 
-/// Row 1 tabs in the popover navigation bar: `(tab_id, label, width_portion)`.
-const TAB_ROW_PRIMARY: &[(TabId, &str, u16)] = &[
-    (TabId::Overview, "Overview", 11),
-    (TabId::Cpu, "CPU", 6),
-    (TabId::Gpu, "GPU", 6),
-    (TabId::Sensors, "Fans", 7),
-    (TabId::Storage, "Storage", 9),
-];
+/// Maximum display characters for an unrecognized `PowerProfile::Other` label before truncation.
+const MAX_CUSTOM_PROFILE_CHARS: usize = 14;
 
-/// Row 2 tabs in the popover navigation bar: `(tab_id, label, width_portion)`.
-const TAB_ROW_SECONDARY: &[(TabId, &str, u16)] = &[
-    (TabId::Memory, "Memory", 9),
-    (TabId::Network, "Net", 6),
-    (TabId::Power, "Power", 7),
-    (TabId::Settings, "Settings", 10),
+/// Clean-room 16×16 monochrome pause icon (`||`) for the header freeze toggle.
+const PAUSE_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none">
+  <rect x="4" y="3" width="2.8" height="10" rx="0.9" fill="#232323"/>
+  <rect x="9.2" y="3" width="2.8" height="10" rx="0.9" fill="#232323"/>
+</svg>"##;
+
+/// Clean-room 16×16 monochrome play/resume icon (`▶`) for the paused header state.
+const PLAY_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none">
+  <path d="M4.75 3.35L12.5 8L4.75 12.65V3.35Z" fill="#232323" stroke="#232323" stroke-width="1.1" stroke-linejoin="round"/>
+</svg>"##;
+
+/// Clean-room 16×16 monochrome settings gear icon (`⚙`) for the header Settings shortcut.
+const SETTINGS_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none">
+  <circle cx="8" cy="8" r="2.35" stroke="#232323" stroke-width="1.35"/>
+  <path d="M8 2.1V3.55M8 12.45V13.9M2.1 8H3.55M12.45 8H13.9M3.83 3.83L4.86 4.86M11.14 11.14L12.17 12.17M12.17 3.83L11.14 4.86M4.86 11.14L3.83 12.17" stroke="#232323" stroke-width="1.45" stroke-linecap="round"/>
+  <circle cx="8" cy="8" r="4.55" stroke="#232323" stroke-width="1.25"/>
+</svg>"##;
+
+/// Clean-room 16×16 monochrome close cross icon (`×`) for the header close button.
+const CLOSE_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none">
+  <path d="M4.25 4.25L11.75 11.75M11.75 4.25L4.25 11.75" stroke="#232323" stroke-width="1.5" stroke-linecap="round"/>
+</svg>"##;
+
+static HANDLE_PAUSE: LazyLock<widget::icon::Handle> =
+    LazyLock::new(|| widget::icon::from_svg_bytes(PAUSE_SVG).symbolic(true));
+static HANDLE_PLAY: LazyLock<widget::icon::Handle> =
+    LazyLock::new(|| widget::icon::from_svg_bytes(PLAY_SVG).symbolic(true));
+static HANDLE_SETTINGS: LazyLock<widget::icon::Handle> =
+    LazyLock::new(|| widget::icon::from_svg_bytes(SETTINGS_SVG).symbolic(true));
+static HANDLE_CLOSE: LazyLock<widget::icon::Handle> =
+    LazyLock::new(|| widget::icon::from_svg_bytes(CLOSE_SVG).symbolic(true));
+
+/// All 8 telemetry navigation tabs in presentation order: `(tab_id, label, width_portion)`.
+///
+/// Proportions are tuned for the `416 px` inner popover width (`440 px` minus `24 px` padding)
+/// so every tab label stays on a single line (`Wrapping::None`) with zero clipping.
+pub(crate) const HEADER_TABS: &[(TabId, &str, u16)] = &[
+    (TabId::Overview, "Overview", 64),
+    (TabId::Cpu, "CPU", 38),
+    (TabId::Gpu, "GPU", 39),
+    (TabId::Sensors, "Fans", 42),
+    (TabId::Storage, "Storage", 58),
+    (TabId::Memory, "Memory", 60),
+    (TabId::Network, "Net", 35),
+    (TabId::Power, "Power", 49),
 ];
 
 /// Read-only view properties passed from `popup::view_popup` to [`view`].
@@ -43,10 +78,10 @@ pub(crate) struct HeaderProps<'a> {
     pub(crate) paused: bool,
 }
 
-/// Renders the Pulse popover header row and accessible 2-row tab navigation strip.
+/// Renders the Pulse popover header row and Frosted-Glass-safe 8-tab navigation strip.
 pub(crate) fn view<'a>(props: &HeaderProps<'a>) -> Element<'a, Message> {
-    let _ = props.config;
-    let top_row = render_top_row(props);
+    let resolver = ColorResolver::from_theme_config(props.theme_ctx, &props.config.theme);
+    let top_row = render_top_row(props, &resolver);
     let tab_bar = render_tab_bar(props.active_tab);
 
     widget::column::with_capacity(2)
@@ -57,123 +92,522 @@ pub(crate) fn view<'a>(props: &HeaderProps<'a>) -> Element<'a, Message> {
         .into()
 }
 
-fn render_top_row<'a>(props: &HeaderProps<'a>) -> Element<'a, Message> {
-    let icon = widget::icon(PulseIcon::Pulse.handle())
-        .width(Length::Fixed(18.0))
-        .height(Length::Fixed(18.0));
+/// Formats a [`PowerProfile`] into its concise pill badge label (`"Performance"`, `"Balanced"`,
+/// `"Battery"`, or a bounded custom profile name).
+pub(crate) fn power_profile_badge_text(profile: &PowerProfile) -> Option<String> {
+    match profile {
+        PowerProfile::Performance => Some(String::from("Performance")),
+        PowerProfile::Balanced => Some(String::from("Balanced")),
+        PowerProfile::Battery => Some(String::from("Battery")),
+        PowerProfile::Other(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            if trimmed.chars().count() <= MAX_CUSTOM_PROFILE_CHARS {
+                Some(trimmed.to_owned())
+            } else {
+                let mut truncated: String = trimmed
+                    .chars()
+                    .take(MAX_CUSTOM_PROFILE_CHARS.saturating_sub(1))
+                    .collect();
+                truncated.push('…');
+                Some(truncated)
+            }
+        }
+    }
+}
 
-    let title = widget::text::title4("Pulse");
+/// Maps a [`PowerProfile`] to its semantic palette swatch for the header pill badge.
+const fn power_profile_swatch(profile: &PowerProfile) -> PresetSwatch {
+    match profile {
+        PowerProfile::Performance => PresetSwatch::Warn,
+        PowerProfile::Balanced => PresetSwatch::Accent,
+        PowerProfile::Battery => PresetSwatch::Ok,
+        PowerProfile::Other(_) => PresetSwatch::SecondaryText,
+    }
+}
+
+fn resolve_guarded_swatch(
+    resolver: &ColorResolver,
+    config: &PulseConfig,
+    swatch: PresetSwatch,
+) -> Rgba8 {
+    let spec = pulse_config::ColorSpec::Preset(swatch);
+    if config.theme.contrast_guard_enabled {
+        resolver.resolve_with_contrast_guard(
+            &spec,
+            None,
+            resolver.theme().bg_base,
+            f64::from(config.theme.effective_min_contrast_ratio()),
+        )
+    } else {
+        resolver.resolve(&spec, None)
+    }
+}
+
+fn render_top_row<'a>(props: &HeaderProps<'a>, resolver: &ColorResolver) -> Element<'a, Message> {
+    let brand_accent = resolve_guarded_swatch(resolver, props.config, PresetSwatch::Accent);
+    let warn_color = resolve_guarded_swatch(resolver, props.config, PresetSwatch::Warn);
+
+    let brand_icon = tinted_icon(PulseIcon::Pulse, brand_accent, 18.0);
+    let title = widget::text::title4("Pulse").wrapping(Wrapping::None);
 
     let mut row = widget::row::with_capacity(7)
         .align_y(Alignment::Center)
         .spacing(6)
-        .push(icon)
-        .push(title)
-        .push(widget::space::horizontal().width(Length::Fill));
+        .width(Length::Fill)
+        .push(brand_icon)
+        .push(title);
 
-    if let Some(profile) = props.snapshot.and_then(|s| s.power.active_profile.as_ref()) {
-        let label = match profile {
-            PowerProfile::Battery => "Battery",
-            PowerProfile::Balanced => "Balanced",
-            PowerProfile::Performance => "Performance",
-            PowerProfile::Other(s) => s.as_str(),
-        };
-        row = row.push(status_badge(label, props.theme_ctx.accent));
+    if let Some(profile) = props.snapshot.and_then(|s| s.power.active_profile.as_ref())
+        && let Some(label) = power_profile_badge_text(profile)
+    {
+        let badge_color =
+            resolve_guarded_swatch(resolver, props.config, power_profile_swatch(profile));
+        row = row.push(status_badge(label, badge_color));
     }
 
-    if props.paused {
-        row = row.push(status_badge("Paused", Rgba8::rgb(0xFB, 0xBF, 0x24)));
-    }
+    row = row.push(widget::space::horizontal().width(Length::Fill));
 
-    let pause_label = if props.paused { "Resume" } else { "Pause" };
-    let pause_btn = widget::button::text(pause_label)
-        .description(if props.paused {
-            "Resume live telemetry updates"
+    let pause_ctrl = render_pause_toggle(props.paused, warn_color);
+    let settings_ctrl = render_settings_button(props.active_tab == TabId::Settings);
+    let close_ctrl = render_close_button();
+
+    let controls = widget::row::with_capacity(3)
+        .align_y(Alignment::Center)
+        .spacing(4)
+        .push(pause_ctrl)
+        .push(settings_ctrl)
+        .push(close_ctrl);
+
+    row.push(controls).into()
+}
+
+fn render_pause_toggle<'a>(paused: bool, warn_color: Rgba8) -> Element<'a, Message> {
+    let (icon_handle, label, a11y_name, a11y_desc, tooltip_text) = if paused {
+        (
+            HANDLE_PLAY.clone(),
+            "Paused",
+            "Resume live telemetry",
+            "Telemetry updates are frozen; activate to resume live polling",
+            "Telemetry paused — click to resume",
+        )
+    } else {
+        (
+            HANDLE_PAUSE.clone(),
+            "Pause",
+            "Pause live telemetry",
+            "Freeze live telemetry updates and graphs in the popover",
+            "Pause live telemetry updates",
+        )
+    };
+
+    let icon_widget: Element<'a, Message> = if paused {
+        let tint = rgba8_to_color(warn_color);
+        widget::icon(icon_handle)
+            .width(Length::Fixed(11.0))
+            .height(Length::Fixed(11.0))
+            .class(theme::Svg::Custom(Rc::new(move |_theme| {
+                cosmic::iced::widget::svg::Style { color: Some(tint) }
+            })))
+            .into()
+    } else {
+        widget::icon(icon_handle)
+            .width(Length::Fixed(11.0))
+            .height(Length::Fixed(11.0))
+            .into()
+    };
+
+    let text_widget = widget::text::caption(label)
+        .size(11.0)
+        .font(if paused {
+            font::semibold()
         } else {
-            "Pause live telemetry updates"
+            font::default()
         })
+        .wrapping(Wrapping::None);
+
+    let content = widget::row::with_capacity(2)
+        .align_y(Alignment::Center)
+        .spacing(4)
+        .push(icon_widget)
+        .push(text_widget);
+
+    let btn = widget::button::custom(content)
+        .name(a11y_name)
+        .description(a11y_desc)
+        .selected(paused)
+        .padding(Padding::from([4, 7]))
         .on_press(Message::TogglePause)
-        .padding([2, 6])
-        .class(theme::Button::Text);
+        .class(pause_button_class(paused, warn_color));
 
-    let settings_btn = widget::button::text("Settings")
-        .description("Open Pulse settings")
+    widget::tooltip(
+        btn,
+        widget::text::caption(tooltip_text),
+        widget::tooltip::Position::Bottom,
+    )
+    .into()
+}
+
+fn render_settings_button<'a>(is_active: bool) -> Element<'a, Message> {
+    let icon = widget::icon(HANDLE_SETTINGS.clone())
+        .width(Length::Fixed(14.0))
+        .height(Length::Fixed(14.0));
+
+    let btn = widget::button::custom(icon)
+        .name("Settings")
+        .description(if is_active {
+            "Pulse settings, selected"
+        } else {
+            "Open Pulse settings"
+        })
+        .selected(is_active)
+        .padding(Padding::from([5, 6]))
         .on_press(Message::OpenSettings)
-        .padding([2, 6])
-        .class(theme::Button::Text);
+        .class(header_icon_button_class(is_active));
 
-    let close_btn = widget::button::custom(widget::text::body("×"))
+    let tip = if is_active {
+        "Settings (active)"
+    } else {
+        "Pulse settings"
+    };
+    widget::tooltip(
+        btn,
+        widget::text::caption(tip),
+        widget::tooltip::Position::Bottom,
+    )
+    .into()
+}
+
+fn render_close_button<'a>() -> Element<'a, Message> {
+    let icon = widget::icon(HANDLE_CLOSE.clone())
+        .width(Length::Fixed(14.0))
+        .height(Length::Fixed(14.0));
+
+    let btn = widget::button::custom(icon)
         .name("Close Pulse")
         .description("Close Pulse popover")
+        .padding(Padding::from([5, 6]))
         .on_press(Message::ClosePopup)
-        .padding([2, 6])
-        .class(theme::Button::Text);
+        .class(header_icon_button_class(false));
 
-    row = row.push(pause_btn).push(settings_btn).push(close_btn);
-    row.into()
+    widget::tooltip(
+        btn,
+        widget::text::caption("Close popover"),
+        widget::tooltip::Position::Bottom,
+    )
+    .into()
 }
 
 fn render_tab_bar<'a>(active_tab: TabId) -> Element<'a, Message> {
-    let build_row = |tabs: &'static [(TabId, &'static str, u16)]| -> Element<'a, Message> {
-        let mut r = widget::row::with_capacity(tabs.len()).spacing(4);
-        for &(tab_id, label, portion) in tabs {
-            let is_active = tab_id == active_tab;
-            let btn = widget::button::custom(
-                widget::container(widget::text::caption(label).wrapping(Wrapping::None))
-                    .width(Length::Fill)
-                    .align_x(Horizontal::Center),
-            )
-            .name(label)
-            .description(if is_active {
-                format!("{label} tab, selected")
-            } else {
-                format!("Switch to {label} tab")
-            })
-            .selected(is_active)
-            .width(Length::FillPortion(portion))
-            .padding(Padding::from([4, 4]))
-            .on_press(Message::SelectTab(tab_id))
-            .class(tab_button_class(is_active));
-            r = r.push(btn);
-        }
-        r.into()
-    };
+    let mut row = widget::row::with_capacity(HEADER_TABS.len())
+        .align_y(Alignment::Center)
+        .spacing(2)
+        .width(Length::Fill);
 
-    widget::column::with_capacity(2)
-        .push(build_row(TAB_ROW_PRIMARY))
-        .push(build_row(TAB_ROW_SECONDARY))
-        .spacing(4)
+    for &(tab_id, label, portion) in HEADER_TABS {
+        let is_active = tab_id == active_tab;
+        let label_text = widget::text::caption(label)
+            .size(11.0)
+            .font(if is_active {
+                font::semibold()
+            } else {
+                font::default()
+            })
+            .wrapping(Wrapping::None);
+
+        let btn = widget::button::custom(
+            widget::container(label_text)
+                .width(Length::Fill)
+                .align_x(Horizontal::Center),
+        )
+        .name(label)
+        .description(if is_active {
+            format!("{label} tab, selected")
+        } else {
+            format!("Switch to {label} tab")
+        })
+        .selected(is_active)
+        .width(Length::FillPortion(portion))
+        .padding(Padding::from([5, 2]))
+        .on_press(Message::SelectTab(tab_id))
+        .class(tab_button_class(is_active));
+
+        row = row.push(btn);
+    }
+
+    widget::container(row)
         .width(Length::Fill)
+        .padding(Padding::from(2))
+        .class(theme::Container::custom(|theme| {
+            let cosmic = theme.cosmic();
+            let bg_layer = cosmic.background(theme.transparent);
+            let base = Color::from(bg_layer.component.base);
+            let fill = if theme.transparent {
+                Color {
+                    a: base.a.min(0.45),
+                    ..base
+                }
+            } else {
+                base.scale_alpha(0.65)
+            };
+            let border = if cosmic.is_high_contrast {
+                Color::from(bg_layer.divider)
+            } else {
+                Color::from(bg_layer.divider).scale_alpha(0.45)
+            };
+            cosmic::iced::widget::container::Style {
+                background: Some(Background::Color(fill)),
+                text_color: Some(bg_layer.on.into()),
+                border: Border {
+                    color: border,
+                    width: 1.0,
+                    radius: cosmic.corner_radii.radius_s.into(),
+                },
+                snap: true,
+                ..Default::default()
+            }
+        }))
         .into()
 }
 
-fn tab_button_class(is_active: bool) -> theme::Button {
-    let make_style = move |theme: &cosmic::Theme, hovered: bool, pressed: bool| {
+fn pause_button_class(paused: bool, warn_color: Rgba8) -> theme::Button {
+    let warn = rgba8_to_color(warn_color);
+    let make_style = move |focused: bool, theme: &cosmic::Theme, hovered: bool, pressed: bool| {
         let cosmic = theme.cosmic();
+        let bg_layer = cosmic.background(theme.transparent);
+        let comp = &bg_layer.component;
+
         let mut s = widget::button::Style::new();
         s.border_radius = cosmic.corner_radii.radius_xs.into();
-        if is_active {
-            s.background = Some(Background::Color(cosmic.accent.base.into()));
-            s.text_color = Some(cosmic.accent.on.into());
-        } else if pressed {
-            s.background = Some(Background::Color(cosmic.button.pressed.into()));
-            s.text_color = Some(cosmic.button.on.into());
-        } else if hovered {
-            s.background = Some(Background::Color(cosmic.button.hover.into()));
-            s.text_color = Some(cosmic.button.on.into());
+
+        if paused {
+            let fill_alpha = if pressed {
+                0.30
+            } else if hovered {
+                0.24
+            } else {
+                0.18
+            };
+            s.background = Some(Background::Color(warn.scale_alpha(fill_alpha)));
+            s.text_color = Some(warn);
+            s.icon_color = Some(warn);
+            s.border_width = if focused { 1.5 } else { 1.0 };
+            s.border_color = if focused {
+                Color::from(cosmic.accent.base)
+            } else {
+                warn.scale_alpha(if cosmic.is_high_contrast { 0.90 } else { 0.55 })
+            };
         } else {
-            s.background = Some(Background::Color(
-                Color::from(cosmic.button.base).scale_alpha(0.45),
-            ));
-            s.text_color = Some(cosmic.on_bg_color().into());
+            let fill = if pressed {
+                Color::from(comp.pressed)
+            } else if hovered {
+                Color::from(comp.hover)
+            } else if theme.transparent {
+                let base = Color::from(comp.base);
+                Color {
+                    a: base.a.min(0.48),
+                    ..base
+                }
+            } else {
+                Color::from(comp.base).scale_alpha(0.75)
+            };
+            s.background = Some(Background::Color(fill));
+            s.text_color = Some(comp.on.into());
+            s.icon_color = Some(comp.on.into());
+            s.border_width = if focused { 1.5 } else { 1.0 };
+            s.border_color = if focused {
+                Color::from(cosmic.accent.base)
+            } else if cosmic.is_high_contrast {
+                Color::from(bg_layer.divider)
+            } else {
+                Color::from(bg_layer.divider).scale_alpha(0.45)
+            };
         }
         s
     };
 
     theme::Button::Custom {
-        active: Box::new(move |_focused, theme| make_style(theme, false, false)),
-        disabled: Box::new(move |theme| make_style(theme, false, false)),
-        hovered: Box::new(move |_focused, theme| make_style(theme, true, false)),
-        pressed: Box::new(move |_focused, theme| make_style(theme, true, true)),
+        active: Box::new(move |focused, theme| make_style(focused, theme, false, false)),
+        disabled: Box::new(move |theme| make_style(false, theme, false, false)),
+        hovered: Box::new(move |focused, theme| make_style(focused, theme, true, false)),
+        pressed: Box::new(move |focused, theme| make_style(focused, theme, true, true)),
+    }
+}
+
+fn header_icon_button_class(is_active: bool) -> theme::Button {
+    let make_style = move |focused: bool, theme: &cosmic::Theme, hovered: bool, pressed: bool| {
+        let cosmic = theme.cosmic();
+        let bg_layer = cosmic.background(theme.transparent);
+        let comp = &bg_layer.component;
+
+        let mut s = widget::button::Style::new();
+        s.border_radius = cosmic.corner_radii.radius_xs.into();
+
+        if is_active {
+            s.background = Some(Background::Color(cosmic.accent.base.into()));
+            s.text_color = Some(cosmic.accent.on.into());
+            s.icon_color = Some(cosmic.accent.on.into());
+            s.border_width = if focused { 1.5 } else { 0.0 };
+            s.border_color = Color::from(cosmic.accent.on);
+        } else {
+            s.background = if pressed {
+                Some(Background::Color(comp.pressed.into()))
+            } else if hovered {
+                Some(Background::Color(comp.hover.into()))
+            } else {
+                None
+            };
+            let on = Color::from(bg_layer.on);
+            s.text_color = Some(on);
+            s.icon_color = Some(on);
+            s.border_width = if focused { 1.5 } else { 0.0 };
+            s.border_color = Color::from(cosmic.accent.base);
+        }
+        s
+    };
+
+    theme::Button::Custom {
+        active: Box::new(move |focused, theme| make_style(focused, theme, false, false)),
+        disabled: Box::new(move |theme| make_style(false, theme, false, false)),
+        hovered: Box::new(move |focused, theme| make_style(focused, theme, true, false)),
+        pressed: Box::new(move |focused, theme| make_style(focused, theme, true, true)),
+    }
+}
+
+fn tab_button_class(is_active: bool) -> theme::Button {
+    let make_style = move |focused: bool, theme: &cosmic::Theme, hovered: bool, pressed: bool| {
+        let cosmic = theme.cosmic();
+        let bg_layer = cosmic.background(theme.transparent);
+        let comp = &bg_layer.component;
+
+        let mut s = widget::button::Style::new();
+        s.border_radius = cosmic.corner_radii.radius_xs.into();
+        if is_active {
+            s.background = Some(Background::Color(cosmic.accent.base.into()));
+            s.text_color = Some(cosmic.accent.on.into());
+            s.border_width = if focused { 1.5 } else { 0.0 };
+            s.border_color = Color::from(cosmic.accent.on);
+        } else {
+            s.background = if pressed {
+                Some(Background::Color(comp.pressed.into()))
+            } else if hovered {
+                Some(Background::Color(comp.hover.into()))
+            } else {
+                None
+            };
+            let text = if hovered || pressed {
+                Color::from(comp.on)
+            } else {
+                Color::from(bg_layer.on)
+            };
+            s.text_color = Some(text);
+            s.border_width = if focused { 1.5 } else { 0.0 };
+            s.border_color = Color::from(cosmic.accent.base);
+        }
+        s
+    };
+
+    theme::Button::Custom {
+        active: Box::new(move |focused, theme| make_style(focused, theme, false, false)),
+        disabled: Box::new(move |theme| make_style(false, theme, false, false)),
+        hovered: Box::new(move |focused, theme| make_style(focused, theme, true, false)),
+        pressed: Box::new(move |focused, theme| make_style(focused, theme, true, true)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn header_tabs_preserve_all_eight_tabs_and_map_fans_to_sensors() {
+        assert_eq!(HEADER_TABS.len(), 8);
+        let labels: Vec<&str> = HEADER_TABS.iter().map(|&(_, label, _)| label).collect();
+        assert_eq!(
+            labels,
+            vec![
+                "Overview", "CPU", "GPU", "Fans", "Storage", "Memory", "Net", "Power"
+            ]
+        );
+
+        let fans_entry = HEADER_TABS
+            .iter()
+            .find(|&&(_, label, _)| label == "Fans")
+            .expect("Fans tab present");
+        assert_eq!(fans_entry.0, TabId::Sensors);
+
+        let tab_ids: Vec<TabId> = HEADER_TABS.iter().map(|&(id, _, _)| id).collect();
+        assert_eq!(
+            tab_ids,
+            vec![
+                TabId::Overview,
+                TabId::Cpu,
+                TabId::Gpu,
+                TabId::Sensors,
+                TabId::Storage,
+                TabId::Memory,
+                TabId::Network,
+                TabId::Power,
+            ]
+        );
+    }
+
+    #[test]
+    fn header_tab_proportions_fit_416px_inner_width_without_clipping() {
+        // 440 px target popup width minus 24 px outer padding = 416 px inner width.
+        // Segmented bar has 2 px padding each side (4 px) + 7 * 2 px gaps (14 px) = 398 px.
+        let gap_count = u16::try_from(HEADER_TABS.len() - 1).expect("tab count fits in u16");
+        let available_px = 416.0_f32 - 4.0 - f32::from(gap_count) * 2.0;
+        let total_portions: u32 = HEADER_TABS.iter().map(|&(_, _, p)| u32::from(p)).sum();
+
+        let mut allocated_sum = 0.0_f32;
+        for &(_, label, portion) in HEADER_TABS {
+            #[allow(clippy::cast_precision_loss)]
+            let slot_px = available_px * (f32::from(portion) / total_portions as f32);
+            allocated_sum += slot_px;
+
+            // Conservative worst-case sans-serif glyph budget at 11.0 px (6.5 px/char) + 4 px button padding.
+            #[allow(clippy::cast_precision_loss)]
+            let min_required_px = (label.chars().count() as f32) * 6.5 + 4.0;
+            assert!(
+                slot_px >= min_required_px,
+                "tab {label:?} allocated {slot_px:.1}px < min required {min_required_px:.1}px"
+            );
+        }
+        assert!((allocated_sum - available_px).abs() < 0.01);
+    }
+
+    #[test]
+    fn power_profile_badge_formats_all_variants_cleanly() {
+        assert_eq!(
+            power_profile_badge_text(&PowerProfile::Performance).as_deref(),
+            Some("Performance")
+        );
+        assert_eq!(
+            power_profile_badge_text(&PowerProfile::Balanced).as_deref(),
+            Some("Balanced")
+        );
+        assert_eq!(
+            power_profile_badge_text(&PowerProfile::Battery).as_deref(),
+            Some("Battery")
+        );
+        assert_eq!(
+            power_profile_badge_text(&PowerProfile::Other(String::from("  CustomEco  ")))
+                .as_deref(),
+            Some("CustomEco")
+        );
+        assert_eq!(
+            power_profile_badge_text(&PowerProfile::Other(String::from("   "))),
+            None
+        );
+
+        let long = power_profile_badge_text(&PowerProfile::Other(String::from(
+            "UltraExtremeOverclockMode",
+        )))
+        .expect("non-empty custom profile");
+        assert!(long.chars().count() <= MAX_CUSTOM_PROFILE_CHARS);
+        assert!(long.ends_with('…'));
     }
 }

@@ -3,12 +3,18 @@
 
 //! Core `libcosmic` COSMIC panel applet controller for Pulse.
 
+use std::any::TypeId;
+use std::ffi::OsStr;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
 
 use cosmic::app::Task;
 use cosmic::applet::cosmic_panel_config::CosmicPanelBackground;
-use cosmic::applet::token::subscription::{TokenRequest, TokenUpdate};
+use cosmic::applet::token::subscription::{
+    TokenRequest, TokenUpdate, activation_token_subscription,
+};
 use cosmic::cctk::sctk::reexports::calloop;
 use cosmic::iced::platform_specific::shell::commands::popup::{destroy_popup, get_popup};
 use cosmic::iced::widget::canvas;
@@ -49,8 +55,7 @@ pub enum Message {
     OpenCustomizeTopBar,
     /// User clicked "System Monitor" in the popover footer (`cosmic-monitor` / `flatpak-spawn`).
     LaunchSystemMonitor,
-    /// XDG activation token lifecycle event (wired by `header_footer` worker).
-    #[allow(dead_code)]
+    /// XDG activation token lifecycle event for launching external COSMIC apps.
     ActivationToken(TokenUpdate),
     /// User explicitly closed the popover (close button or Escape).
     ClosePopup,
@@ -256,9 +261,12 @@ pub(crate) struct PulseApplet {
     popup_history: Vec<HistoryPoint>,
     paused: bool,
     settings_focus_top_bar: bool,
-    /// Channel sender for Wayland XDG activation tokens (wired by `header_footer` worker).
-    #[allow(dead_code)]
+    /// Channel sender for Wayland XDG activation tokens (strictly scoped to open popover).
     token_tx: Option<calloop::channel::Sender<TokenRequest>>,
+    /// Monotonic sequence number correlating pending System Monitor token requests.
+    monitor_launch_seq: u64,
+    /// In-flight System Monitor token request sequence awaiting compositor response or timeout.
+    pending_monitor_launch: Option<u64>,
 }
 
 impl PulseApplet {
@@ -337,6 +345,7 @@ impl PulseApplet {
         self.popup_history.shrink_to_fit();
         self.paused = false;
         self.settings_focus_top_bar = false;
+        self.token_tx = None;
         self.overview_caches.clear_all();
         self.sync_schedule(false);
         // Release transient popup layout/snapshot/canvas heap pages immediately back to the OS.
@@ -423,6 +432,80 @@ impl PulseApplet {
             self.sync_schedule(true);
         }
     }
+
+    fn begin_system_monitor_launch(&mut self) -> MonitorLaunchAction {
+        if self.pending_monitor_launch.is_some() {
+            return MonitorLaunchAction::AlreadyPending;
+        }
+        let Some(ref tx) = self.token_tx else {
+            return MonitorLaunchAction::SpawnNow(None);
+        };
+
+        self.monitor_launch_seq = self.monitor_launch_seq.wrapping_add(1);
+        let seq = self.monitor_launch_seq;
+        let exec_tag = format_monitor_exec_tag(seq);
+        let req = TokenRequest {
+            app_id: Self::APP_ID.to_owned(),
+            exec: exec_tag.clone(),
+        };
+
+        if tx.send(req).is_ok() {
+            self.pending_monitor_launch = Some(seq);
+            MonitorLaunchAction::AwaitToken { exec_tag }
+        } else {
+            self.token_tx = None;
+            MonitorLaunchAction::SpawnNow(None)
+        }
+    }
+
+    fn handle_launch_system_monitor(&mut self) -> Task<Message> {
+        match self.begin_system_monitor_launch() {
+            MonitorLaunchAction::AlreadyPending => Task::none(),
+            MonitorLaunchAction::AwaitToken { exec_tag } => Task::perform(
+                async move {
+                    tokio::time::sleep(TOKEN_REQUEST_TIMEOUT).await;
+                    TokenUpdate::ActivationToken {
+                        token: None,
+                        exec: exec_tag,
+                    }
+                },
+                |update| cosmic::Action::App(Message::ActivationToken(update)),
+            ),
+            MonitorLaunchAction::SpawnNow(token) => spawn_system_monitor_task(token.as_deref()),
+        }
+    }
+
+    fn handle_activation_token_update(&mut self, update: TokenUpdate) -> TokenUpdateAction {
+        match update {
+            TokenUpdate::Init(tx) => {
+                if self.nav.is_open() {
+                    self.token_tx = Some(tx);
+                } else {
+                    // Drop immediately while closed so `wayland_handler` sees `Event::Closed`
+                    // and exits cleanly instead of leaking an OS thread + Wayland connection.
+                    drop(tx);
+                    self.token_tx = None;
+                }
+                TokenUpdateAction::None
+            }
+            TokenUpdate::Finished => {
+                self.token_tx = None;
+                if self.pending_monitor_launch.take().is_some() {
+                    TokenUpdateAction::SpawnSystemMonitor(None)
+                } else {
+                    TokenUpdateAction::None
+                }
+            }
+            TokenUpdate::ActivationToken { token, exec } => {
+                if matches_pending_monitor_exec(self.pending_monitor_launch, &exec) {
+                    self.pending_monitor_launch = None;
+                    TokenUpdateAction::SpawnSystemMonitor(token)
+                } else {
+                    TokenUpdateAction::None
+                }
+            }
+        }
+    }
 }
 
 impl Application for PulseApplet {
@@ -469,6 +552,8 @@ impl Application for PulseApplet {
             paused: false,
             settings_focus_top_bar: false,
             token_tx: None,
+            monitor_launch_seq: 0,
+            pending_monitor_launch: None,
         };
 
         (app, Task::none())
@@ -532,8 +617,15 @@ impl Application for PulseApplet {
             .watch_config::<PulseConfig>(Self::APP_ID)
             .map(|update| Message::ConfigChanged(Box::new(update.config)));
 
-        // Note: `header_footer` worker wires `activation_token_subscription` into this batch.
-        Subscription::batch([telemetry_bridge, config_watch])
+        // Strictly gate `activation_token_subscription` to open popover windows so
+        // `wayland_handler`'s OS thread and Wayland connection never live while closed.
+        if let Some(popup_id) = self.nav.popup {
+            let token_sub = activation_token_subscription((TypeId::of::<Self>(), popup_id))
+                .map(Message::ActivationToken);
+            Subscription::batch([telemetry_bridge, config_watch, token_sub])
+        } else {
+            Subscription::batch([telemetry_bridge, config_watch])
+        }
     }
 
     fn update(&mut self, message: Self::Message) -> Task<Self::Message> {
@@ -579,15 +671,13 @@ impl Application for PulseApplet {
                     .on_select_tab(TabId::Settings, self.config.click_behavior);
                 self.execute_nav_action(action)
             }
-            Message::LaunchSystemMonitor => {
-                // Handled by `header_footer` worker via `token_tx` + `cosmic-monitor` /
-                // `flatpak-spawn --host` launcher.
-                Task::none()
-            }
-            Message::ActivationToken(_update) => {
-                // Handled by `header_footer` worker (`TokenUpdate::Init` / `ActivationToken`).
-                Task::none()
-            }
+            Message::LaunchSystemMonitor => self.handle_launch_system_monitor(),
+            Message::ActivationToken(update) => match self.handle_activation_token_update(update) {
+                TokenUpdateAction::SpawnSystemMonitor(token) => {
+                    spawn_system_monitor_task(token.as_deref())
+                }
+                TokenUpdateAction::None => Task::none(),
+            },
             Message::ClosePopup => {
                 if let Some(id) = self.nav.on_close_requested() {
                     self.finish_popup_close();
@@ -762,6 +852,199 @@ fn theme_context_for_applet(
         }
     };
     apply_panel_background(base, &core.applet.background)
+}
+
+/// Native COSMIC System Monitor executable launched strictly on user click.
+const SYSTEM_MONITOR_EXEC: &str = "cosmic-monitor";
+
+/// Flatpak host-launch helper used only when Pulse runs inside a Flatpak sandbox.
+const FLATPAK_SPAWN_EXEC: &str = "flatpak-spawn";
+
+/// Maximum time to wait for a Wayland XDG activation token before spawning without one.
+const TOKEN_REQUEST_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// State transition outcome for [`PulseApplet::begin_system_monitor_launch`].
+#[derive(Debug, PartialEq, Eq)]
+enum MonitorLaunchAction {
+    /// A token request is already in flight; ignore duplicate rapid clicks.
+    AlreadyPending,
+    /// Waiting on Wayland compositor token response (or timeout fallback) tagged by `exec_tag`.
+    AwaitToken { exec_tag: String },
+    /// Token channel unavailable or closed; launch immediately with optional token.
+    SpawnNow(Option<String>),
+}
+
+/// State transition outcome for [`PulseApplet::handle_activation_token_update`].
+#[derive(Debug, PartialEq, Eq)]
+enum TokenUpdateAction {
+    /// No external process launch should occur.
+    None,
+    /// Launch `cosmic-monitor` with an optional Wayland XDG activation token.
+    SpawnSystemMonitor(Option<String>),
+}
+
+/// Pure, testable command specification for launching `cosmic-monitor` (native or Flatpak).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SystemMonitorCommandSpec {
+    program: &'static str,
+    args: Vec<String>,
+    envs: Vec<(&'static str, String)>,
+}
+
+impl SystemMonitorCommandSpec {
+    fn into_std_command(self) -> Command {
+        let mut cmd = Command::new(self.program);
+        cmd.args(self.args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        for (key, value) in self.envs {
+            cmd.env(key, value);
+        }
+        cmd
+    }
+}
+
+fn format_monitor_exec_tag(seq: u64) -> String {
+    format!("{SYSTEM_MONITOR_EXEC}#{seq}")
+}
+
+fn matches_pending_monitor_exec(pending: Option<u64>, exec: &str) -> bool {
+    let Some(expected_seq) = pending else {
+        return false;
+    };
+    if exec == SYSTEM_MONITOR_EXEC {
+        return true;
+    }
+    exec.strip_prefix(SYSTEM_MONITOR_EXEC)
+        .and_then(|rest| rest.strip_prefix('#'))
+        .and_then(|num| num.parse::<u64>().ok())
+        .is_some_and(|seq| seq == expected_seq)
+}
+
+fn detect_flatpak_sandbox(flatpak_id_env: Option<&OsStr>, flatpak_info_exists: bool) -> bool {
+    flatpak_id_env.is_some() || flatpak_info_exists
+}
+
+fn is_flatpak_sandbox() -> bool {
+    detect_flatpak_sandbox(
+        std::env::var_os("FLATPAK_ID").as_deref(),
+        Path::new("/.flatpak-info").exists(),
+    )
+}
+
+/// Builds the Flatpak-aware command specification for launching `cosmic-monitor`.
+fn build_system_monitor_command(
+    is_flatpak: bool,
+    activation_token: Option<&str>,
+) -> SystemMonitorCommandSpec {
+    let token = activation_token
+        .map(str::trim)
+        .filter(|tok| !tok.is_empty());
+
+    if is_flatpak {
+        let mut args = Vec::with_capacity(4);
+        args.push(String::from("--host"));
+        if let Some(tok) = token {
+            args.push(format!("--env=XDG_ACTIVATION_TOKEN={tok}"));
+            args.push(format!("--env=DESKTOP_STARTUP_ID={tok}"));
+        }
+        args.push(String::from(SYSTEM_MONITOR_EXEC));
+        SystemMonitorCommandSpec {
+            program: FLATPAK_SPAWN_EXEC,
+            args,
+            envs: Vec::new(),
+        }
+    } else {
+        let mut envs = Vec::with_capacity(2);
+        if let Some(tok) = token {
+            envs.push(("XDG_ACTIVATION_TOKEN", tok.to_owned()));
+            envs.push(("DESKTOP_STARTUP_ID", tok.to_owned()));
+        }
+        SystemMonitorCommandSpec {
+            program: SYSTEM_MONITOR_EXEC,
+            args: Vec::new(),
+            envs,
+        }
+    }
+}
+
+/// Spawns `cosmic-monitor` (or `flatpak-spawn --host ... cosmic-monitor`) on the existing
+/// Tokio runtime and reaps the child cleanly with zero zombies and zero extra OS threads.
+fn spawn_system_monitor_task(token: Option<&str>) -> Task<Message> {
+    let spec = build_system_monitor_command(is_flatpak_sandbox(), token);
+    cosmic::iced::Task::future(async move {
+        let mut cmd = spec.into_std_command();
+        if let Ok(child) = cmd.spawn() {
+            reap_child_async(child).await;
+        }
+    })
+    .discard()
+}
+
+/// Opens a Linux `pidfd` for an unreaped child PID so Tokio's existing `epoll` reactor can
+/// await process exit with zero extra OS threads and zero periodic polling wakeups.
+#[cfg(target_os = "linux")]
+fn open_pidfd(pid: u32) -> Option<std::os::fd::OwnedFd> {
+    use std::os::fd::FromRawFd;
+    use std::os::raw::{c_int, c_long};
+
+    // Universal Linux kernel syscall number (`__NR_pidfd_open = 434` across architectures since 5.3).
+    const SYS_PIDFD_OPEN: c_long = 434;
+    const PIDFD_FLAGS: c_long = 0;
+
+    unsafe extern "C" {
+        fn syscall(number: c_long, ...) -> c_long;
+    }
+
+    let pid_arg = c_int::try_from(pid).ok()?;
+    // SAFETY: `pidfd_open(pid, 0)` is a read-only Linux syscall returning either a fresh owned
+    // file descriptor (`>= 0`) for our unreaped child PID or `-1` on error.
+    let raw_fd = unsafe { syscall(SYS_PIDFD_OPEN, c_long::from(pid_arg), PIDFD_FLAGS) };
+    let fd = c_int::try_from(raw_fd).ok()?;
+    if fd < 0 {
+        return None;
+    }
+    // SAFETY: `fd >= 0` is a newly created file descriptor owned exclusively by this caller.
+    Some(unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) })
+}
+
+/// Asynchronously reaps a spawned child process on the existing Tokio runtime with zero zombies
+/// and zero extra OS threads.
+async fn reap_child_async(mut child: Child) {
+    if matches!(child.try_wait(), Ok(Some(_)) | Err(_)) {
+        return;
+    }
+
+    // SAFETY: `pidfd` is a valid, exclusively owned `OwnedFd` moved into `AsyncFd`, so it remains
+    // open and refers to the same file description for the entire lifetime of the `AsyncFd`.
+    #[cfg(target_os = "linux")]
+    if let Some(pidfd) = open_pidfd(child.id())
+        && let Ok(async_fd) = unsafe {
+            tokio::io::unix::AsyncFd::register_with_interest(pidfd, tokio::io::Interest::READABLE)
+        }
+    {
+        if matches!(child.try_wait(), Ok(Some(_)) | Err(_)) {
+            return;
+        }
+        while let Ok(mut guard) = async_fd.readable().await {
+            if matches!(child.try_wait(), Ok(Some(_)) | Err(_)) {
+                return;
+            }
+            guard.clear_ready();
+        }
+    }
+
+    // Fallback when `pidfd_open` is unavailable (e.g., restrictive seccomp policy):
+    // non-blocking `try_wait` backoff on the existing Tokio timer wheel.
+    let mut delay = Duration::from_millis(100);
+    loop {
+        if matches!(child.try_wait(), Ok(Some(_)) | Err(_)) {
+            return;
+        }
+        tokio::time::sleep(delay).await;
+        delay = (delay * 2).min(Duration::from_secs(2));
+    }
 }
 
 #[cfg(test)]
@@ -1120,5 +1403,241 @@ mod tests {
                 .invalidate_for_update(&snap, &hist, generation)
                 .storage_mount_bars[5]
         );
+    }
+
+    fn test_applet() -> PulseApplet {
+        let config = Arc::new(PulseConfig::default());
+        let appearance = ThemeAppearance {
+            panel: ThemeContext::cosmic_dark(),
+            popup: ThemeContext::cosmic_dark(),
+            is_high_contrast: false,
+            frosted_applets: false,
+        };
+        let empty_snap = SystemSnapshot::default();
+        let empty_ring = pulse_telemetry::RingBuffer::with_capacity(0);
+        let (panel_frame, _, _) =
+            build_panel_frame(&empty_snap, &empty_ring, &config, appearance.panel, 0);
+
+        PulseApplet {
+            core: Core::default(),
+            nav: PopoverNavState::default(),
+            config,
+            appearance,
+            render_generation: 0,
+            poller: None,
+            panel_frame,
+            visual_caches: Vec::new(),
+            overview_caches: OverviewChartCaches::new(),
+            popup_snapshot: None,
+            popup_history: Vec::new(),
+            paused: false,
+            settings_focus_top_bar: false,
+            token_tx: None,
+            monitor_launch_seq: 0,
+            pending_monitor_launch: None,
+        }
+    }
+
+    fn drain_calloop_channel(
+        rx: calloop::channel::Channel<TokenRequest>,
+    ) -> (Vec<TokenRequest>, bool) {
+        let mut event_loop =
+            calloop::EventLoop::<(Vec<TokenRequest>, bool)>::try_new().expect("calloop event loop");
+        event_loop
+            .handle()
+            .insert_source(rx, |event, (), state| match event {
+                calloop::channel::Event::Msg(req) => state.0.push(req),
+                calloop::channel::Event::Closed => state.1 = true,
+            })
+            .expect("insert channel source");
+
+        let mut state = (Vec::new(), false);
+        event_loop
+            .dispatch(Some(Duration::from_millis(5)), &mut state)
+            .expect("dispatch calloop channel");
+        state
+    }
+
+    #[test]
+    fn system_monitor_command_construction_for_native_and_flatpak() {
+        assert!(!detect_flatpak_sandbox(None, false));
+        assert!(detect_flatpak_sandbox(
+            Some(OsStr::new("io.github.fernandox7.CosmicExtAppletPulse")),
+            false
+        ));
+        assert!(detect_flatpak_sandbox(None, true));
+
+        // Native without token.
+        let native_no_tok = build_system_monitor_command(false, None);
+        assert_eq!(native_no_tok.program, "cosmic-monitor");
+        assert_eq!(native_no_tok.args, Vec::<String>::new());
+        assert_eq!(native_no_tok.envs, Vec::<(&str, String)>::new());
+
+        // Native with blank/whitespace token treats token as absent.
+        let native_blank = build_system_monitor_command(false, Some("   "));
+        assert_eq!(native_blank.envs, Vec::<(&str, String)>::new());
+
+        // Native with valid XDG activation token sets both env vars.
+        let native_with_tok = build_system_monitor_command(false, Some("xdg-token-42"));
+        assert_eq!(native_with_tok.program, "cosmic-monitor");
+        assert_eq!(native_with_tok.args, Vec::<String>::new());
+        assert_eq!(
+            native_with_tok.envs,
+            vec![
+                ("XDG_ACTIVATION_TOKEN", String::from("xdg-token-42")),
+                ("DESKTOP_STARTUP_ID", String::from("xdg-token-42")),
+            ]
+        );
+
+        // Flatpak without token spawns via `flatpak-spawn --host cosmic-monitor`.
+        let flatpak_no_tok = build_system_monitor_command(true, None);
+        assert_eq!(flatpak_no_tok.program, "flatpak-spawn");
+        assert_eq!(flatpak_no_tok.args, vec!["--host", "cosmic-monitor"]);
+        assert_eq!(flatpak_no_tok.envs, Vec::<(&str, String)>::new());
+
+        // Flatpak with token forwards both env vars via `--env=...` before `cosmic-monitor`.
+        let flatpak_with_tok = build_system_monitor_command(true, Some("xdg-token-99"));
+        assert_eq!(flatpak_with_tok.program, "flatpak-spawn");
+        assert_eq!(
+            flatpak_with_tok.args,
+            vec![
+                "--host",
+                "--env=XDG_ACTIVATION_TOKEN=xdg-token-99",
+                "--env=DESKTOP_STARTUP_ID=xdg-token-99",
+                "cosmic-monitor",
+            ]
+        );
+        assert_eq!(flatpak_with_tok.envs, Vec::<(&str, String)>::new());
+    }
+
+    #[test]
+    fn finish_popup_close_clears_token_tx_and_closes_calloop_channel() {
+        let mut applet = test_applet();
+        let popup_id = window::Id::unique();
+        applet.nav.on_opened(popup_id, TabId::Overview, None);
+
+        let (tx, rx) = calloop::channel::channel::<TokenRequest>();
+        assert_eq!(
+            applet.handle_activation_token_update(TokenUpdate::Init(tx)),
+            TokenUpdateAction::None
+        );
+        assert!(applet.token_tx.is_some());
+
+        // Closing the popup MUST clear `token_tx` so `wayland_handler` receives `Event::Closed`
+        // and terminates its OS thread + Wayland connection cleanly.
+        applet.nav.clear_closed();
+        applet.finish_popup_close();
+        assert!(applet.token_tx.is_none());
+
+        let (msgs, closed) = drain_calloop_channel(rx);
+        assert_eq!(msgs.len(), 0);
+        assert!(
+            closed,
+            "dropping token_tx in finish_popup_close must close the calloop channel"
+        );
+    }
+
+    #[test]
+    fn stale_token_init_while_closed_is_dropped_immediately() {
+        let mut applet = test_applet();
+        assert!(!applet.nav.is_open());
+
+        let (tx, rx) = calloop::channel::channel::<TokenRequest>();
+        assert_eq!(
+            applet.handle_activation_token_update(TokenUpdate::Init(tx)),
+            TokenUpdateAction::None
+        );
+        assert!(applet.token_tx.is_none());
+
+        let (msgs, closed) = drain_calloop_channel(rx);
+        assert_eq!(msgs.len(), 0);
+        assert!(
+            closed,
+            "stale TokenUpdate::Init while popup is closed must drop sender immediately"
+        );
+    }
+
+    #[test]
+    fn system_monitor_launch_token_flow_handles_token_timeout_dedup_and_fallbacks() {
+        let mut applet = test_applet();
+        let popup_id = window::Id::unique();
+        applet.nav.on_opened(popup_id, TabId::Overview, None);
+
+        // 1. Without an initialized `token_tx`, launch proceeds cleanly without a token.
+        assert_eq!(
+            applet.begin_system_monitor_launch(),
+            MonitorLaunchAction::SpawnNow(None)
+        );
+
+        // 2. With live `token_tx`, clicking sends a `TokenRequest` and awaits token/timeout.
+        let (tx, rx) = calloop::channel::channel::<TokenRequest>();
+        assert_eq!(
+            applet.handle_activation_token_update(TokenUpdate::Init(tx)),
+            TokenUpdateAction::None
+        );
+        let action = applet.begin_system_monitor_launch();
+        let MonitorLaunchAction::AwaitToken { exec_tag } = action else {
+            panic!("expected AwaitToken, got {action:?}");
+        };
+        assert_eq!(exec_tag, "cosmic-monitor#1");
+
+        // Rapid duplicate click while awaiting token is debounced.
+        assert_eq!(
+            applet.begin_system_monitor_launch(),
+            MonitorLaunchAction::AlreadyPending
+        );
+
+        // Compositor reply delivers the token and clears pending state.
+        assert_eq!(
+            applet.handle_activation_token_update(TokenUpdate::ActivationToken {
+                token: Some(String::from("tok-live-1")),
+                exec: exec_tag.clone(),
+            }),
+            TokenUpdateAction::SpawnSystemMonitor(Some(String::from("tok-live-1")))
+        );
+
+        // Subsequent fallback timeout for the same sequence is ignored (no double-launch).
+        assert_eq!(
+            applet.handle_activation_token_update(TokenUpdate::ActivationToken {
+                token: None,
+                exec: exec_tag,
+            }),
+            TokenUpdateAction::None
+        );
+
+        // 3. `TokenUpdate::Finished` while waiting falls back to spawning without token.
+        let MonitorLaunchAction::AwaitToken { exec_tag: exec2 } =
+            applet.begin_system_monitor_launch()
+        else {
+            panic!("expected second AwaitToken");
+        };
+        assert_eq!(exec2, "cosmic-monitor#2");
+        assert_eq!(
+            applet.handle_activation_token_update(TokenUpdate::Finished),
+            TokenUpdateAction::SpawnSystemMonitor(None)
+        );
+        assert!(applet.token_tx.is_none());
+
+        // Verify both `TokenRequest` messages were sent with canonical `APP_ID`.
+        let (reqs, closed) = drain_calloop_channel(rx);
+        assert!(closed);
+        assert_eq!(reqs.len(), 2);
+        assert_eq!(reqs[0].app_id, APP_ID);
+        assert_eq!(reqs[0].exec, "cosmic-monitor#1");
+        assert_eq!(reqs[1].app_id, APP_ID);
+        assert_eq!(reqs[1].exec, "cosmic-monitor#2");
+
+        // 4. If the receiver side already closed, `tx.send` fails and falls back cleanly.
+        let (dead_tx, dead_rx) = calloop::channel::channel::<TokenRequest>();
+        drop(dead_rx);
+        assert_eq!(
+            applet.handle_activation_token_update(TokenUpdate::Init(dead_tx)),
+            TokenUpdateAction::None
+        );
+        assert_eq!(
+            applet.begin_system_monitor_launch(),
+            MonitorLaunchAction::SpawnNow(None)
+        );
+        assert!(applet.token_tx.is_none());
     }
 }
