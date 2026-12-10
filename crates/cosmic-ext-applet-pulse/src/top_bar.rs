@@ -11,17 +11,18 @@
 use std::borrow::Cow;
 use std::fmt::Write as _;
 
+use cosmic::applet::PanelType;
 use cosmic::iced::alignment::{Horizontal, Vertical};
 use cosmic::iced::widget::{
     canvas,
     scrollable::{Direction, Scrollbar},
     text::{LineHeight, Wrapping},
 };
-use cosmic::iced::{Alignment, Background, Border, Color, Length, Padding};
+use cosmic::iced::{Alignment, Background, Border, Color, Length, Padding, Size};
 use cosmic::{Core, Element, font, theme, widget};
 use pulse_config::{
-    ClickBehavior, PillContainerStyle, PulseConfig, Rgba8, SeparatorStyle, TabId, ThemeContext,
-    estimate_slot_width_px,
+    ClickBehavior, PILL_BORDER_ALLOWANCE_PX, PanelOrientation, PillContainerStyle, PulseConfig,
+    Rgba8, SeparatorStyle, TabId, ThemeContext, TopBarFitPlan, estimate_slot_width_px,
 };
 
 use crate::fl;
@@ -30,9 +31,24 @@ use crate::icons::PulseIcon;
 use crate::model::{PanelEntry, PanelFrame, PanelPillModel, PillSegment, VisualData};
 use crate::visuals::{micro_visual, rgba8_to_color, visual_dimensions};
 
-/// Horizontal border allowance (1px left + 1px right) added to each pill's fixed slot so
-/// active/individual borders never squeeze inner visuals (e.g. `MicroRingsOnly`) or text.
-const PILL_BORDER_ALLOWANCE_PX: f32 = 2.0;
+/// Default conservative horizontal panel wing ceiling (logical px) used before
+/// `cosmic-panel` delivers explicit `suggested_bounds`. Sized to keep Pulse safely
+/// inside a 1920 logical px (`4K@200%` `HiDPI`) right wing alongside 7 sibling applets.
+pub(crate) const DEFAULT_HORIZONTAL_PANEL_BUDGET_PX: f32 = 540.0;
+
+/// Default conservative vertical side-panel wing ceiling (logical px) used before
+/// `cosmic-panel` delivers explicit `suggested_bounds`.
+pub(crate) const DEFAULT_VERTICAL_PANEL_BUDGET_PX: f32 = 500.0;
+
+/// Default horizontal dock headroom (logical px) when `PanelType::Dock` has no explicit bound.
+pub(crate) const DEFAULT_HORIZONTAL_DOCK_BUDGET_PX: f32 = 720.0;
+
+/// Default vertical dock headroom (logical px) when `PanelType::Dock` has no explicit bound.
+pub(crate) const DEFAULT_VERTICAL_DOCK_BUDGET_PX: f32 = 640.0;
+
+/// Safety margin subtracted from positive compositor `suggested_bounds` so `autosize_window`
+/// never fights sub-pixel rounding at the panel boundary.
+pub(crate) const SUGGESTED_BOUNDS_SAFETY_MARGIN_PX: f32 = 2.0;
 
 /// Maximum logical pixel width of the inline top-bar preview strip inside the 440 px popover.
 const PREVIEW_MAX_WIDTH_PX: f32 = 416.0;
@@ -41,23 +57,115 @@ const PREVIEW_MAX_WIDTH_PX: f32 = 416.0;
 /// keep vertical panel readouts strictly inside narrow side-panel widths without clip-mask thrash.
 const VERTICAL_CHAR_WIDTH_RATIO: f32 = 0.70;
 
+/// Pure deterministic major-axis panel budget calculation from orientation, panel type,
+/// optional compositor `suggested_bounds`, and open-popup width lock.
+pub(crate) fn compute_panel_budget_from_metrics(
+    is_horizontal: bool,
+    panel_type: &PanelType,
+    suggested_bounds: Option<Size>,
+    popup_open: bool,
+    popup_open_locked_budget: Option<f32>,
+) -> f32 {
+    let default_ceiling = match (panel_type, is_horizontal) {
+        (PanelType::Dock, true) => DEFAULT_HORIZONTAL_DOCK_BUDGET_PX,
+        (PanelType::Dock, false) => DEFAULT_VERTICAL_DOCK_BUDGET_PX,
+        (_, true) => DEFAULT_HORIZONTAL_PANEL_BUDGET_PX,
+        (_, false) => DEFAULT_VERTICAL_PANEL_BUDGET_PX,
+    };
+
+    let suggested_major = suggested_bounds.and_then(|bounds| {
+        let major = if is_horizontal {
+            bounds.width
+        } else {
+            bounds.height
+        };
+        (major.is_finite() && major >= 1.0).then_some(major)
+    });
+
+    let live_budget = match suggested_major {
+        Some(major) => (major - SUGGESTED_BOUNDS_SAFETY_MARGIN_PX).max(0.0),
+        None => default_ceiling,
+    };
+
+    if popup_open
+        && let Some(locked) = popup_open_locked_budget
+        && locked.is_finite()
+        && locked >= 0.0
+    {
+        live_budget.min(locked)
+    } else {
+        live_budget
+    }
+}
+
+/// Computes the deterministic safe major-axis layout budget (logical px) for Pulse's panel
+/// strip combining live `core.applet.suggested_bounds`, conservative wing ceilings, and the
+/// popup-safe width guard.
+pub(crate) fn compute_panel_budget_px(
+    core: &Core,
+    popup_open: bool,
+    popup_open_locked_budget: Option<f32>,
+) -> f32 {
+    compute_panel_budget_from_metrics(
+        core.applet.is_horizontal(),
+        &core.applet.panel_type,
+        core.applet.suggested_bounds,
+        popup_open,
+        popup_open_locked_budget,
+    )
+}
+
+/// Computes the live [`TopBarFitPlan`] for `config` against `core`'s active panel geometry,
+/// live `suggested_bounds`, and popup-safe width guard.
+pub(crate) fn compute_top_bar_fit(
+    core: &Core,
+    config: &PulseConfig,
+    popup_open: bool,
+    popup_open_locked_budget: Option<f32>,
+) -> TopBarFitPlan {
+    let is_horizontal = core.applet.is_horizontal();
+    let orientation = if is_horizontal {
+        PanelOrientation::Horizontal
+    } else {
+        PanelOrientation::Vertical
+    };
+    let budget_px = compute_panel_budget_px(core, popup_open, popup_open_locked_budget);
+    let (icon_w, icon_h) = core.applet.suggested_size(true);
+    let (_, pad_minor) = core.applet.suggested_padding(true);
+    let icon_cross = if is_horizontal { icon_h } else { icon_w };
+    let cross_axis_px = f32::from(icon_cross.saturating_add(pad_minor.saturating_mul(2)));
+
+    config
+        .top_bar
+        .fit_to_budget_with_cross(&config.units, budget_px, orientation, cross_axis_px)
+}
+
 /// Computes the total horizontal width in logical pixels of currently visible items in `frame`
-/// (used to anchor floating popovers centered under the Pulse bar).
-pub(crate) fn visible_horizontal_bar_width_px(frame: &PanelFrame) -> f32 {
+/// (optionally constrained to `fit`, used to anchor floating popovers centered under the bar).
+pub(crate) fn visible_horizontal_bar_width_px(
+    frame: &PanelFrame,
+    fit: Option<&TopBarFitPlan>,
+) -> f32 {
     let config = frame.config.as_ref();
-    let visible = collect_visible_entries(&frame.entries);
+    let visible = match fit {
+        Some(plan) => collect_visible_entries_for_fit(&frame.entries, plan),
+        None => collect_visible_entries(&frame.entries),
+    };
     if visible.is_empty() {
         return 0.0;
     }
 
     let top_bar = &config.top_bar;
     let style = top_bar.container_style;
+    let scale = top_bar.font_scale.scale_factor();
     let pad = top_bar.effective_pill_padding();
     let item_padding = match style {
         PillContainerStyle::Individual => pad,
         PillContainerStyle::Unified => pad / 2,
         PillContainerStyle::Borderless => 2,
     };
+    let min_pill_w =
+        (14.0 * scale).round() + f32::from(item_padding) * 2.0 + PILL_BORDER_ALLOWANCE_PX;
 
     let mut total = 0.0_f32;
     for &idx in &visible {
@@ -66,7 +174,7 @@ pub(crate) fn visible_horizontal_bar_width_px(frame: &PanelFrame) -> f32 {
         });
         total += match &frame.entries[idx] {
             PanelEntry::Separator(_) => base,
-            PanelEntry::Pill(_) => base + PILL_BORDER_ALLOWANCE_PX,
+            PanelEntry::Pill(_) => (base + PILL_BORDER_ALLOWANCE_PX).max(min_pill_w),
         };
     }
 
@@ -181,14 +289,18 @@ fn compute_vertical_pill_metrics(
 }
 
 /// Computes the total vertical height in logical pixels of currently visible items in `frame`
-/// (used to anchor floating popovers centered alongside a vertical side panel).
+/// (optionally constrained to `fit`, used to anchor floating popovers alongside a side panel).
 pub(crate) fn visible_vertical_bar_height_px(
     frame: &PanelFrame,
+    fit: Option<&TopBarFitPlan>,
     suggested_icon_px: f32,
     panel_width: f32,
 ) -> f32 {
     let config = frame.config.as_ref();
-    let visible = collect_visible_entries(&frame.entries);
+    let visible = match fit {
+        Some(plan) => collect_visible_entries_for_fit(&frame.entries, plan),
+        None => collect_visible_entries(&frame.entries),
+    };
     if visible.is_empty() {
         return 0.0;
     }
@@ -631,11 +743,13 @@ pub(crate) fn view_top_bar_preview<'a, M: Clone + 'static>(
         .into()
 }
 
-/// Renders the entire Pulse panel bar wrapped in `core.applet.autosize_window(...)`.
+/// Renders the entire Pulse panel bar wrapped in `core.applet.autosize_window(...)`,
+/// strictly honoring `fit` so Pulse never exceeds its available panel space budget.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn view_top_bar<'a, Message: Clone + 'static>(
     core: &'a Core,
     frame: &'a PanelFrame,
+    fit: &TopBarFitPlan,
     visual_caches: &'a [canvas::Cache],
     active_pill: Option<usize>,
     popup_open: bool,
@@ -643,9 +757,9 @@ pub(crate) fn view_top_bar<'a, Message: Clone + 'static>(
     on_fallback_click: Message,
 ) -> Element<'a, Message> {
     let config = frame.config.as_ref();
-    let visible_indices = collect_visible_entries(&frame.entries);
+    let visible_indices = collect_visible_entries_for_fit(&frame.entries, fit);
 
-    if visible_indices.is_empty() {
+    if fit.uses_icon_fallback || visible_indices.is_empty() {
         return render_fallback_icon(core, popup_open, on_fallback_click);
     }
 
@@ -692,6 +806,44 @@ pub(crate) fn collect_visible_entries(entries: &[PanelEntry]) -> Vec<usize> {
     let mut pending_sep: Option<usize> = None;
 
     for (idx, entry) in entries.iter().enumerate() {
+        match entry {
+            PanelEntry::Pill(pill) if pill.visible => {
+                if let Some(sep_idx) = pending_sep.take() {
+                    out.push(sep_idx);
+                }
+                out.push(idx);
+                last_was_pill = true;
+            }
+            PanelEntry::Pill(_) => {}
+            PanelEntry::Separator(_) => {
+                if last_was_pill && pending_sep.is_none() {
+                    pending_sep = Some(idx);
+                }
+            }
+        }
+    }
+
+    out
+}
+
+/// Filters `entries` strictly to `fit.visible_indices`, excluding runtime-hidden pills and
+/// collapsing any separators orphaned by runtime hiding.
+pub(crate) fn collect_visible_entries_for_fit(
+    entries: &[PanelEntry],
+    fit: &TopBarFitPlan,
+) -> Vec<usize> {
+    if fit.uses_icon_fallback || fit.visible_indices.is_empty() {
+        return Vec::new();
+    }
+
+    let mut out = Vec::with_capacity(fit.visible_indices.len());
+    let mut last_was_pill = false;
+    let mut pending_sep: Option<usize> = None;
+
+    for &idx in &fit.visible_indices {
+        let Some(entry) = entries.get(idx) else {
+            continue;
+        };
         match entry {
             PanelEntry::Pill(pill) if pill.visible => {
                 if let Some(sep_idx) = pending_sep.take() {
@@ -1710,7 +1862,10 @@ mod tests {
     #[test]
     fn visible_vertical_bar_height_tracks_visible_pills_and_empty_state() {
         let empty = PanelFrame::default();
-        assert_eq!(visible_vertical_bar_height_px(&empty, 16.0, 32.0), 0.0);
+        assert_eq!(
+            visible_vertical_bar_height_px(&empty, None, 16.0, 32.0),
+            0.0
+        );
 
         let snap = SystemSnapshot::default();
         let ring = RingBuffer::new_60s();
@@ -1724,12 +1879,12 @@ mod tests {
             ThemeContext::cosmic_dark(),
             1,
         );
-        let min_h = visible_vertical_bar_height_px(&min_frame, 24.0, 40.0);
+        let min_h = visible_vertical_bar_height_px(&min_frame, None, 24.0, 40.0);
 
         let pro_cfg = Arc::new(PulseConfig::default());
         let (pro_frame, _, _) =
             build_panel_frame(&snap, &ring, &pro_cfg, ThemeContext::cosmic_dark(), 1);
-        let pro_h = visible_vertical_bar_height_px(&pro_frame, 24.0, 40.0);
+        let pro_h = visible_vertical_bar_height_px(&pro_frame, None, 24.0, 40.0);
 
         assert!(
             min_h > 40.0,
@@ -1780,7 +1935,7 @@ mod tests {
             collect_visible_entries(&empty_frame.entries),
             Vec::<usize>::new()
         );
-        assert_eq!(visible_horizontal_bar_width_px(&empty_frame), 0.0);
+        assert_eq!(visible_horizontal_bar_width_px(&empty_frame, None), 0.0);
 
         let _preview_fallback = view_top_bar_preview(
             &empty_frame,
@@ -1803,8 +1958,229 @@ mod tests {
         let caches: Vec<canvas::Cache> = (0..cfg_arc.top_bar.items.len())
             .map(|_| canvas::Cache::new())
             .collect();
-        assert!(visible_horizontal_bar_width_px(&frame) > PREVIEW_MAX_WIDTH_PX);
+        assert!(visible_horizontal_bar_width_px(&frame, None) > PREVIEW_MAX_WIDTH_PX);
         let _wide_preview =
             view_top_bar_preview(&frame, &caches, &cfg_arc, ThemeContext::cosmic_dark(), ());
+    }
+
+    #[test]
+    fn budget_engine_is_conservative_upper_bound_over_rendered_horizontal_and_vertical_bars() {
+        let snap = SystemSnapshot::default();
+        let ring = RingBuffer::new_60s();
+
+        for preset in LayoutPreset::ALL {
+            for style in [
+                PillContainerStyle::Unified,
+                PillContainerStyle::Individual,
+                PillContainerStyle::Borderless,
+            ] {
+                for font_scale in [
+                    pulse_config::FontScale::Compact,
+                    pulse_config::FontScale::Default,
+                    pulse_config::FontScale::Large,
+                ] {
+                    let mut cfg = PulseConfig::default();
+                    cfg.top_bar.apply_preset(preset);
+                    cfg.top_bar.container_style = style;
+                    cfg.top_bar.font_scale = font_scale;
+                    let cfg_arc = Arc::new(cfg);
+                    let (frame, _, _) =
+                        build_panel_frame(&snap, &ring, &cfg_arc, ThemeContext::cosmic_dark(), 1);
+
+                    for budget in [0.0_f32, 30.0, 120.0, 260.0, 420.0, 540.0, 900.0] {
+                        let fit = cfg_arc.top_bar.fit_to_budget(
+                            &cfg_arc.units,
+                            budget,
+                            PanelOrientation::Horizontal,
+                        );
+                        let actual_w = visible_horizontal_bar_width_px(&frame, Some(&fit));
+                        assert!(
+                            actual_w <= fit.used_px + 1e-4 && fit.used_px <= fit.budget_px + 1e-4,
+                            "horizontal rendered {actual_w}px exceeded fit.used {}px or budget {}px ({preset:?}, {style:?}, {font_scale:?})",
+                            fit.used_px,
+                            fit.budget_px
+                        );
+                    }
+
+                    for &(icon_px, panel_w) in &[
+                        (12.0_f32, 24.0_f32),
+                        (16.0, 32.0),
+                        (20.0, 40.0),
+                        (28.0, 56.0),
+                    ] {
+                        for budget in [0.0_f32, 20.0, 140.0, 260.0, 500.0, 900.0] {
+                            let fit = cfg_arc.top_bar.fit_to_budget_with_cross(
+                                &cfg_arc.units,
+                                budget,
+                                PanelOrientation::Vertical,
+                                panel_w,
+                            );
+                            let actual_h = visible_vertical_bar_height_px(
+                                &frame,
+                                Some(&fit),
+                                icon_px,
+                                panel_w,
+                            );
+                            assert!(
+                                actual_h <= fit.used_px + 1e-4
+                                    && fit.used_px <= fit.budget_px + 1e-4,
+                                "vertical rendered {actual_h}px exceeded fit.used {}px or budget {}px ({preset:?}, {style:?}, {font_scale:?}, w={panel_w})",
+                                fit.used_px,
+                                fit.budget_px
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn compute_panel_budget_respects_suggested_bounds_panel_type_and_popup_lock() {
+        // Default ceilings when compositor has not sent suggested_bounds.
+        assert_eq!(
+            compute_panel_budget_from_metrics(true, &PanelType::Panel, None, false, None),
+            DEFAULT_HORIZONTAL_PANEL_BUDGET_PX
+        );
+        assert_eq!(
+            compute_panel_budget_from_metrics(false, &PanelType::Panel, None, false, None),
+            DEFAULT_VERTICAL_PANEL_BUDGET_PX
+        );
+        assert_eq!(
+            compute_panel_budget_from_metrics(true, &PanelType::Dock, None, false, None),
+            DEFAULT_HORIZONTAL_DOCK_BUDGET_PX
+        );
+        assert_eq!(
+            compute_panel_budget_from_metrics(false, &PanelType::Dock, None, false, None),
+            DEFAULT_VERTICAL_DOCK_BUDGET_PX
+        );
+
+        // Positive finite suggested_bounds subtracts safety margin; 0/NaN falls back cleanly.
+        assert_eq!(
+            compute_panel_budget_from_metrics(
+                true,
+                &PanelType::Panel,
+                Some(Size::new(320.0, 32.0)),
+                false,
+                None
+            ),
+            318.0
+        );
+        assert_eq!(
+            compute_panel_budget_from_metrics(
+                false,
+                &PanelType::Panel,
+                Some(Size::new(40.0, 260.0)),
+                false,
+                None
+            ),
+            258.0
+        );
+        assert_eq!(
+            compute_panel_budget_from_metrics(
+                true,
+                &PanelType::Panel,
+                Some(Size::new(0.0, 32.0)),
+                false,
+                None
+            ),
+            DEFAULT_HORIZONTAL_PANEL_BUDGET_PX
+        );
+        assert_eq!(
+            compute_panel_budget_from_metrics(
+                true,
+                &PanelType::Panel,
+                Some(Size::new(f32::NAN, 32.0)),
+                false,
+                None
+            ),
+            DEFAULT_HORIZONTAL_PANEL_BUDGET_PX
+        );
+        assert_eq!(
+            compute_panel_budget_from_metrics(
+                true,
+                &PanelType::Panel,
+                Some(Size::new(1.5, 32.0)),
+                false,
+                None
+            ),
+            0.0
+        );
+
+        // Popup-safe width guard never allows growth past locked open ceiling, yet still shrinks
+        // immediately if live suggested_bounds tightens while open.
+        assert_eq!(
+            compute_panel_budget_from_metrics(true, &PanelType::Panel, None, true, Some(360.0)),
+            360.0
+        );
+        assert_eq!(
+            compute_panel_budget_from_metrics(
+                true,
+                &PanelType::Panel,
+                Some(Size::new(280.0, 32.0)),
+                true,
+                Some(360.0)
+            ),
+            278.0
+        );
+        // Closed popup ignores stale lock.
+        assert_eq!(
+            compute_panel_budget_from_metrics(true, &PanelType::Panel, None, false, Some(360.0)),
+            DEFAULT_HORIZONTAL_PANEL_BUDGET_PX
+        );
+    }
+
+    #[test]
+    fn collect_visible_entries_for_fit_handles_icon_fallback_and_runtime_hidden_pills() {
+        let entries = vec![
+            dummy_pill(0, true),
+            PanelEntry::Separator(SeparatorStyle::Pipe),
+            dummy_pill(2, false), // runtime-hidden (e.g. D3cold HidePill)
+            PanelEntry::Separator(SeparatorStyle::Pipe),
+            dummy_pill(4, true),
+        ];
+
+        // Fit includes [0, 1, 2, 3, 4], runtime hiding of pill 2 collapses duplicate separator 3.
+        let fit = TopBarFitPlan {
+            visible_indices: vec![0, 1, 2, 3, 4],
+            shed_for_space_indices: Vec::new(),
+            used_px: 200.0,
+            requested_px: 200.0,
+            budget_px: 540.0,
+            uses_icon_fallback: false,
+            orientation: PanelOrientation::Horizontal,
+        };
+        assert_eq!(
+            collect_visible_entries_for_fit(&entries, &fit),
+            vec![0, 1, 4]
+        );
+
+        // Icon fallback suppresses all pill entries so view_top_bar renders the compact icon floor.
+        let fallback_fit = TopBarFitPlan {
+            visible_indices: vec![0],
+            shed_for_space_indices: vec![0, 2, 4],
+            used_px: 0.0,
+            requested_px: 200.0,
+            budget_px: 20.0,
+            uses_icon_fallback: true,
+            orientation: PanelOrientation::Horizontal,
+        };
+        assert_eq!(
+            collect_visible_entries_for_fit(&entries, &fallback_fit),
+            [] as [usize; 0]
+        );
+
+        let core = Core::default();
+        let frame = PanelFrame::default();
+        let _fallback_el = view_top_bar(
+            &core,
+            &frame,
+            &fallback_fit,
+            &[],
+            None,
+            false,
+            |_, _| (),
+            (),
+        );
     }
 }

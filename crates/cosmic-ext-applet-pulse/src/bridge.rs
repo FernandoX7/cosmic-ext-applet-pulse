@@ -619,6 +619,12 @@ fn apply_poller_command(
             if !cold_mask.is_empty() {
                 cold_poke.note_schedule_poke(cold_mask, Instant::now());
             }
+            // Reconcile engine modes immediately even when `immediate == false` (e.g.
+            // popover close reverting `AllCores -> PackageOnly` or leaving `TabId::Gpu`)
+            // so the engine never waits until the next scheduled sweep tick.
+            engine.set_coretemp_mode(next.poll_plan.coretemp_mode);
+            engine.set_rtd3_sleep_guard(next.config.rtd3_sleep_guard);
+            engine.set_gpu_tab_active(next.popover_open && next.active_tab == Some(TabId::Gpu));
             *schedule = next;
             immediate
                 || interval_shortened
@@ -1312,5 +1318,108 @@ mod tests {
         ));
         assert_eq!(pending_alerts.len(), 0);
         assert!(event_rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn update_schedule_reconciles_engine_modes_immediately_without_immediate_flag() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut engine = TelemetryEngine::with_roots(dir.path(), dir.path());
+        let mut schedule = PollerSchedule::default();
+        let mut cold_poke = ColdPokeState::default();
+        let mut pending_smart = PendingSmartFlags::default();
+
+        let make_schedule = |base: &PollerSchedule, open: bool, tab: Option<TabId>| {
+            let mut next = base.clone();
+            next.popover_open = open;
+            next.active_tab = tab;
+            next.interval = Duration::from_millis(if open { 1_000 } else { 2_000 });
+            next.poll_plan = next.config.required_poll_plan(open, tab);
+            next
+        };
+
+        // 1. Open TabId::Cpu -> CoretempMode::AllCores; closing (`immediate: false`) must NOT
+        //    trigger a spurious sweep yet MUST revert engine to PackageOnly immediately.
+        let cpu_open = make_schedule(&schedule, true, Some(TabId::Cpu));
+        assert!(apply_poller_command(
+            &mut engine,
+            &mut schedule,
+            &mut cold_poke,
+            &mut pending_smart,
+            PollerCommand::UpdateSchedule {
+                schedule: cpu_open,
+                immediate: true,
+            },
+        ));
+        assert_eq!(
+            engine.coretemp_mode(),
+            pulse_telemetry::CoretempMode::AllCores
+        );
+        assert!(!engine.gpu_tab_active());
+        assert!(engine.rtd3_sleep_guard());
+
+        let closed_after_cpu = make_schedule(&schedule, false, None);
+        assert!(
+            !apply_poller_command(
+                &mut engine,
+                &mut schedule,
+                &mut cold_poke,
+                &mut pending_smart,
+                PollerCommand::UpdateSchedule {
+                    schedule: closed_after_cpu,
+                    immediate: false,
+                },
+            ),
+            "closing popover must not trigger a spurious immediate sweep"
+        );
+        assert_eq!(
+            engine.coretemp_mode(),
+            pulse_telemetry::CoretempMode::PackageOnly,
+            "AllCores -> PackageOnly must reconcile on TelemetryEngine immediately"
+        );
+
+        // 2. Open TabId::Gpu -> gpu_tab_active = true; closing (`immediate: false`) must clear
+        //    gpu_tab_active immediately without waiting for the next sweep tick.
+        let graphics_open = make_schedule(&schedule, true, Some(TabId::Gpu));
+        assert!(apply_poller_command(
+            &mut engine,
+            &mut schedule,
+            &mut cold_poke,
+            &mut pending_smart,
+            PollerCommand::UpdateSchedule {
+                schedule: graphics_open,
+                immediate: true,
+            },
+        ));
+        assert!(engine.gpu_tab_active());
+
+        let closed_after_graphics = make_schedule(&schedule, false, None);
+        assert!(!apply_poller_command(
+            &mut engine,
+            &mut schedule,
+            &mut cold_poke,
+            &mut pending_smart,
+            PollerCommand::UpdateSchedule {
+                schedule: closed_after_graphics,
+                immediate: false,
+            },
+        ));
+        assert!(!engine.gpu_tab_active());
+
+        // 3. Toggling rtd3_sleep_guard reconciles engine.rtd3_sleep_guard() immediately.
+        let mut toggled_rtd3 = schedule.clone();
+        let mut cfg = (*toggled_rtd3.config).clone();
+        cfg.rtd3_sleep_guard = false;
+        toggled_rtd3.config = Arc::new(cfg);
+        assert!(apply_poller_command(
+            &mut engine,
+            &mut schedule,
+            &mut cold_poke,
+            &mut pending_smart,
+            PollerCommand::UpdateSchedule {
+                schedule: toggled_rtd3,
+                immediate: false,
+            },
+        ));
+        assert!(!engine.rtd3_sleep_guard());
     }
 }

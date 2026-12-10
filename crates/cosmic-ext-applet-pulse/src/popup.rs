@@ -12,7 +12,7 @@ use cosmic::iced::alignment::Horizontal;
 use cosmic::iced::widget::canvas;
 use cosmic::iced::{Length, Limits};
 use cosmic::{Core, Element, widget};
-use pulse_config::{PulseConfig, TabId, ThemeContext};
+use pulse_config::{PulseConfig, TabId, ThemeContext, TopBarFitPlan};
 use pulse_telemetry::{HistoryPoint, SystemSnapshot};
 
 use crate::applet::Message;
@@ -68,6 +68,8 @@ pub(crate) struct PopupViewProps<'a> {
     pub(crate) theme_ctx: ThemeContext,
     pub(crate) panel_theme_ctx: ThemeContext,
     pub(crate) panel_frame: &'a PanelFrame,
+    #[allow(dead_code)]
+    pub(crate) panel_fit: TopBarFitPlan,
     pub(crate) visual_caches: &'a [canvas::Cache],
     pub(crate) active_tab: TabId,
     pub(crate) paused: bool,

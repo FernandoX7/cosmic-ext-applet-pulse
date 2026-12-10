@@ -17,7 +17,7 @@ use cosmic::{Element, font, theme, widget};
 use pulse_config::{
     AlertThreshold, ClickBehavior, FontScale, LayoutPreset, ModuleId, NetUnit, PaletteId,
     PillContainerStyle, PulseConfig, Rgba8, SizeStandard, TempUnit, ThemeBundleFormat,
-    ThemeContext, ThresholdMode, TopBarItem,
+    ThemeContext, ThresholdMode, TopBarFitPlan, TopBarItem,
 };
 use pulse_telemetry::{HistoryPoint, SystemSnapshot};
 
@@ -100,6 +100,8 @@ pub(crate) struct SettingsState {
     pub(crate) config_status: Option<Result<String, String>>,
     pub(crate) reset_confirm_armed: bool,
     pub(crate) sysmon_cmd_draft: String,
+    /// Live top-bar space-budget fit plan synced from [`crate::applet::PulseApplet`].
+    pub(crate) panel_fit: Option<TopBarFitPlan>,
 }
 
 impl SettingsState {
@@ -130,6 +132,15 @@ pub(crate) struct SettingsContext<'a> {
     pub(crate) popup_theme_ctx: ThemeContext,
     pub(crate) state: &'a SettingsState,
     pub(crate) in_flatpak: bool,
+}
+
+impl<'a> SettingsContext<'a> {
+    /// Returns the live top-bar space-budget fit plan synced from [`crate::applet::PulseApplet`],
+    /// if available.
+    #[allow(dead_code)]
+    pub(crate) fn panel_fit(&self) -> Option<&'a TopBarFitPlan> {
+        self.state.panel_fit.as_ref()
+    }
 }
 
 /// Complete message contract for the inline Settings & Customization Studio.
@@ -385,9 +396,15 @@ mod tests {
 
         let cfg = PulseConfig::default();
         let panel_frame = PanelFrame::default();
+        let sample_fit = cfg.top_bar.fit_to_budget(
+            &cfg.units,
+            540.0,
+            pulse_config::PanelOrientation::Horizontal,
+        );
         for tab in SettingsTab::ALL {
             let state = SettingsState {
                 active_tab: tab,
+                panel_fit: Some(sample_fit.clone()),
                 ..SettingsState::default()
             };
             let ctx = SettingsContext {
@@ -401,6 +418,7 @@ mod tests {
                 state: &state,
                 in_flatpak: false,
             };
+            assert_eq!(ctx.panel_fit(), Some(&sample_fit));
             let _el = view(&ctx);
         }
     }

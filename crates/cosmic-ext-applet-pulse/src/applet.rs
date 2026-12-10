@@ -23,7 +23,7 @@ use pulse_config::{
     APP_ID, AlertThreshold, ClickBehavior, MAX_ALERT_COOLDOWN_SECS, MAX_CONFIG_CONTRAST_RATIO,
     MAX_PILL_PADDING, MAX_PILL_RADIUS, MAX_POLL_MS, MAX_SMART_CACHE_SECS, MIN_ALERT_COOLDOWN_SECS,
     MIN_CONFIG_CONTRAST_RATIO, MIN_POLL_MS, MIN_SMART_CACHE_SECS, PollMask, PollPlan, PulseConfig,
-    Rgba8, TabId, ThemeContext, WCAG_AA,
+    Rgba8, TabId, ThemeContext, TopBarFitPlan, WCAG_AA,
 };
 use pulse_telemetry::{CoretempMode, HistoryPoint, SystemSnapshot};
 
@@ -33,7 +33,8 @@ use crate::fl;
 use crate::model::{PanelFrame, build_panel_frame};
 use crate::popup::{PopupViewProps, popup_positioner_limits, view_popup};
 use crate::top_bar::{
-    view_top_bar, visible_horizontal_bar_width_px, visible_vertical_bar_height_px,
+    compute_panel_budget_px, compute_top_bar_fit, view_top_bar, visible_horizontal_bar_width_px,
+    visible_vertical_bar_height_px,
 };
 use crate::views::settings::{AlertRuleTarget, SettingsMessage, SettingsState, SettingsTab};
 use crate::views::tabs::{HistoryRange, TabUiState, toggle_pin_sensor_item};
@@ -318,11 +319,32 @@ pub(crate) struct PulseApplet {
     monitor_launch_seq: u64,
     /// In-flight System Monitor token request sequence awaiting compositor response or timeout.
     pending_monitor_launch: Option<u64>,
+    /// Safe major-axis budget locked when opening a popover (ratchets down if compositor
+    /// shrinks bounds, never grows while attached, cleared on close).
+    popup_safe_budget_px: Option<f32>,
+    /// Last `core.applet.suggested_bounds` reconciled into `settings_ui.panel_fit` and poller.
+    last_synced_bounds: Option<cosmic::iced::Size>,
 }
 
 impl PulseApplet {
-    fn effective_poll_plan(&self, popover_open: bool, active_tab: Option<TabId>) -> PollPlan {
-        let mut poll_plan = self.config.required_poll_plan(popover_open, active_tab);
+    fn current_panel_fit(&self) -> TopBarFitPlan {
+        compute_top_bar_fit(
+            &self.core,
+            &self.config,
+            self.nav.is_open(),
+            self.popup_safe_budget_px,
+        )
+    }
+
+    fn effective_poll_plan_for_fit(
+        &self,
+        fit: &TopBarFitPlan,
+        popover_open: bool,
+        active_tab: Option<TabId>,
+    ) -> PollPlan {
+        let mut poll_plan = self
+            .config
+            .required_poll_plan_for_fit(fit, popover_open, active_tab);
         if popover_open && active_tab == Some(TabId::Settings) {
             match self.settings_ui.active_tab {
                 SettingsTab::Sensors => {
@@ -340,6 +362,58 @@ impl PulseApplet {
             }
         }
         poll_plan
+    }
+
+    fn effective_poll_plan(&self, popover_open: bool, active_tab: Option<TabId>) -> PollPlan {
+        let fit = self.current_panel_fit();
+        self.effective_poll_plan_for_fit(&fit, popover_open, active_tab)
+    }
+
+    /// Synchronizes `popup_safe_budget_px`, `last_synced_bounds`, and `settings_ui.panel_fit`
+    /// with live `core.applet.suggested_bounds` and config.
+    fn sync_panel_fit_state(&mut self) -> (TopBarFitPlan, bool) {
+        if self.nav.is_open() {
+            let live_budget = compute_panel_budget_px(&self.core, false, None);
+            self.popup_safe_budget_px = Some(match self.popup_safe_budget_px {
+                Some(locked) => locked.min(live_budget),
+                None => live_budget,
+            });
+        }
+        let fit = self.current_panel_fit();
+        let bounds_changed = self.last_synced_bounds != self.core.applet.suggested_bounds;
+        let fit_changed = self.settings_ui.panel_fit.as_ref() != Some(&fit);
+        self.last_synced_bounds = self.core.applet.suggested_bounds;
+        self.settings_ui.panel_fit = Some(fit.clone());
+        (fit, bounds_changed || fit_changed)
+    }
+
+    /// Detects silent `libcosmic` updates to `core.applet.suggested_bounds` and reconciles
+    /// `settings_ui.panel_fit` and `PollerSchedule` (pruning or restoring space-shed polls).
+    fn reconcile_live_bounds(&mut self) {
+        if self.last_synced_bounds == self.core.applet.suggested_bounds
+            && self.settings_ui.panel_fit.is_some()
+        {
+            return;
+        }
+        let popover_open = self.nav.is_open();
+        let active_tab = popover_open.then_some(self.nav.active_tab);
+        let prev_plan =
+            self.settings_ui.panel_fit.as_ref().map(|prev_fit| {
+                self.effective_poll_plan_for_fit(prev_fit, popover_open, active_tab)
+            });
+        let (fit, changed) = self.sync_panel_fit_state();
+        if !changed {
+            return;
+        }
+        let next_plan = self.effective_poll_plan_for_fit(&fit, popover_open, active_tab);
+        if prev_plan != Some(next_plan) {
+            let expanded = prev_plan.is_none_or(|prev| {
+                !prev.mask.contains(next_plan.mask)
+                    || (prev.coretemp_mode != next_plan.coretemp_mode
+                        && next_plan.coretemp_mode == CoretempMode::AllCores)
+            });
+            self.sync_schedule(expanded);
+        }
     }
 
     fn sync_schedule(&self, immediate: bool) {
@@ -373,6 +447,11 @@ impl PulseApplet {
         };
         let new_id = window::Id::unique();
         self.nav.on_opened(new_id, tab, active_pill);
+        // Lock the safe open-popup width ceiling before rendering any Settings edits so
+        // widening presets or adding pills while the popup is attached can never force
+        // `cosmic-panel` to overflow-evict Pulse's parent surface.
+        self.popup_safe_budget_px = Some(compute_panel_budget_px(&self.core, false, None));
+        let _ = self.sync_panel_fit_state();
         // Refresh live desktop theme appearance across re-opens and ensure overview canvases
         // start clean with the latest Light/Dark/High-Contrast/Frosted Glass WCAG colors.
         let latest_appearance = ThemeAppearance::from_applet(&self.core, None);
@@ -408,13 +487,19 @@ impl PulseApplet {
                 // grid and Slice 7's RGBA Color/Hex Studio fit comfortably at 440 px (420–460 px).
                 popup_settings.positioner.size_limits = popup_positioner_limits();
                 let is_horizontal = app.core.applet.is_horizontal();
+                let fit = app.current_panel_fit();
                 let bar_major_px = if is_horizontal {
-                    visible_horizontal_bar_width_px(&app.panel_frame)
+                    visible_horizontal_bar_width_px(&app.panel_frame, Some(&fit))
                 } else {
                     let (icon_w, _) = app.core.applet.suggested_size(true);
                     let (_, pad_minor) = app.core.applet.suggested_padding(true);
                     let panel_width = f32::from(icon_w.saturating_add(pad_minor.saturating_mul(2)));
-                    visible_vertical_bar_height_px(&app.panel_frame, f32::from(icon_w), panel_width)
+                    visible_vertical_bar_height_px(
+                        &app.panel_frame,
+                        Some(&fit),
+                        f32::from(icon_w),
+                        panel_width,
+                    )
                 };
                 apply_popup_anchor_dimensions(
                     &mut popup_settings.positioner.anchor_rect,
@@ -442,9 +527,11 @@ impl PulseApplet {
         self.popup_history_300s.shrink_to_fit();
         self.paused = false;
         self.token_tx = None;
+        self.popup_safe_budget_px = None;
         self.overview_caches.clear_all();
         self.tab_ui.clear_transient_on_close();
         self.settings_ui.clear_transient_on_close();
+        let _ = self.sync_panel_fit_state();
         self.sync_schedule(false);
         // Release transient popup layout/snapshot/canvas heap pages immediately back to the OS.
         crate::trim_heap();
@@ -542,6 +629,7 @@ impl PulseApplet {
         self.rebuild_panel_frame_sync();
         self.overview_caches.clear_all();
         self.tab_ui.caches.clear_all();
+        let _ = self.sync_panel_fit_state();
         self.sync_schedule(true);
 
         match persist_mode {
@@ -557,6 +645,7 @@ impl PulseApplet {
         match event {
             BridgeEvent::Ready(handle) => {
                 self.poller = Some(handle);
+                let _ = self.sync_panel_fit_state();
                 self.sync_schedule(true);
                 Task::none()
             }
@@ -581,6 +670,7 @@ impl PulseApplet {
                 smart_updated,
                 smart_refresh_done,
             } => {
+                self.reconcile_live_bounds();
                 // Settle one-shot SMART refresh completion before generation filtering so a
                 // concurrent config/theme generation bump never wedges `smart_refreshing = true`.
                 if smart_updated {
@@ -680,6 +770,7 @@ impl PulseApplet {
         self.rebuild_panel_frame_sync();
         self.overview_caches.clear_all();
         self.tab_ui.caches.clear_all();
+        let _ = self.sync_panel_fit_state();
         self.sync_schedule(true);
     }
 
@@ -1617,9 +1708,12 @@ impl Application for PulseApplet {
 
         let mut color_studio = crate::widgets::color_studio::ColorStudioState::default();
         color_studio.sync_from_config(appearance.panel, &config.theme);
+        let initial_fit = compute_top_bar_fit(&core, &config, false, None);
+        let last_synced_bounds = core.applet.suggested_bounds;
         let settings_ui = SettingsState {
             sysmon_cmd_draft: config.system_monitor_command.clone().unwrap_or_default(),
             color_studio,
+            panel_fit: Some(initial_fit),
             ..SettingsState::default()
         };
 
@@ -1647,6 +1741,8 @@ impl Application for PulseApplet {
             token_tx: None,
             monitor_launch_seq: 0,
             pending_monitor_launch: None,
+            popup_safe_budget_px: None,
+            last_synced_bounds,
         };
 
         (app, Task::none())
@@ -1675,6 +1771,7 @@ impl Application for PulseApplet {
         self.rebuild_panel_frame_sync();
         self.overview_caches.clear_all();
         self.tab_ui.caches.clear_all();
+        let _ = self.sync_panel_fit_state();
         self.sync_schedule(true);
         Task::none()
     }
@@ -1808,9 +1905,11 @@ impl Application for PulseApplet {
     }
 
     fn view(&self) -> Element<'_, Self::Message> {
+        let fit = self.current_panel_fit();
         view_top_bar(
             &self.core,
             &self.panel_frame,
+            &fit,
             &self.visual_caches,
             self.nav.active_pill,
             self.nav.is_open(),
@@ -1826,6 +1925,7 @@ impl Application for PulseApplet {
         if self.nav.popup != Some(id) {
             return widget::space().into();
         }
+        let panel_fit = self.current_panel_fit();
         view_popup(&PopupViewProps {
             core: &self.core,
             config: &self.config,
@@ -1835,6 +1935,7 @@ impl Application for PulseApplet {
             theme_ctx: self.appearance.popup,
             panel_theme_ctx: self.appearance.panel,
             panel_frame: &self.panel_frame,
+            panel_fit,
             visual_caches: &self.visual_caches,
             active_tab: self.nav.active_tab,
             paused: self.paused,
@@ -2540,16 +2641,20 @@ mod tests {
         let (panel_frame, _, _) =
             build_panel_frame(&empty_snap, &empty_ring, &config, appearance.panel, 0);
 
+        let core = Core::default();
+        let initial_fit = compute_top_bar_fit(&core, &config, false, None);
+        let last_synced_bounds = core.applet.suggested_bounds;
         let mut color_studio = crate::widgets::color_studio::ColorStudioState::default();
         color_studio.sync_from_config(appearance.panel, &config.theme);
         let settings_ui = SettingsState {
             sysmon_cmd_draft: config.system_monitor_command.clone().unwrap_or_default(),
             color_studio,
+            panel_fit: Some(initial_fit),
             ..SettingsState::default()
         };
 
         PulseApplet {
-            core: Core::default(),
+            core,
             nav: PopoverNavState::default(),
             config,
             config_handler: None,
@@ -2572,6 +2677,8 @@ mod tests {
             token_tx: None,
             monitor_launch_seq: 0,
             pending_monitor_launch: None,
+            popup_safe_budget_px: None,
+            last_synced_bounds,
         }
     }
 
@@ -3079,5 +3186,93 @@ mod tests {
         let _ = applet.update(Message::Settings(SettingsMessage::ConfirmResetDefaults));
         assert!(applet.config.system_monitor_command.is_none());
         assert_eq!(applet.settings_ui.sysmon_cmd_draft, "");
+    }
+
+    #[test]
+    fn popup_safe_width_guard_prevents_expansion_and_reconciles_live_bounds_and_polling() {
+        let mut applet = test_applet();
+        applet.core.applet.panel_type = cosmic::applet::PanelType::Panel;
+        applet.core.applet.anchor = cosmic::applet::cosmic_panel_config::PanelAnchor::Top;
+        applet.core.applet.suggested_bounds = None;
+        let _ = applet.sync_panel_fit_state();
+        assert_eq!(
+            applet.current_panel_fit().budget_px,
+            crate::top_bar::DEFAULT_HORIZONTAL_PANEL_BUDGET_PX
+        );
+
+        // 1. Compositor shrinks suggested_bounds to 190 px (only CPU fits; GPU/Mem/Net shed).
+        //    Closed poll plan MUST prune GPU_NVML, GPU_DRM, MEMORY, and NETWORK_IO!
+        applet.core.applet.suggested_bounds = Some(cosmic::iced::Size::new(190.0, 32.0));
+        applet.reconcile_live_bounds();
+
+        let tight_fit = applet
+            .settings_ui
+            .panel_fit
+            .clone()
+            .expect("panel_fit must sync");
+        assert_eq!(tight_fit.budget_px, 188.0);
+        assert!(tight_fit.used_px <= 188.0);
+        assert!(tight_fit.shed_count() >= 3);
+        let closed_plan = applet.effective_poll_plan(false, None);
+        assert!(closed_plan.mask.contains(PollMask::CPU));
+        assert!(!closed_plan.mask.contains(PollMask::GPU_NVML));
+        assert!(!closed_plan.mask.contains(PollMask::GPU_DRM));
+        assert!(!closed_plan.mask.contains(PollMask::MEMORY));
+        assert!(!closed_plan.mask.contains(PollMask::NETWORK_IO));
+
+        // 2. Open Settings popup under 190 px bounds -> locks safe open-popup ceiling to 188 px.
+        let popup_id = window::Id::unique();
+        applet.nav.on_opened(popup_id, TabId::Settings, None);
+        applet.popup_safe_budget_px = Some(compute_panel_budget_px(&applet.core, false, None));
+        let _ = applet.sync_panel_fit_state();
+        assert_eq!(applet.popup_safe_budget_px, Some(188.0));
+
+        // Clicking PowerBar + Large font inside open Settings MUST NOT expand past 188 px!
+        let _ = applet.update(Message::Settings(SettingsMessage::ApplyPreset(
+            pulse_config::LayoutPreset::PowerBar,
+        )));
+        let _ = applet.update(Message::Settings(SettingsMessage::SetFontScale(
+            pulse_config::FontScale::Large,
+        )));
+        let locked_fit = applet.current_panel_fit();
+        assert_eq!(locked_fit.budget_px, 188.0);
+        assert!(locked_fit.used_px <= 188.0);
+
+        // Even if suggested_bounds transiently clears to None while popup is attached,
+        // the popup-safe width guard keeps the panel strip capped at 188 px!
+        applet.core.applet.suggested_bounds = None;
+        applet.reconcile_live_bounds();
+        assert_eq!(applet.popup_safe_budget_px, Some(188.0));
+        assert_eq!(applet.current_panel_fit().budget_px, 188.0);
+
+        // If compositor tightens further to 60 px while open, lock ratchets downward -> icon fallback!
+        applet.core.applet.suggested_bounds = Some(cosmic::iced::Size::new(60.0, 32.0));
+        applet.reconcile_live_bounds();
+        assert_eq!(applet.popup_safe_budget_px, Some(58.0));
+        let shrunk_fit = applet.current_panel_fit();
+        assert!(shrunk_fit.uses_icon_fallback);
+        assert_eq!(shrunk_fit.visible_indices, [] as [usize; 0]);
+
+        // 3. Closing popup releases lock and restores full live budget (and closed GPU polling).
+        applet.core.applet.suggested_bounds = None;
+        applet.nav.clear_closed();
+        applet.finish_popup_close();
+        assert_eq!(applet.popup_safe_budget_px, None);
+        let restored_fit = applet
+            .settings_ui
+            .panel_fit
+            .clone()
+            .expect("panel_fit refreshed on close");
+        assert_eq!(
+            restored_fit.budget_px,
+            crate::top_bar::DEFAULT_HORIZONTAL_PANEL_BUDGET_PX
+        );
+        assert!(!restored_fit.uses_icon_fallback);
+        assert!(
+            applet
+                .effective_poll_plan(false, None)
+                .mask
+                .contains(PollMask::GPU_NVML)
+        );
     }
 }
