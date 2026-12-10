@@ -20,6 +20,7 @@ use pulse_telemetry::{
     SensorKind, SystemSnapshot,
 };
 
+use crate::fl;
 use crate::format::{
     A11yStr, PanelStr, fmt_all_fans, fmt_bytes_compact, fmt_cpu_freq_mhz, fmt_duration_short,
     fmt_fan_rpm, fmt_gpu_freq_mhz, fmt_hwmon_sensor, fmt_load_avg, fmt_net_rate, fmt_percent,
@@ -457,19 +458,20 @@ fn build_a11y_summary(
 ) -> A11yStr {
     let mut out = A11yStr::new();
     let head = label.map_or(prefix, |(lbl, _)| lbl.as_str());
-    out.push_str_trunc(head);
 
     if !segments.is_empty() {
+        out.push_str_trunc(head);
         for seg in segments {
             out.push_str_trunc(" ");
             out.push_str_trunc(seg.text.as_str());
         }
     } else if let VisualData::Bar { ratio, .. } | VisualData::RadialRing { ratio, .. } = visual {
+        out.push_str_trunc(head);
         out.push_str_trunc(" ");
         let pct = fmt_percent(Some(ratio * 100.0), 0);
         out.push_str_trunc(pct.as_str());
     } else {
-        out.push_str_trunc(" telemetry");
+        out.push_str_trunc(&fl!("panel-a11y-telemetry", prefix = head));
     }
 
     out
@@ -557,9 +559,7 @@ fn disabled_pill(
     stacked_two_line: bool,
     a11y_prefix: &str,
 ) -> (PanelPillModel, ItemRenderKey) {
-    let mut a11y_summary = A11yStr::new();
-    a11y_summary.push_str_trunc(a11y_prefix);
-    a11y_summary.push_str_trunc(" disabled");
+    let a11y_summary = A11yStr::from_str_trunc(&fl!("panel-a11y-disabled", prefix = a11y_prefix));
 
     let key = ItemRenderKey {
         visible: false,
@@ -598,7 +598,12 @@ fn build_cpu_pill(
     resolver: &ColorResolver,
 ) -> (PanelPillModel, ItemRenderKey) {
     if !cfg.enabled {
-        return disabled_pill(idx, TabId::Cpu, cfg.stacked_two_line, "CPU");
+        return disabled_pill(
+            idx,
+            TabId::Cpu,
+            cfg.stacked_two_line,
+            &fl!("panel-pill-cpu"),
+        );
     }
     let usage = snapshot.cpu.usage_percent;
     let temp_c = match cfg.temp_mode {
@@ -737,7 +742,7 @@ fn build_cpu_pill(
         &colors,
         visual,
         visual_key,
-        "CPU",
+        &fl!("panel-pill-cpu"),
     )
 }
 
@@ -831,7 +836,7 @@ fn append_gpu_segments(
             push_segment(
                 segments,
                 seg_count,
-                PanelStr::from_str_trunc("Zzz"),
+                PanelStr::from_str_trunc(&fl!("panel-gpu-sleeping")),
                 colors.secondary_text,
             );
         }
@@ -927,7 +932,12 @@ fn build_gpu_pill(
     resolver: &ColorResolver,
 ) -> (PanelPillModel, ItemRenderKey) {
     if !cfg.enabled {
-        return disabled_pill(idx, TabId::Gpu, cfg.stacked_two_line, "GPU");
+        return disabled_pill(
+            idx,
+            TabId::Gpu,
+            cfg.stacked_two_line,
+            &fl!("panel-pill-gpu"),
+        );
     }
     let dgpu = find_dgpu(snapshot);
     let igpu = find_igpu(snapshot);
@@ -1119,7 +1129,7 @@ fn build_gpu_pill(
         &colors,
         visual,
         visual_key,
-        "GPU",
+        &fl!("panel-pill-gpu"),
     )
 }
 
@@ -1133,7 +1143,12 @@ fn build_memory_pill(
     resolver: &ColorResolver,
 ) -> (PanelPillModel, ItemRenderKey) {
     if !cfg.enabled {
-        return disabled_pill(idx, TabId::Memory, cfg.stacked_two_line, "Memory");
+        return disabled_pill(
+            idx,
+            TabId::Memory,
+            cfg.stacked_two_line,
+            &fl!("panel-pill-memory"),
+        );
     }
     let mem = &snapshot.memory;
     let has_mem = mem.total_kib > 0;
@@ -1273,7 +1288,7 @@ fn build_memory_pill(
         &colors,
         visual,
         visual_key,
-        "Memory",
+        &fl!("panel-pill-memory"),
     )
 }
 
@@ -1287,10 +1302,10 @@ fn build_fan_sensor_pill(
 ) -> (PanelPillModel, ItemRenderKey) {
     if !cfg.enabled {
         let prefix = match &cfg.target {
-            FanSensorTarget::SpecificSensor(k) if k.contains("/temp") => "Sensor",
-            _ => "Fan",
+            FanSensorTarget::SpecificSensor(k) if k.contains("/temp") => fl!("panel-pill-sensor"),
+            _ => fl!("panel-pill-fan"),
         };
-        return disabled_pill(idx, TabId::Sensors, cfg.stacked_two_line, prefix);
+        return disabled_pill(idx, TabId::Sensors, cfg.stacked_two_line, &prefix);
     }
     let mut visible = true;
     let mut icon_kind = PulseIcon::Fan;
@@ -1426,6 +1441,11 @@ fn build_fan_sensor_pill(
     let (visual, visual_key) =
         build_level_visual(cfg.visual, ratio, stroke_color, colors.pill_border);
 
+    let a11y_prefix = if icon_kind == PulseIcon::Thermal {
+        fl!("panel-pill-sensor")
+    } else {
+        fl!("panel-pill-fan")
+    };
     finalize_pill(
         idx,
         TabId::Sensors,
@@ -1438,11 +1458,7 @@ fn build_fan_sensor_pill(
         &colors,
         visual,
         visual_key,
-        if icon_kind == PulseIcon::Thermal {
-            "Sensor"
-        } else {
-            "Fan"
-        },
+        &a11y_prefix,
     )
 }
 
@@ -1456,7 +1472,12 @@ fn build_storage_pill(
     resolver: &ColorResolver,
 ) -> (PanelPillModel, ItemRenderKey) {
     if !cfg.enabled {
-        return disabled_pill(idx, TabId::Storage, cfg.stacked_two_line, "Storage");
+        return disabled_pill(
+            idx,
+            TabId::Storage,
+            cfg.stacked_two_line,
+            &fl!("panel-pill-storage"),
+        );
     }
     let (read_bps, write_bps) = if let Some(ref dev) = cfg.device_filter {
         snapshot
@@ -1580,7 +1601,7 @@ fn build_storage_pill(
         &colors,
         visual,
         visual_key,
-        "Storage",
+        &fl!("panel-pill-storage"),
     )
 }
 
@@ -1594,7 +1615,12 @@ fn build_network_pill(
     resolver: &ColorResolver,
 ) -> (PanelPillModel, ItemRenderKey) {
     if !cfg.enabled {
-        return disabled_pill(idx, TabId::Network, cfg.stacked_two_line, "Network");
+        return disabled_pill(
+            idx,
+            TabId::Network,
+            cfg.stacked_two_line,
+            &fl!("panel-pill-network"),
+        );
     }
     let (rx_bps, tx_bps, wifi_signal) = if let Some(ref nic) = cfg.nic_filter {
         snapshot
@@ -1728,7 +1754,7 @@ fn build_network_pill(
         &colors,
         visual,
         visual_key,
-        "Network",
+        &fl!("panel-pill-network"),
     )
 }
 
@@ -1742,7 +1768,12 @@ fn build_battery_pill(
     resolver: &ColorResolver,
 ) -> (PanelPillModel, ItemRenderKey) {
     if !cfg.enabled {
-        return disabled_pill(idx, TabId::Power, cfg.stacked_two_line, "Battery");
+        return disabled_pill(
+            idx,
+            TabId::Power,
+            cfg.stacked_two_line,
+            &fl!("panel-pill-battery"),
+        );
     }
     let Some(bat) = snapshot.power.batteries.first() else {
         let colors = resolver.resolve_module(ModuleId::Battery, &config.theme, None);
@@ -1758,7 +1789,7 @@ fn build_battery_pill(
             &colors,
             VisualData::None,
             VisualRenderKey::None,
-            "Battery",
+            &fl!("panel-pill-battery"),
         );
     };
 
@@ -1856,7 +1887,7 @@ fn build_battery_pill(
         &colors,
         visual,
         visual_key,
-        "Battery",
+        &fl!("panel-pill-battery"),
     )
 }
 

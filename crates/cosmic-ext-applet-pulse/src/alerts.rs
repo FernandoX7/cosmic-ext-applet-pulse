@@ -17,6 +17,8 @@ use pulse_telemetry::{BatteryStatus, GpuPowerState, HwmonSensor, SensorKind, Sys
 use tokio::sync::Mutex;
 use zbus::{OwnedVariant, Str};
 
+use crate::fl;
+
 /// D-Bus destination for XDG Desktop Portal notifications.
 pub(crate) const PORTAL_BUS_NAME: &str = "org.freedesktop.portal.Desktop";
 
@@ -80,10 +82,10 @@ pub(crate) enum AlertBackendUsed {
 
 impl AlertBackendUsed {
     /// Human-readable backend description shown in UI test status banners.
-    pub(crate) const fn display_name(self) -> &'static str {
+    pub(crate) fn display_name(self) -> String {
         match self {
-            Self::Portal => "XDG Portal (org.freedesktop.portal.Notification)",
-            Self::FdoNotifications => "Desktop Notifications (org.freedesktop.Notifications)",
+            Self::Portal => fl!("alerts-backend-portal"),
+            Self::FdoNotifications => fl!("alerts-backend-fdo"),
         }
     }
 }
@@ -146,17 +148,19 @@ impl AlertEvaluator {
                 cooldown,
                 || match severity {
                     AlertSeverity::Warn => (
-                        String::from("Pulse: High CPU Usage"),
-                        format!(
-                            "CPU utilization reached {usage:.0}% (warning ≥ {:.0}%)",
-                            rule.warn
+                        fl!("alerts-cpu-usage-warn-title"),
+                        fl!(
+                            "alerts-cpu-usage-warn-body",
+                            usage = format!("{usage:.0}"),
+                            threshold = format!("{:.0}", rule.warn),
                         ),
                     ),
                     AlertSeverity::Critical => (
-                        String::from("Pulse: Critical CPU Usage"),
-                        format!(
-                            "CPU utilization reached {usage:.0}% (critical ≥ {:.0}%)",
-                            rule.critical
+                        fl!("alerts-cpu-usage-critical-title"),
+                        fl!(
+                            "alerts-cpu-usage-critical-body",
+                            usage = format!("{usage:.0}"),
+                            threshold = format!("{:.0}", rule.critical),
                         ),
                     ),
                     AlertSeverity::Normal => unreachable!(),
@@ -179,15 +183,21 @@ impl AlertEvaluator {
                 cooldown,
                 || {
                     let cur = temp_unit.format_celsius(temp_c, 1);
-                    let (label, thresh_c) = match severity {
-                        AlertSeverity::Warn => ("High", rule.warn),
-                        AlertSeverity::Critical => ("Critical", rule.critical),
+                    let (title, thresh_c) = match severity {
+                        AlertSeverity::Warn => (fl!("alerts-cpu-temp-warn-title"), rule.warn),
+                        AlertSeverity::Critical => {
+                            (fl!("alerts-cpu-temp-critical-title"), rule.critical)
+                        }
                         AlertSeverity::Normal => unreachable!(),
                     };
                     let thresh = temp_unit.format_celsius(thresh_c, 0);
                     (
-                        format!("Pulse: {label} CPU Temperature"),
-                        format!("CPU package temperature is {cur} (threshold ≥ {thresh})"),
+                        title,
+                        fl!(
+                            "alerts-cpu-temp-body",
+                            current = cur.as_str(),
+                            threshold = thresh.as_str(),
+                        ),
                     )
                 },
                 events,
@@ -218,17 +228,19 @@ impl AlertEvaluator {
                 cooldown,
                 || match severity {
                     AlertSeverity::Warn => (
-                        String::from("Pulse: High GPU Usage"),
-                        format!(
-                            "GPU utilization reached {gpu_util:.0}% (warning ≥ {:.0}%)",
-                            rule.warn
+                        fl!("alerts-gpu-usage-warn-title"),
+                        fl!(
+                            "alerts-gpu-usage-warn-body",
+                            usage = format!("{gpu_util:.0}"),
+                            threshold = format!("{:.0}", rule.warn),
                         ),
                     ),
                     AlertSeverity::Critical => (
-                        String::from("Pulse: Critical GPU Usage"),
-                        format!(
-                            "GPU utilization reached {gpu_util:.0}% (critical ≥ {:.0}%)",
-                            rule.critical
+                        fl!("alerts-gpu-usage-critical-title"),
+                        fl!(
+                            "alerts-gpu-usage-critical-body",
+                            usage = format!("{gpu_util:.0}"),
+                            threshold = format!("{:.0}", rule.critical),
                         ),
                     ),
                     AlertSeverity::Normal => unreachable!(),
@@ -251,15 +263,21 @@ impl AlertEvaluator {
                 cooldown,
                 || {
                     let cur = temp_unit.format_celsius(gpu_temp_c, 1);
-                    let (label, thresh_c) = match severity {
-                        AlertSeverity::Warn => ("High", rule.warn),
-                        AlertSeverity::Critical => ("Critical", rule.critical),
+                    let (title, thresh_c) = match severity {
+                        AlertSeverity::Warn => (fl!("alerts-gpu-temp-warn-title"), rule.warn),
+                        AlertSeverity::Critical => {
+                            (fl!("alerts-gpu-temp-critical-title"), rule.critical)
+                        }
                         AlertSeverity::Normal => unreachable!(),
                     };
                     let thresh = temp_unit.format_celsius(thresh_c, 0);
                     (
-                        format!("Pulse: {label} GPU Temperature"),
-                        format!("GPU temperature is {cur} (threshold ≥ {thresh})"),
+                        title,
+                        fl!(
+                            "alerts-gpu-temp-body",
+                            current = cur.as_str(),
+                            threshold = thresh.as_str(),
+                        ),
                     )
                 },
                 events,
@@ -269,6 +287,7 @@ impl AlertEvaluator {
         }
     }
 
+    #[allow(clippy::too_many_lines)]
     fn evaluate_memory_and_storage_rules(
         &mut self,
         snap: &SystemSnapshot,
@@ -291,17 +310,19 @@ impl AlertEvaluator {
                 cooldown,
                 || match severity {
                     AlertSeverity::Warn => (
-                        String::from("Pulse: High Memory Usage"),
-                        format!(
-                            "RAM usage reached {usage:.0}% (warning ≥ {:.0}%)",
-                            rule.warn
+                        fl!("alerts-memory-usage-warn-title"),
+                        fl!(
+                            "alerts-memory-usage-warn-body",
+                            usage = format!("{usage:.0}"),
+                            threshold = format!("{:.0}", rule.warn),
                         ),
                     ),
                     AlertSeverity::Critical => (
-                        String::from("Pulse: Critical Memory Usage"),
-                        format!(
-                            "RAM usage reached {usage:.0}% (critical ≥ {:.0}%)",
-                            rule.critical
+                        fl!("alerts-memory-usage-critical-title"),
+                        fl!(
+                            "alerts-memory-usage-critical-body",
+                            usage = format!("{usage:.0}"),
+                            threshold = format!("{:.0}", rule.critical),
                         ),
                     ),
                     AlertSeverity::Normal => unreachable!(),
@@ -326,17 +347,19 @@ impl AlertEvaluator {
                 cooldown,
                 || match severity {
                     AlertSeverity::Warn => (
-                        String::from("Pulse: High Swap Usage"),
-                        format!(
-                            "Swap usage reached {usage:.0}% (warning ≥ {:.0}%)",
-                            rule.warn
+                        fl!("alerts-swap-usage-warn-title"),
+                        fl!(
+                            "alerts-swap-usage-warn-body",
+                            usage = format!("{usage:.0}"),
+                            threshold = format!("{:.0}", rule.warn),
                         ),
                     ),
                     AlertSeverity::Critical => (
-                        String::from("Pulse: Critical Swap Usage"),
-                        format!(
-                            "Swap usage reached {usage:.0}% (critical ≥ {:.0}%)",
-                            rule.critical
+                        fl!("alerts-swap-usage-critical-title"),
+                        fl!(
+                            "alerts-swap-usage-critical-body",
+                            usage = format!("{usage:.0}"),
+                            threshold = format!("{:.0}", rule.critical),
                         ),
                     ),
                     AlertSeverity::Normal => unreachable!(),
@@ -359,17 +382,21 @@ impl AlertEvaluator {
                 cooldown,
                 || match severity {
                     AlertSeverity::Warn => (
-                        String::from("Pulse: High Disk Usage"),
-                        format!(
-                            "Filesystem {mount_point} is {usage:.0}% full (warning ≥ {:.0}%)",
-                            rule.warn
+                        fl!("alerts-disk-usage-warn-title"),
+                        fl!(
+                            "alerts-disk-usage-warn-body",
+                            mount = mount_point,
+                            usage = format!("{usage:.0}"),
+                            threshold = format!("{:.0}", rule.warn),
                         ),
                     ),
                     AlertSeverity::Critical => (
-                        String::from("Pulse: Critical Disk Usage"),
-                        format!(
-                            "Filesystem {mount_point} is {usage:.0}% full (critical ≥ {:.0}%)",
-                            rule.critical
+                        fl!("alerts-disk-usage-critical-title"),
+                        fl!(
+                            "alerts-disk-usage-critical-body",
+                            mount = mount_point,
+                            usage = format!("{usage:.0}"),
+                            threshold = format!("{:.0}", rule.critical),
                         ),
                     ),
                     AlertSeverity::Normal => unreachable!(),
@@ -402,17 +429,21 @@ impl AlertEvaluator {
                 cooldown,
                 || match severity {
                     AlertSeverity::Warn => (
-                        String::from("Pulse: Low Battery"),
-                        format!(
-                            "Battery {bat_name} at {pct:.0}% remaining (warning ≤ {:.0}%)",
-                            rule.warn
+                        fl!("alerts-battery-low-warn-title"),
+                        fl!(
+                            "alerts-battery-low-warn-body",
+                            battery = bat_name,
+                            percent = format!("{pct:.0}"),
+                            threshold = format!("{:.0}", rule.warn),
                         ),
                     ),
                     AlertSeverity::Critical => (
-                        String::from("Pulse: Critical Battery Level"),
-                        format!(
-                            "Battery {bat_name} at {pct:.0}% remaining (critical ≤ {:.0}%)",
-                            rule.critical
+                        fl!("alerts-battery-low-critical-title"),
+                        fl!(
+                            "alerts-battery-low-critical-body",
+                            battery = bat_name,
+                            percent = format!("{pct:.0}"),
+                            threshold = format!("{:.0}", rule.critical),
                         ),
                     ),
                     AlertSeverity::Normal => unreachable!(),
@@ -592,11 +623,6 @@ fn format_sensor_alert_copy(
     severity: AlertSeverity,
     temp_unit: TempUnit,
 ) -> (String, String) {
-    let sev_word = match severity {
-        AlertSeverity::Warn => "High",
-        AlertSeverity::Critical => "Critical",
-        AlertSeverity::Normal => "Alert",
-    };
     let thresh_val = match severity {
         AlertSeverity::Critical => rule.critical,
         AlertSeverity::Warn | AlertSeverity::Normal => rule.warn,
@@ -626,27 +652,37 @@ fn format_sensor_alert_copy(
         SensorKind::Pwm => (format!("{:.0}%", sensor.value), format!("{thresh_val:.0}%")),
     };
 
-    (
-        format!("Pulse: {sev_word} Sensor Alert — {label}"),
-        format!("{label} reached {cur_str} (threshold ≥ {thresh_str})"),
-    )
+    let title = match severity {
+        AlertSeverity::Warn => fl!("alerts-sensor-warn-title", label = label),
+        AlertSeverity::Critical => fl!("alerts-sensor-critical-title", label = label),
+        AlertSeverity::Normal => fl!("alerts-sensor-default-title", label = label),
+    };
+    let body = fl!(
+        "alerts-sensor-body",
+        label = label,
+        current = cur_str.as_str(),
+        threshold = thresh_str.as_str(),
+    );
+    (title, body)
 }
 
 /// Builds a deterministic test notification summarizing active alert settings.
 pub(crate) fn build_test_alert_event(config: &PulseConfig) -> AlertEvent {
     let enabled_rules = count_enabled_rules(config);
+    let mode = if config.alerts.desktop_notifications {
+        fl!("alerts-test-mode-enabled")
+    } else {
+        fl!("alerts-test-mode-preview")
+    };
     AlertEvent {
         key: AlertKey::TestAlert,
         severity: AlertSeverity::Warn,
-        title: String::from("Pulse Test Alert"),
-        body: format!(
-            "Desktop alerts {} · {enabled_rules} active rule(s) · Cooldown {}s",
-            if config.alerts.desktop_notifications {
-                "enabled"
-            } else {
-                "preview"
-            },
-            config.alerts.effective_cooldown_secs()
+        title: fl!("alerts-test-title"),
+        body: fl!(
+            "alerts-test-body",
+            mode = mode.as_str(),
+            count = enabled_rules,
+            cooldown = config.alerts.effective_cooldown_secs(),
         ),
         urgency_u8: 1,
         portal_priority: "normal",
@@ -730,8 +766,10 @@ where
         Ok(()) => Ok(AlertBackendUsed::Portal),
         Err(portal_err) => match fdo_call.await {
             Ok(()) => Ok(AlertBackendUsed::FdoNotifications),
-            Err(fdo_err) => Err(format!(
-                "portal failed ({portal_err}); fdo failed ({fdo_err})"
+            Err(fdo_err) => Err(fl!(
+                "alerts-err-both-failed",
+                portal = portal_err.as_str(),
+                fdo = fdo_err.as_str(),
             )),
         },
     }
@@ -744,8 +782,8 @@ async fn get_or_connect_session_bus() -> Result<zbus::Connection, String> {
     }
     let conn = tokio::time::timeout(DBUS_DISPATCH_TIMEOUT, zbus::Connection::session())
         .await
-        .map_err(|_| String::from("session D-Bus connect timed out"))?
-        .map_err(|err| format!("session D-Bus connect error: {err}"))?;
+        .map_err(|_| fl!("alerts-err-dbus-timeout"))?
+        .map_err(|err| fl!("alerts-err-dbus-connect", error = err.to_string()))?;
     *guard = Some(conn.clone());
     Ok(conn)
 }
@@ -787,14 +825,15 @@ pub(crate) async fn dispatch_alert_dbus(event: AlertEvent) -> Result<AlertBacken
                 }
                 Err(format!("{err}"))
             }
-            Err(_) => Err(String::from("portal notification call timed out")),
+            Err(_) => Err(fl!("alerts-err-portal-timeout")),
         }
     };
 
     let fdo_fut = async {
         let conn = get_or_connect_session_bus().await?;
+        let app_name = fl!("app-name");
         let payload = (
-            "Pulse",
+            app_name.as_str(),
             0_u32,
             pulse_config::APP_ID,
             event.title.as_str(),
@@ -818,7 +857,7 @@ pub(crate) async fn dispatch_alert_dbus(event: AlertEvent) -> Result<AlertBacken
                 }
                 Err(format!("{err}"))
             }
-            Err(_) => Err(String::from("fdo notification call timed out")),
+            Err(_) => Err(fl!("alerts-err-fdo-timeout")),
         }
     };
 

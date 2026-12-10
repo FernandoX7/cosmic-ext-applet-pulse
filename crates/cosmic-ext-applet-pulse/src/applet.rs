@@ -29,6 +29,7 @@ use pulse_telemetry::{CoretempMode, HistoryPoint, SystemSnapshot};
 
 use crate::alerts::{build_test_alert_event, dispatch_alert_dbus};
 use crate::bridge::{self, BridgeEvent, PollerHandle, PollerSchedule};
+use crate::fl;
 use crate::model::{PanelFrame, build_panel_frame};
 use crate::popup::{PopupViewProps, popup_positioner_limits, view_popup};
 use crate::top_bar::{
@@ -751,21 +752,19 @@ impl PulseApplet {
                 match opt_text {
                     Some(text) if !text.trim().is_empty() => {
                         self.settings_ui.color_studio.bundle_io_text = text;
-                        self.settings_ui.color_studio.bundle_status = Some(Ok(String::from(
-                            "Pasted theme bundle — click Import to apply",
-                        )));
+                        self.settings_ui.color_studio.bundle_status =
+                            Some(Ok(fl!("applet-pasted-theme-bundle")));
                     }
                     _ => {
                         self.settings_ui.color_studio.bundle_status =
-                            Some(Err(String::from("Clipboard is empty or unavailable")));
+                            Some(Err(fl!("applet-clipboard-empty")));
                     }
                 }
                 Task::none()
             }
             SettingsMessage::ClipboardReadForHex(opt_text) => {
                 let Some(raw) = opt_text else {
-                    self.settings_ui.color_studio.hex_error =
-                        Some(String::from("Clipboard is empty or unavailable"));
+                    self.settings_ui.color_studio.hex_error = Some(fl!("applet-clipboard-empty"));
                     return Task::none();
                 };
                 match self.settings_ui.color_studio.apply_hex_input(&raw) {
@@ -1020,7 +1019,7 @@ impl PulseApplet {
             }
             SettingsMessage::CopyEditorHex => {
                 let hex = self.settings_ui.color_studio.active_rgba.to_hex_string();
-                let msg = format!("Copied {hex} to clipboard");
+                let msg = fl!("applet-copied-hex", hex = hex.as_str());
                 cosmic::iced::clipboard::write(hex).chain(Task::done(cosmic::Action::App(
                     Message::Settings(SettingsMessage::ClipboardCopied(msg)),
                 )))
@@ -1132,8 +1131,9 @@ impl PulseApplet {
                 Task::none()
             }
             SettingsMessage::ExportThemeBundle => {
+                let default_name = fl!("applet-custom-theme-name");
                 let name = if self.settings_ui.color_studio.bundle_name.trim().is_empty() {
-                    "Custom Pulse Theme"
+                    default_name.as_str()
                 } else {
                     self.settings_ui.color_studio.bundle_name.as_str()
                 };
@@ -1145,7 +1145,7 @@ impl PulseApplet {
                     Ok(text) => {
                         self.settings_ui.color_studio.bundle_io_text = text;
                         self.settings_ui.color_studio.bundle_status =
-                            Some(Ok(String::from("Exported theme bundle")));
+                            Some(Ok(fl!("applet-exported-theme-bundle")));
                     }
                     Err(err) => {
                         self.settings_ui.color_studio.bundle_status = Some(Err(err.to_string()));
@@ -1161,8 +1161,9 @@ impl PulseApplet {
                     .trim()
                     .is_empty()
                 {
+                    let default_name = fl!("applet-custom-theme-name");
                     let name = if self.settings_ui.color_studio.bundle_name.trim().is_empty() {
-                        "Custom Pulse Theme"
+                        default_name.as_str()
                     } else {
                         self.settings_ui.color_studio.bundle_name.as_str()
                     };
@@ -1181,8 +1182,8 @@ impl PulseApplet {
                 }
                 let text = self.settings_ui.color_studio.bundle_io_text.clone();
                 cosmic::iced::clipboard::write(text).chain(Task::done(cosmic::Action::App(
-                    Message::Settings(SettingsMessage::ClipboardCopied(String::from(
-                        "Copied theme bundle to clipboard",
+                    Message::Settings(SettingsMessage::ClipboardCopied(fl!(
+                        "applet-copied-theme-bundle"
                     ))),
                 )))
             }
@@ -1202,7 +1203,7 @@ impl PulseApplet {
                             .color_studio
                             .sync_from_config(self.appearance.panel, &self.config.theme);
                         self.settings_ui.color_studio.bundle_status =
-                            Some(Ok(String::from("Imported and applied theme bundle")));
+                            Some(Ok(fl!("applet-imported-theme-bundle")));
                         task
                     }
                     Err(err) => {
@@ -1373,7 +1374,7 @@ impl PulseApplet {
                 Task::perform(
                     async move {
                         dispatch_alert_dbus(event).await.map(|backend| {
-                            format!("Sent test alert via {}", backend.display_name())
+                            fl!("applet-sent-test-alert", backend = backend.display_name())
                         })
                     },
                     |res| {
@@ -1429,9 +1430,7 @@ impl PulseApplet {
             SettingsMessage::CommitSystemMonitorCommand => {
                 let trimmed = self.settings_ui.sysmon_cmd_draft.trim();
                 if trimmed.contains(['\0', '\n', '\r']) {
-                    self.settings_ui.config_status = Some(Err(String::from(
-                        "System monitor command cannot contain NUL or newline characters",
-                    )));
+                    self.settings_ui.config_status = Some(Err(fl!("applet-sysmon-invalid-chars")));
                     return Task::none();
                 }
                 let next_val = (!trimmed.is_empty()).then(|| trimmed.to_owned());
@@ -1439,9 +1438,9 @@ impl PulseApplet {
                 let task = self.apply_config_mutation(PersistMode::Immediate, |cfg| {
                     cfg.system_monitor_command = next_val;
                 });
-                self.settings_ui.config_status = Some(Ok(format!(
-                    "System monitor command set to {}",
-                    self.config.effective_system_monitor_command()
+                self.settings_ui.config_status = Some(Ok(fl!(
+                    "applet-sysmon-set",
+                    command = self.config.effective_system_monitor_command(),
                 )));
                 task
             }
@@ -1449,12 +1448,13 @@ impl PulseApplet {
                 match self.config.to_ron_pretty() {
                     Ok(ron) => {
                         self.settings_ui.config_export_text = ron;
-                        self.settings_ui.config_status =
-                            Some(Ok(String::from("Exported full v1 RON configuration")));
+                        self.settings_ui.config_status = Some(Ok(fl!("applet-exported-config")));
                     }
                     Err(err) => {
-                        self.settings_ui.config_status =
-                            Some(Err(format!("Failed to export configuration: {err}")));
+                        self.settings_ui.config_status = Some(Err(fl!(
+                            "applet-export-config-failed",
+                            error = err.to_string(),
+                        )));
                     }
                 }
                 Task::none()
@@ -1464,16 +1464,18 @@ impl PulseApplet {
                     match self.config.to_ron_pretty() {
                         Ok(ron) => self.settings_ui.config_export_text = ron,
                         Err(err) => {
-                            self.settings_ui.config_status =
-                                Some(Err(format!("Failed to export configuration: {err}")));
+                            self.settings_ui.config_status = Some(Err(fl!(
+                                "applet-export-config-failed",
+                                error = err.to_string(),
+                            )));
                             return Task::none();
                         }
                     }
                 }
                 let text = self.settings_ui.config_export_text.clone();
                 cosmic::iced::clipboard::write(text).chain(Task::done(cosmic::Action::App(
-                    Message::Settings(SettingsMessage::ClipboardCopied(String::from(
-                        "Copied full RON configuration to clipboard",
+                    Message::Settings(SettingsMessage::ClipboardCopied(fl!(
+                        "applet-copied-config"
                     ))),
                 )))
             }
@@ -1493,8 +1495,7 @@ impl PulseApplet {
                 self.settings_ui
                     .color_studio
                     .sync_from_config(self.appearance.panel, &self.config.theme);
-                self.settings_ui.config_status =
-                    Some(Ok(String::from("Reset all Pulse settings to defaults")));
+                self.settings_ui.config_status = Some(Ok(fl!("applet-reset-defaults-done")));
                 task
             }
         }

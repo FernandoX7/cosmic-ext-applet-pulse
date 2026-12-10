@@ -16,6 +16,7 @@ use pulse_config::{PulseConfig, TabId, ThemeContext};
 use pulse_telemetry::{HistoryPoint, SystemSnapshot};
 
 use crate::applet::Message;
+use crate::fl;
 use crate::model::PanelFrame;
 use crate::views::footer::{self, FooterProps};
 use crate::views::header::{self, HeaderProps};
@@ -119,7 +120,7 @@ fn render_tab_body<'a>(props: &PopupViewProps<'a>) -> Element<'a, Message> {
     }
 
     let Some(snap) = props.snapshot else {
-        return widget::container(widget::text::body("Sampling telemetry…"))
+        return widget::container(widget::text::body(fl!("popup-sampling-telemetry")))
             .padding([16, 4])
             .width(Length::Fill)
             .align_x(Horizontal::Center)

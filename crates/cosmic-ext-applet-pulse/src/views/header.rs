@@ -15,6 +15,7 @@ use pulse_config::{ColorResolver, PresetSwatch, PulseConfig, Rgba8, TabId, Theme
 use pulse_telemetry::{PowerProfile, SystemSnapshot};
 
 use crate::applet::Message;
+use crate::fl;
 use crate::icons::PulseIcon;
 use crate::widgets::{rgba8_to_color, status_badge, tinted_icon};
 
@@ -53,20 +54,35 @@ static HANDLE_SETTINGS: LazyLock<widget::icon::Handle> =
 static HANDLE_CLOSE: LazyLock<widget::icon::Handle> =
     LazyLock::new(|| widget::icon::from_svg_bytes(CLOSE_SVG).symbolic(true));
 
-/// All 8 telemetry navigation tabs in presentation order: `(tab_id, label, width_portion)`.
+/// All 8 telemetry navigation tabs in presentation order: `(tab_id, width_portion)`.
 ///
 /// Proportions are tuned for the `416 px` inner popover width (`440 px` minus `24 px` padding)
 /// so every tab label stays on a single line (`Wrapping::None`) with zero clipping.
-pub(crate) const HEADER_TABS: &[(TabId, &str, u16)] = &[
-    (TabId::Overview, "Overview", 64),
-    (TabId::Cpu, "CPU", 38),
-    (TabId::Gpu, "GPU", 39),
-    (TabId::Sensors, "Fans", 42),
-    (TabId::Storage, "Storage", 58),
-    (TabId::Memory, "Memory", 60),
-    (TabId::Network, "Net", 35),
-    (TabId::Power, "Power", 49),
+pub(crate) const HEADER_TABS: &[(TabId, u16)] = &[
+    (TabId::Overview, 64),
+    (TabId::Cpu, 38),
+    (TabId::Gpu, 39),
+    (TabId::Sensors, 42),
+    (TabId::Storage, 58),
+    (TabId::Memory, 60),
+    (TabId::Network, 35),
+    (TabId::Power, 49),
 ];
+
+/// Returns the localized header tab label for `tab_id`.
+pub(crate) fn header_tab_label(tab_id: TabId) -> String {
+    match tab_id {
+        TabId::Overview => fl!("header-tab-overview"),
+        TabId::Cpu => fl!("header-tab-cpu"),
+        TabId::Gpu => fl!("header-tab-gpu"),
+        TabId::Sensors => fl!("header-tab-fans"),
+        TabId::Storage => fl!("header-tab-storage"),
+        TabId::Memory => fl!("header-tab-memory"),
+        TabId::Network => fl!("header-tab-net"),
+        TabId::Power => fl!("header-tab-power"),
+        TabId::Settings => fl!("header-settings-name"),
+    }
+}
 
 /// Read-only view properties passed from `popup::view_popup` to [`view`].
 #[derive(Debug)]
@@ -96,9 +112,9 @@ pub(crate) fn view<'a>(props: &HeaderProps<'a>) -> Element<'a, Message> {
 /// `"Battery"`, or a bounded custom profile name).
 pub(crate) fn power_profile_badge_text(profile: &PowerProfile) -> Option<String> {
     match profile {
-        PowerProfile::Performance => Some(String::from("Performance")),
-        PowerProfile::Balanced => Some(String::from("Balanced")),
-        PowerProfile::Battery => Some(String::from("Battery")),
+        PowerProfile::Performance => Some(fl!("header-power-profile-performance")),
+        PowerProfile::Balanced => Some(fl!("header-power-profile-balanced")),
+        PowerProfile::Battery => Some(fl!("header-power-profile-battery")),
         PowerProfile::Other(raw) => {
             let trimmed = raw.trim();
             if trimmed.is_empty() {
@@ -151,7 +167,7 @@ fn render_top_row<'a>(props: &HeaderProps<'a>, resolver: &ColorResolver) -> Elem
     let warn_color = resolve_guarded_swatch(resolver, props.config, PresetSwatch::Warn);
 
     let brand_icon = tinted_icon(PulseIcon::Pulse, brand_accent, 18.0);
-    let title = widget::text::title4("Pulse").wrapping(Wrapping::None);
+    let title = widget::text::title4(fl!("app-name")).wrapping(Wrapping::None);
 
     let mut row = widget::row::with_capacity(7)
         .align_y(Alignment::Center)
@@ -188,18 +204,18 @@ fn render_pause_toggle<'a>(paused: bool, warn_color: Rgba8) -> Element<'a, Messa
     let (icon_handle, label, a11y_name, a11y_desc, tooltip_text) = if paused {
         (
             HANDLE_PLAY.clone(),
-            "Paused",
-            "Resume live telemetry",
-            "Telemetry updates are frozen; activate to resume live polling",
-            "Telemetry paused — click to resume",
+            fl!("common-paused"),
+            fl!("header-pause-resume-name"),
+            fl!("header-pause-resume-desc"),
+            fl!("header-pause-resume-tooltip"),
         )
     } else {
         (
             HANDLE_PAUSE.clone(),
-            "Pause",
-            "Pause live telemetry",
-            "Freeze live telemetry updates and graphs in the popover",
-            "Pause live telemetry updates",
+            fl!("common-pause"),
+            fl!("header-pause-name"),
+            fl!("header-pause-desc"),
+            fl!("header-pause-tooltip"),
         )
     };
 
@@ -256,11 +272,11 @@ fn render_settings_button<'a>(is_active: bool) -> Element<'a, Message> {
         .height(Length::Fixed(14.0));
 
     let btn = widget::button::custom(icon)
-        .name("Settings")
+        .name(fl!("header-settings-name"))
         .description(if is_active {
-            "Pulse settings, selected"
+            fl!("header-settings-desc-active")
         } else {
-            "Open Pulse settings"
+            fl!("header-settings-desc")
         })
         .selected(is_active)
         .padding(Padding::from([5, 6]))
@@ -268,9 +284,9 @@ fn render_settings_button<'a>(is_active: bool) -> Element<'a, Message> {
         .class(header_icon_button_class(is_active));
 
     let tip = if is_active {
-        "Settings (active)"
+        fl!("header-settings-tooltip-active")
     } else {
-        "Pulse settings"
+        fl!("header-settings-tooltip")
     };
     widget::tooltip(
         btn,
@@ -286,15 +302,15 @@ fn render_close_button<'a>() -> Element<'a, Message> {
         .height(Length::Fixed(14.0));
 
     let btn = widget::button::custom(icon)
-        .name("Close Pulse")
-        .description("Close Pulse popover")
+        .name(fl!("header-close-name"))
+        .description(fl!("header-close-desc"))
         .padding(Padding::from([5, 6]))
         .on_press(Message::ClosePopup)
         .class(header_icon_button_class(false));
 
     widget::tooltip(
         btn,
-        widget::text::caption("Close popover"),
+        widget::text::caption(fl!("header-close-tooltip")),
         widget::tooltip::Position::Bottom,
     )
     .into()
@@ -306,9 +322,10 @@ fn render_tab_bar<'a>(active_tab: TabId) -> Element<'a, Message> {
         .spacing(2)
         .width(Length::Fill);
 
-    for &(tab_id, label, portion) in HEADER_TABS {
+    for &(tab_id, portion) in HEADER_TABS {
         let is_active = tab_id == active_tab;
-        let label_text = widget::text::caption(label)
+        let label = header_tab_label(tab_id);
+        let label_text = widget::text::caption(label.clone())
             .size(11.0)
             .font(if is_active {
                 font::semibold()
@@ -317,17 +334,18 @@ fn render_tab_bar<'a>(active_tab: TabId) -> Element<'a, Message> {
             })
             .wrapping(Wrapping::None);
 
+        let desc = if is_active {
+            fl!("header-tab-desc-selected", label = label.as_str())
+        } else {
+            fl!("header-tab-desc-switch", label = label.as_str())
+        };
         let btn = widget::button::custom(
             widget::container(label_text)
                 .width(Length::Fill)
                 .align_x(Horizontal::Center),
         )
         .name(label)
-        .description(if is_active {
-            format!("{label} tab, selected")
-        } else {
-            format!("Switch to {label} tab")
-        })
+        .description(desc)
         .selected(is_active)
         .width(Length::FillPortion(portion))
         .padding(Padding::from([5, 2]))
@@ -524,7 +542,10 @@ mod tests {
     #[test]
     fn header_tabs_preserve_all_eight_tabs_and_map_fans_to_sensors() {
         assert_eq!(HEADER_TABS.len(), 8);
-        let labels: Vec<&str> = HEADER_TABS.iter().map(|&(_, label, _)| label).collect();
+        let labels: Vec<String> = HEADER_TABS
+            .iter()
+            .map(|&(id, _)| header_tab_label(id))
+            .collect();
         assert_eq!(
             labels,
             vec![
@@ -534,11 +555,11 @@ mod tests {
 
         let fans_entry = HEADER_TABS
             .iter()
-            .find(|&&(_, label, _)| label == "Fans")
+            .find(|&&(id, _)| header_tab_label(id) == "Fans")
             .expect("Fans tab present");
         assert_eq!(fans_entry.0, TabId::Sensors);
 
-        let tab_ids: Vec<TabId> = HEADER_TABS.iter().map(|&(id, _, _)| id).collect();
+        let tab_ids: Vec<TabId> = HEADER_TABS.iter().map(|&(id, _)| id).collect();
         assert_eq!(
             tab_ids,
             vec![
@@ -560,10 +581,11 @@ mod tests {
         // Segmented bar has 2 px padding each side (4 px) + 7 * 2 px gaps (14 px) = 398 px.
         let gap_count = u16::try_from(HEADER_TABS.len() - 1).expect("tab count fits in u16");
         let available_px = 416.0_f32 - 4.0 - f32::from(gap_count) * 2.0;
-        let total_portions: u32 = HEADER_TABS.iter().map(|&(_, _, p)| u32::from(p)).sum();
+        let total_portions: u32 = HEADER_TABS.iter().map(|&(_, p)| u32::from(p)).sum();
 
         let mut allocated_sum = 0.0_f32;
-        for &(_, label, portion) in HEADER_TABS {
+        for &(tab_id, portion) in HEADER_TABS {
+            let label = header_tab_label(tab_id);
             #[allow(clippy::cast_precision_loss)]
             let slot_px = available_px * (f32::from(portion) / total_portions as f32);
             allocated_sum += slot_px;

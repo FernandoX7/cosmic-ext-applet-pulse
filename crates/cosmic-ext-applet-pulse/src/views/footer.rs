@@ -15,6 +15,7 @@ use pulse_config::{
 use pulse_telemetry::SystemSnapshot;
 
 use crate::applet::Message;
+use crate::fl;
 use crate::format::{PanelStr, fmt_net_rate};
 use crate::icons::PulseIcon;
 use crate::widgets::{rgba8_to_color, tinted_icon};
@@ -75,26 +76,28 @@ pub(crate) fn view<'a>(props: &FooterProps<'a>) -> Element<'a, Message> {
         .push(rx_cell)
         .push(tx_cell);
 
+    let customize_label = fl!("footer-customize-top-bar");
     let customize_btn = widget::button::custom(
-        widget::text::caption("Customize Top Bar")
+        widget::text::caption(customize_label.clone())
             .size(11.0)
             .font(font::default())
             .wrapping(Wrapping::None),
     )
-    .name("Customize Top Bar")
-    .description("Open Pulse Settings to customize top-bar pills and layout presets")
+    .name(customize_label)
+    .description(fl!("footer-customize-top-bar-desc"))
     .on_press(Message::OpenCustomizeTopBar)
     .padding(Padding::from([4, 7]))
     .class(footer_action_button_class());
 
+    let monitor_label = fl!("footer-system-monitor");
     let monitor_btn = widget::button::custom(
-        widget::text::caption("System Monitor")
+        widget::text::caption(monitor_label.clone())
             .size(11.0)
             .font(font::default())
             .wrapping(Wrapping::None),
     )
-    .name("System Monitor")
-    .description("Launch COSMIC System Monitor")
+    .name(monitor_label)
+    .description(fl!("footer-system-monitor-desc"))
     .on_press(Message::LaunchSystemMonitor)
     .padding(Padding::from([4, 7]))
     .class(footer_action_button_class());

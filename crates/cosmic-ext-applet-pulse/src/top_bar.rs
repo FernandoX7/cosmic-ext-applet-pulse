@@ -24,6 +24,7 @@ use pulse_config::{
     estimate_slot_width_px,
 };
 
+use crate::fl;
 use crate::format::PanelStr;
 use crate::icons::PulseIcon;
 use crate::model::{PanelEntry, PanelFrame, PanelPillModel, PillSegment, VisualData};
@@ -567,7 +568,7 @@ pub(crate) fn view_top_bar_preview<'a, M: Clone + 'static>(
                 .spacing(6)
                 .push(tinted_icon(PulseIcon::Pulse, icon_color, 16.0))
                 .push(
-                    widget::text::caption("Pulse (all pills hidden)")
+                    widget::text::caption(fl!("panel-all-pills-hidden"))
                         .size(11.5)
                         .wrapping(Wrapping::None)
                         .class(theme::Text::Color(text_color)),
@@ -715,20 +716,20 @@ pub(crate) fn collect_visible_entries(entries: &[PanelEntry]) -> Vec<usize> {
 ///
 /// Compensates for `libcosmic@3479b2fd`'s `Button::a11y_nodes` not forwarding `self.selected`
 /// into AccessKit node state so screen readers always announce active/open popover state.
-const fn pill_a11y_description(
+fn pill_a11y_description(
     is_active: bool,
     popup_open: bool,
     click_behavior: ClickBehavior,
-) -> &'static str {
+) -> String {
     if is_active {
-        "Selected; press to close Pulse popover"
+        fl!("panel-pill-desc-selected")
     } else if popup_open {
         match click_behavior {
-            ClickBehavior::OpenOverview => "Pulse popover open; press to close",
-            ClickBehavior::JumpToTab(_) => "Switch Pulse popover tab",
+            ClickBehavior::OpenOverview => fl!("panel-pill-desc-open-close"),
+            ClickBehavior::JumpToTab(_) => fl!("panel-pill-desc-switch-tab"),
         }
     } else {
-        "Open Pulse popover"
+        fl!("panel-pill-desc-open")
     }
 }
 
@@ -740,11 +741,11 @@ fn render_fallback_icon<Message: Clone + 'static>(
     let button = core
         .applet
         .icon_button_from_handle(PulseIcon::Pulse.handle())
-        .name("Pulse hardware monitor")
+        .name(fl!("panel-fallback-name"))
         .description(if popup_open {
-            "Pulse popover open; press to close"
+            fl!("panel-pill-desc-open-close")
         } else {
-            "Open Pulse popover"
+            fl!("panel-pill-desc-open")
         })
         .selected(popup_open)
         .on_press(on_click);
@@ -912,7 +913,7 @@ fn render_horizontal_pill<'a, Message: Clone + 'static>(
     single_font_px: f32,
     stacked_font_px: f32,
     is_active: bool,
-    a11y_description: &'static str,
+    a11y_description: String,
     on_press: Option<Message>,
 ) -> Element<'a, Message> {
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -1225,7 +1226,7 @@ fn render_vertical_pill<'a, Message: Clone + 'static>(
     scale: f32,
     mono_font: font::Font,
     is_active: bool,
-    a11y_description: &'static str,
+    a11y_description: String,
     on_press: Message,
 ) -> Element<'a, Message> {
     let mut inner = widget::column::with_capacity(4)
