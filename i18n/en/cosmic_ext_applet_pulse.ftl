@@ -187,3 +187,164 @@ alerts-err-dbus-timeout = Session D-Bus connect timed out
 alerts-err-dbus-connect = Session D-Bus connect error: { $error }
 alerts-err-portal-timeout = Portal notification call timed out
 alerts-err-fdo-timeout = Desktop notification call timed out
+
+# === Overview Cards ===
+overview-severity-warn = warning
+overview-severity-critical = critical
+
+## Overview: CPU Card
+overview-cpu-title = CPU
+overview-cpu-sampling-cores = Sampling cores…
+overview-cpu-fallback-model = Processor
+overview-cpu-avg-freq = avg { $freq }
+overview-cpu-load-avg = load { $load }
+overview-cpu-sampling = sampling…
+overview-cpu-cores-compact = { $total }c
+overview-cpu-cores-online-compact = { $online }/{ $total }c
+overview-cpu-a11y-name = CPU summary card
+overview-cpu-a11y-utilization = { $model }, { $usage } utilization
+overview-cpu-a11y-package-temp = { $temp } package
+overview-cpu-a11y-peak-freq = peak { $freq }
+overview-cpu-a11y-cores =
+    { $count ->
+        [one] { $count } core
+       *[other] { $count } cores
+    }
+overview-cpu-a11y-cores-online = { $online } of { $total } cores online
+overview-cpu-a11y-desc = { $summary }. Open detailed CPU tab.
+
+## Overview: GPU Card
+overview-gpu-title = GPU
+overview-gpu-vram = VRAM
+overview-gpu-gtt = GTT
+overview-gpu-tag-dgpu = dGPU
+overview-gpu-status-waking = Waking…
+overview-gpu-status-sleeping-d3 = Sleeping (D3)
+overview-gpu-status-standby = Standby
+overview-gpu-status-resuming = Resuming…
+overview-gpu-runtime-pm = Runtime PM
+overview-gpu-no-supported = No supported GPU
+overview-gpu-none-detected = None detected
+overview-gpu-unavailable = Unavailable
+overview-gpu-drm-title = { $vendor } GPU
+overview-gpu-drm-title-driver = { $vendor } GPU · { $driver }
+overview-gpu-igpu-card = iGPU { $card }
+overview-gpu-vendor-igpu = { $vendor } iGPU
+overview-gpu-companion-igpu = iGPU · { $name }
+overview-gpu-max-clock-inline = max { $clock }
+overview-gpu-vram-inline = VRAM { $usage }
+overview-gpu-gtt-inline = GTT { $usage }
+overview-gpu-footer-clocks = Clocks
+overview-gpu-footer-clock-range = Clock range
+overview-gpu-footer-max-clock = Max clock
+overview-gpu-footer-driver = Driver
+overview-gpu-a11y-name = GPU summary card
+overview-gpu-a11y-name-named = GPU summary: { $name }
+overview-gpu-a11y-none = No supported GPUs detected. Open GPU tab.
+overview-gpu-a11y-active-nvidia = { $name } active at { $usage }, { $temp }, { $power }, VRAM { $vram }. Open GPU tab.
+overview-gpu-a11y-active-nvidia-hybrid = { $name } active at { $usage }, { $temp }, { $power }, VRAM { $vram }; { $companion } { $companion_status }. Open GPU tab.
+overview-gpu-a11y-state-waking-d3 = waking from D3
+overview-gpu-a11y-state-sleeping-d3 = sleeping in D3
+overview-gpu-a11y-dormant = { $name } { $state }. Open GPU tab.
+overview-gpu-a11y-dormant-hybrid = { $name } { $state }; { $igpu } at { $value }. Open GPU tab.
+overview-gpu-a11y-dormant-hybrid-detail = { $name } { $state }; { $igpu } at { $value }, { $detail }. Open GPU tab.
+overview-gpu-a11y-active-drm = { $name } active at { $value }
+overview-gpu-a11y-memory = { $label } { $usage }
+overview-gpu-a11y-open-tab = { $summary }. Open GPU tab.
+
+## Overview: Memory Card
+overview-memory-title = Memory
+overview-memory-zram = ZRAM
+overview-memory-swap = Swap
+overview-memory-swapfile = Swapfile
+overview-memory-swap-partition = Swap Part
+overview-memory-disk-swap = Disk Swap
+overview-memory-legend-active = Active
+overview-memory-legend-cache = Cache
+overview-memory-legend-free = Free
+overview-memory-status-off = Off
+overview-memory-status-idle = Idle
+overview-memory-status-no-swap = No swap
+overview-memory-status-zram-only = ZRAM only
+overview-memory-status-high = High
+overview-memory-status-crit = Crit
+overview-memory-a11y-name = Memory summary card
+overview-memory-a11y-sampling = Memory telemetry sampling. Open detailed Memory tab.
+overview-memory-a11y-ram = RAM { $percent }, { $used_of_total } active, { $cache } cache, { $free } free.
+overview-memory-a11y-zram-compressed = ZRAM { $orig } ({ $compr } compressed, { $ratio }).
+overview-memory-a11y-zram = ZRAM { $orig } ({ $ratio }).
+overview-memory-a11y-zram-idle = ZRAM idle.
+overview-memory-a11y-no-swap = No swap configured.
+overview-memory-a11y-zram-only = ZRAM only, no disk swap.
+overview-memory-a11y-disk-swap-idle = { $label } idle ({ $total }).
+overview-memory-a11y-disk-swap-used = { $label } { $usage }.
+overview-memory-a11y-open-tab = Open detailed Memory tab.
+
+## Overview: Storage Card
+overview-storage-title = Storage
+overview-storage-flatpak-sandbox-note = Host mount capacity hidden in Flatpak sandbox
+overview-storage-mounts-unavailable-note = Mounted filesystem capacities unavailable
+overview-storage-smart-ok = SMART OK
+overview-storage-smart-warn = SMART WARN
+overview-storage-read-only-badge = RO
+overview-storage-wear = Wear { $percent }%
+overview-storage-fallback-drive = Drive
+overview-storage-empty = No storage devices or mounts detected
+overview-storage-empty-flatpak = No UDisks2 or block drives detected
+overview-storage-more-mounts =
+    { $count ->
+        [one] +{ $count } more mount in Storage tab
+       *[other] +{ $count } more mounts in Storage tab
+    }
+overview-storage-a11y-name = Storage
+overview-storage-a11y-io = Aggregate I/O { $read } { $write }.
+overview-storage-a11y-mounts-peak =
+    { $count ->
+        [one] { $count } mounted filesystem, highest { $percent } on { $mount }.
+       *[other] { $count } mounted filesystems, highest { $percent } on { $mount }.
+    }
+overview-storage-a11y-udisks-drives =
+    { $count ->
+        [one] { $count } drive via UDisks2.
+       *[other] { $count } drives via UDisks2.
+    }
+overview-storage-a11y-note = { $note }.
+overview-storage-a11y-warn = Warning threshold active.
+overview-storage-a11y-critical = Critical storage alert active.
+overview-storage-a11y-open-tab = Open Storage tab.
+
+## Overview: Fans & Thermals Card
+overview-fans-title = Fans & Thermals
+overview-fans-badge-crit = Crit
+overview-fans-badge-warn = Warn
+overview-fans-unit-rpm = RPM
+overview-fans-passive-no-fans = Passive / No fans
+overview-fans-all-hidden = All fans hidden
+overview-fans-overflow = +{ $count } more · max { $max_rpm } RPM
+overview-fans-no-board-thermals = No board thermals
+overview-fans-thermals-hidden = Thermals hidden
+overview-fans-fallback-fan = Fan { $number }
+overview-fans-thermal-ddr5 = DDR5
+overview-fans-thermal-dimm = DIMM
+overview-fans-thermal-nvme = NVMe
+overview-fans-thermal-nvme-indexed = NVMe { $index }
+overview-fans-thermal-wifi = Wi-Fi
+overview-fans-thermal-pch = PCH
+overview-fans-thermal-acpi = ACPI
+overview-fans-thermal-ec = EC
+overview-fans-thermal-board = Board
+overview-fans-thermal-battery = Battery
+overview-fans-thermal-group-count = { $label } ×{ $count }
+overview-fans-a11y-name = Fans and Thermals summary card
+overview-fans-a11y-passive = Passive cooling, no fans detected
+overview-fans-a11y-all-hidden = All detected fans hidden
+overview-fans-a11y-fan-item = { $label } { $rpm } RPM
+overview-fans-a11y-fan-overflow = +{ $count } more (max { $max_rpm } RPM)
+overview-fans-a11y-fans-list = Fans: { $items }
+overview-fans-a11y-thermal-item = { $label } { $temp }
+overview-fans-a11y-thermal-item-warn = { $label } { $temp } warning
+overview-fans-a11y-thermal-item-critical = { $label } { $temp } critical
+overview-fans-a11y-thermals-list = Thermals: { $items }
+overview-fans-a11y-open-tab = Open detailed Fans and Sensors tab
+overview-fans-a11y-open-tab-warn = Warning thermal threshold exceeded; open Fans and Sensors tab
+overview-fans-a11y-open-tab-critical = Critical thermal threshold exceeded; open Fans and Sensors tab

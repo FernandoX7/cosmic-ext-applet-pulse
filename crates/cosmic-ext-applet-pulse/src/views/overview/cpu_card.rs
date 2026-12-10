@@ -4,7 +4,6 @@
 //! Overview Bento Card: CPU model, aggregate utilization, live boost/avg frequency,
 //! package temperature threshold badge, cached 60s sparkline, and compact per-core bar grid.
 
-use std::fmt::Write as _;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
@@ -21,6 +20,7 @@ use pulse_config::{
 use pulse_telemetry::{CpuSnapshot, HistoryPoint};
 
 use crate::applet::Message;
+use crate::fl;
 use crate::format::{fmt_load_avg, fmt_percent, fmt_temp};
 use crate::icons::PulseIcon;
 use crate::views::overview::OverviewContext;
@@ -114,7 +114,7 @@ pub(crate) fn view<'a>(ctx: &OverviewContext<'a>) -> Element<'a, Message> {
     let header = bento_card_header(
         PulseIcon::Cpu,
         model.colors.icon,
-        "CPU",
+        fl!("overview-cpu-title"),
         Some(status_badge(model.temp_text, model.colors.temp_badge)),
     );
 
@@ -142,7 +142,7 @@ pub(crate) fn view<'a>(ctx: &OverviewContext<'a>) -> Element<'a, Message> {
 
     let core_grid: Element<'a, Message> = if model.core_values.is_empty() {
         widget::container(
-            widget::text::caption("Sampling cores…")
+            widget::text::caption(fl!("overview-cpu-sampling-cores"))
                 .size(10.5)
                 .wrapping(Wrapping::None)
                 .class(theme::Text::Color(rgba8_to_color(
@@ -293,7 +293,7 @@ fn build_cpu_card_model(ctx: &OverviewContext<'_>, raw_model_name: Option<&str>)
 
     let model_full = raw_model_name
         .and_then(clean_cpu_model_name)
-        .unwrap_or_else(|| String::from("Processor"));
+        .unwrap_or_else(|| fl!("overview-cpu-fallback-model"));
     let max_model_chars = if core_badge.is_some() {
         MAX_MODEL_CHARS_WITH_CORES
     } else {
@@ -307,11 +307,17 @@ fn build_cpu_card_model(ctx: &OverviewContext<'_>, raw_model_name: Option<&str>)
     let has_live_freq = freq.peak_mhz.is_some();
 
     let secondary_meta_text = if freq.show_distinct_avg {
-        Some(format!("avg {}", fmt_card_freq(freq.avg_mhz)))
+        Some(fl!(
+            "overview-cpu-avg-freq",
+            freq = fmt_card_freq(freq.avg_mhz)
+        ))
     } else if let Some(load) = cpu.load_avg.filter(|l| l.one.is_finite() && l.one >= 0.0) {
-        Some(format!("load {}", fmt_load_avg(Some(load.one))))
+        Some(fl!(
+            "overview-cpu-load-avg",
+            load = fmt_load_avg(Some(load.one)).to_string()
+        ))
     } else if usage.is_none() && freq.peak_mhz.is_none() {
-        Some(String::from("sampling…"))
+        Some(fl!("overview-cpu-sampling"))
     } else {
         None
     };
@@ -357,7 +363,7 @@ fn build_cpu_card_model(ctx: &OverviewContext<'_>, raw_model_name: Option<&str>)
         sparkline_config,
         core_values,
         core_grid_config,
-        a11y_name: String::from("CPU summary card"),
+        a11y_name: fl!("overview-cpu-a11y-name"),
         a11y_description,
     }
 }
@@ -547,9 +553,13 @@ fn format_core_badge(online_cores: usize, total_cores: usize) -> Option<String> 
     if total_cores == 0 {
         None
     } else if online_cores == total_cores {
-        Some(format!("{total_cores}c"))
+        Some(fl!("overview-cpu-cores-compact", total = total_cores))
     } else {
-        Some(format!("{online_cores}/{total_cores}c"))
+        Some(fl!(
+            "overview-cpu-cores-online-compact",
+            online = online_cores,
+            total = total_cores
+        ))
     }
 }
 
@@ -602,32 +612,44 @@ fn build_a11y_description(
     total_cores: usize,
     severity: AlertSeverity,
 ) -> String {
-    let mut out = String::with_capacity(128);
-    out.push_str(model_name);
-    let _ = write!(out, ", {usage_text} utilization");
+    let mut clauses = Vec::with_capacity(6);
+    clauses.push(fl!(
+        "overview-cpu-a11y-utilization",
+        model = model_name,
+        usage = usage_text
+    ));
     if has_temp {
-        let _ = write!(out, ", {temp_text} package");
+        clauses.push(fl!("overview-cpu-a11y-package-temp", temp = temp_text));
     }
     if let Some(peak) = freq.peak_mhz {
-        let _ = write!(out, ", peak {}", fmt_card_freq(Some(peak)));
+        clauses.push(fl!(
+            "overview-cpu-a11y-peak-freq",
+            freq = fmt_card_freq(Some(peak))
+        ));
         if freq.show_distinct_avg {
-            let _ = write!(out, ", avg {}", fmt_card_freq(freq.avg_mhz));
+            clauses.push(fl!(
+                "overview-cpu-avg-freq",
+                freq = fmt_card_freq(freq.avg_mhz)
+            ));
         }
     }
     if total_cores > 0 {
         if online_cores == total_cores {
-            let _ = write!(out, ", {total_cores} cores");
+            clauses.push(fl!("overview-cpu-a11y-cores", count = total_cores));
         } else {
-            let _ = write!(out, ", {online_cores} of {total_cores} cores online");
+            clauses.push(fl!(
+                "overview-cpu-a11y-cores-online",
+                online = online_cores,
+                total = total_cores
+            ));
         }
     }
     match severity {
         AlertSeverity::Normal => {}
-        AlertSeverity::Warn => out.push_str(", warning"),
-        AlertSeverity::Critical => out.push_str(", critical"),
+        AlertSeverity::Warn => clauses.push(fl!("overview-severity-warn")),
+        AlertSeverity::Critical => clauses.push(fl!("overview-severity-critical")),
     }
-    out.push_str(". Open detailed CPU tab.");
-    out
+    fl!("overview-cpu-a11y-desc", summary = clauses.join(", "))
 }
 
 /// Reads the host CPU model string from a `/proc/cpuinfo`-formatted file once.

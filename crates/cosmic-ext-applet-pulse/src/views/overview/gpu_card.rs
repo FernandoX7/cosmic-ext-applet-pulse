@@ -4,8 +4,6 @@
 //! Overview Bento Card: Multi-GPU telemetry (NVIDIA NVML + Intel/AMD DRM),
 //! PCI D3cold sleep awareness, 60s sparkline, and VRAM/GTT usage bar.
 
-use std::fmt::Write as _;
-
 use cosmic::iced::widget::text::Wrapping;
 use cosmic::iced::{Alignment, Length};
 use cosmic::{Element, font, theme, widget};
@@ -18,6 +16,7 @@ use pulse_telemetry::{
 };
 
 use crate::applet::Message;
+use crate::fl;
 use crate::format::{
     fmt_bytes_compact, fmt_gpu_freq_mhz, fmt_percent, fmt_temp, fmt_used_of_total, fmt_watts,
 };
@@ -72,7 +71,7 @@ struct HeaderBadge {
 /// VRAM or GTT capacity bar rendered via [`thin_progress_bar`] (`&ctx.caches.gpu_vram_bar`).
 #[derive(Debug, Clone, PartialEq)]
 struct MemoryBarModel {
-    label: &'static str,
+    label: String,
     usage_text: String,
     ratio: f32,
     fill_color: Rgba8,
@@ -142,7 +141,7 @@ pub(crate) fn view<'a>(ctx: &OverviewContext<'a>) -> Element<'a, Message> {
         .push(bento_card_header(
             PulseIcon::Gpu,
             model.icon_color,
-            "GPU",
+            fl!("overview-gpu-title"),
             right_badge,
         ))
         .push(render_subtitle_row(&model))
@@ -238,7 +237,7 @@ fn render_memory_bar<'a>(
         .spacing(6)
         .width(Length::Fill)
         .push(single_line_text(
-            mem_bar.label,
+            mem_bar.label.clone(),
             10.5,
             model.secondary_text_color,
             false,
@@ -557,13 +556,28 @@ fn build_active_nvidia_model(
 
     let footer_row = companion_drm.map(|drm| build_companion_drm_row(drm, ctx.config));
 
-    let a11y_name = format!("GPU summary: {gpu_name}");
-    let mut a11y_description =
-        format!("{gpu_name} active at {hero_value}, {temp_str}, {watts_str}, VRAM {vram_text}");
-    if let Some(ref igpu) = footer_row {
-        let _ = write!(a11y_description, "; {} {}", igpu.left, igpu.right);
-    }
-    a11y_description.push_str(". Open GPU tab.");
+    let a11y_name = fl!("overview-gpu-a11y-name-named", name = gpu_name.as_str());
+    let a11y_description = if let Some(ref igpu) = footer_row {
+        fl!(
+            "overview-gpu-a11y-active-nvidia-hybrid",
+            name = gpu_name.as_str(),
+            usage = hero_value.as_str(),
+            temp = temp_str.as_str(),
+            power = watts_str.as_str(),
+            vram = vram_text.as_str(),
+            companion = igpu.left.as_str(),
+            companion_status = igpu.right.as_str()
+        )
+    } else {
+        fl!(
+            "overview-gpu-a11y-active-nvidia",
+            name = gpu_name.as_str(),
+            usage = hero_value.as_str(),
+            temp = temp_str.as_str(),
+            power = watts_str.as_str(),
+            vram = vram_text.as_str()
+        )
+    };
 
     GpuCardModel {
         mode: GpuCardMode::ActiveNvidia,
@@ -579,7 +593,7 @@ fn build_active_nvidia_model(
         sparkline,
         sparkline_config,
         memory_bar: Some(MemoryBarModel {
-            label: "VRAM",
+            label: fl!("overview-gpu-vram"),
             usage_text: vram_text,
             ratio: vram_ratio,
             fill_color: vram_fill,
@@ -623,12 +637,12 @@ fn build_dormant_nvidia_with_igpu(
 
     let badge = if is_transitioning {
         HeaderBadge {
-            label: String::from("Waking…"),
+            label: fl!("overview-gpu-status-waking"),
             color: eval.resolved.warn,
         }
     } else {
         HeaderBadge {
-            label: String::from("Sleeping (D3)"),
+            label: fl!("overview-gpu-status-sleeping-d3"),
             color: eval.resolved.secondary_text,
         }
     };
@@ -646,16 +660,29 @@ fn build_dormant_nvidia_with_igpu(
     let igpu_extra = format_drm_promoted_extra(igpu, ctx.config, igpu_util.is_some());
 
     let state_phrase = if is_transitioning {
-        "waking from D3"
+        fl!("overview-gpu-a11y-state-waking-d3")
     } else {
-        "sleeping in D3"
+        fl!("overview-gpu-a11y-state-sleeping-d3")
     };
-    let a11y_name = format!("GPU summary: {gpu_name}");
-    let mut a11y_description = format!("{gpu_name} {state_phrase}; {igpu_label} at {hero_value}");
-    if let Some(ref sec) = hero_secondary {
-        let _ = write!(a11y_description, ", {sec}");
-    }
-    a11y_description.push_str(". Open GPU tab.");
+    let a11y_name = fl!("overview-gpu-a11y-name-named", name = gpu_name.as_str());
+    let a11y_description = if let Some(ref sec) = hero_secondary {
+        fl!(
+            "overview-gpu-a11y-dormant-hybrid-detail",
+            name = gpu_name.as_str(),
+            state = state_phrase,
+            igpu = igpu_label.as_str(),
+            value = hero_value.as_str(),
+            detail = sec.as_str()
+        )
+    } else {
+        fl!(
+            "overview-gpu-a11y-dormant-hybrid",
+            name = gpu_name.as_str(),
+            state = state_phrase,
+            igpu = igpu_label.as_str(),
+            value = hero_value.as_str()
+        )
+    };
 
     GpuCardModel {
         mode: if is_transitioning {
@@ -671,7 +698,7 @@ fn build_dormant_nvidia_with_igpu(
         accent_border: eval.accent_border,
         header_badge: Some(badge),
         subtitle_left: gpu_name,
-        subtitle_right: Some(String::from("dGPU")),
+        subtitle_right: Some(fl!("overview-gpu-tag-dgpu")),
         hero_value,
         hero_color,
         hero_secondary,
@@ -703,25 +730,25 @@ fn build_dormant_nvidia_only(
         (
             GpuCardMode::TransitioningNvidiaOnly,
             HeaderBadge {
-                label: String::from("Waking…"),
+                label: fl!("overview-gpu-status-waking"),
                 color: resolved.warn,
             },
             resolved.warn,
-            String::from("Waking…"),
-            String::from("Resuming…"),
-            "waking from D3",
+            fl!("overview-gpu-status-waking"),
+            fl!("overview-gpu-status-resuming"),
+            fl!("overview-gpu-a11y-state-waking-d3"),
         )
     } else {
         (
             GpuCardMode::SleepingNvidiaOnly,
             HeaderBadge {
-                label: String::from("Sleeping (D3)"),
+                label: fl!("overview-gpu-status-sleeping-d3"),
                 color: resolved.secondary_text,
             },
             resolved.secondary_text,
-            String::from("Standby"),
+            fl!("overview-gpu-status-standby"),
             String::from("D3cold"),
-            "sleeping in D3",
+            fl!("overview-gpu-a11y-state-sleeping-d3"),
         )
     };
 
@@ -734,8 +761,12 @@ fn build_dormant_nvidia_only(
     let mut sparkline_config = AreaSparklineConfig::from_module_colors(resolved);
     sparkline_config.stroke = resolved.secondary_text;
 
-    let a11y_name = format!("GPU summary: {gpu_name}");
-    let a11y_description = format!("{gpu_name} {state_phrase}. Open GPU tab.");
+    let a11y_name = fl!("overview-gpu-a11y-name-named", name = gpu_name.as_str());
+    let a11y_description = fl!(
+        "overview-gpu-a11y-dormant",
+        name = gpu_name.as_str(),
+        state = state_phrase
+    );
 
     GpuCardModel {
         mode,
@@ -743,7 +774,7 @@ fn build_dormant_nvidia_only(
         accent_border: None,
         header_badge: Some(badge),
         subtitle_left: gpu_name,
-        subtitle_right: Some(String::from("dGPU")),
+        subtitle_right: Some(fl!("overview-gpu-tag-dgpu")),
         hero_value,
         hero_color: if is_transitioning {
             resolved.warn
@@ -756,7 +787,7 @@ fn build_dormant_nvidia_only(
         sparkline_config,
         memory_bar: None,
         footer_row: Some(FooterRowModel {
-            left: String::from("Runtime PM"),
+            left: fl!("overview-gpu-runtime-pm"),
             right: footer_right,
         }),
         primary_text_color: resolved.primary_text,
@@ -816,19 +847,31 @@ fn build_sole_drm_model(
         None
     };
 
-    let mut a11y_description = format!("{drm_title} active at {hero_value}");
+    let mut a11y_parts = Vec::with_capacity(4);
+    a11y_parts.push(fl!(
+        "overview-gpu-a11y-active-drm",
+        name = drm_title.as_str(),
+        value = hero_value.as_str()
+    ));
     if let Some(ref badge) = header_badge
         && temp_c.is_some()
     {
-        let _ = write!(a11y_description, ", {}", badge.label);
+        a11y_parts.push(badge.label.clone());
     }
     if let Some(ref sec) = hero_secondary {
-        let _ = write!(a11y_description, ", {sec}");
+        a11y_parts.push(sec.clone());
     }
     if let Some(ref mem) = memory_bar {
-        let _ = write!(a11y_description, ", {} {}", mem.label, mem.usage_text);
+        a11y_parts.push(fl!(
+            "overview-gpu-a11y-memory",
+            label = mem.label.as_str(),
+            usage = mem.usage_text.as_str()
+        ));
     }
-    a11y_description.push_str(". Open GPU tab.");
+    let a11y_description = fl!(
+        "overview-gpu-a11y-open-tab",
+        summary = a11y_parts.join(", ")
+    );
 
     GpuCardModel {
         mode: GpuCardMode::ActiveDrm,
@@ -847,7 +890,7 @@ fn build_sole_drm_model(
         footer_row,
         primary_text_color: eval.resolved.primary_text,
         secondary_text_color: eval.resolved.secondary_text,
-        a11y_name: format!("GPU summary: {drm_title}"),
+        a11y_name: fl!("overview-gpu-a11y-name-named", name = drm_title.as_str()),
         a11y_description,
     }
 }
@@ -862,17 +905,23 @@ fn build_dormant_drm_model(
     let is_transitioning = drm.power_state == GpuPowerState::Transitioning;
     let badge = if is_transitioning {
         HeaderBadge {
-            label: String::from("Waking…"),
+            label: fl!("overview-gpu-status-waking"),
             color: resolved.warn,
         }
     } else {
         HeaderBadge {
-            label: String::from("Sleeping (D3)"),
+            label: fl!("overview-gpu-status-sleeping-d3"),
             color: resolved.secondary_text,
         }
     };
     let mut sparkline_config = AreaSparklineConfig::from_module_colors(resolved);
     sparkline_config.stroke = resolved.secondary_text;
+
+    let state_phrase = if is_transitioning {
+        fl!("overview-gpu-a11y-state-waking-d3")
+    } else {
+        fl!("overview-gpu-a11y-state-sleeping-d3")
+    };
 
     GpuCardModel {
         mode: if is_transitioning {
@@ -889,11 +938,11 @@ fn build_dormant_drm_model(
         header_badge: Some(badge),
         subtitle_left: drm_title.to_owned(),
         subtitle_right: card_tag,
-        hero_value: String::from(if is_transitioning {
-            "Waking…"
+        hero_value: if is_transitioning {
+            fl!("overview-gpu-status-waking")
         } else {
-            "Standby"
-        }),
+            fl!("overview-gpu-status-standby")
+        },
         hero_color: if is_transitioning {
             resolved.warn
         } else {
@@ -905,23 +954,20 @@ fn build_dormant_drm_model(
         sparkline_config,
         memory_bar: None,
         footer_row: Some(FooterRowModel {
-            left: String::from("Runtime PM"),
-            right: String::from(if is_transitioning {
-                "Resuming…"
+            left: fl!("overview-gpu-runtime-pm"),
+            right: if is_transitioning {
+                fl!("overview-gpu-status-resuming")
             } else {
-                "D3cold"
-            }),
+                String::from("D3cold")
+            },
         }),
         primary_text_color: resolved.primary_text,
         secondary_text_color: resolved.secondary_text,
-        a11y_name: format!("GPU summary: {drm_title}"),
-        a11y_description: format!(
-            "{drm_title} {}. Open GPU tab.",
-            if is_transitioning {
-                "waking from D3"
-            } else {
-                "sleeping in D3"
-            }
+        a11y_name: fl!("overview-gpu-a11y-name-named", name = drm_title),
+        a11y_description: fl!(
+            "overview-gpu-a11y-dormant",
+            name = drm_title,
+            state = state_phrase
         ),
     }
 }
@@ -937,12 +983,12 @@ fn build_no_gpu_model(ctx: &OverviewContext<'_>) -> GpuCardModel {
         icon_color: resolved.secondary_text,
         accent_border: None,
         header_badge: Some(HeaderBadge {
-            label: String::from("None"),
+            label: fl!("common-none"),
             color: resolved.secondary_text,
         }),
-        subtitle_left: String::from("No supported GPU"),
+        subtitle_left: fl!("overview-gpu-no-supported"),
         subtitle_right: None,
-        hero_value: String::from("None detected"),
+        hero_value: fl!("overview-gpu-none-detected"),
         hero_color: resolved.secondary_text,
         hero_secondary: None,
         hero_secondary_color: resolved.secondary_text,
@@ -951,12 +997,12 @@ fn build_no_gpu_model(ctx: &OverviewContext<'_>) -> GpuCardModel {
         memory_bar: None,
         footer_row: Some(FooterRowModel {
             left: String::from("NVML / DRM"),
-            right: String::from("Unavailable"),
+            right: fl!("overview-gpu-unavailable"),
         }),
         primary_text_color: resolved.primary_text,
         secondary_text_color: resolved.secondary_text,
-        a11y_name: String::from("GPU summary card"),
-        a11y_description: String::from("No supported GPUs detected. Open GPU tab."),
+        a11y_name: fl!("overview-gpu-a11y-name"),
+        a11y_description: fl!("overview-gpu-a11y-none"),
     }
 }
 
@@ -986,7 +1032,7 @@ fn clean_gpu_name(raw: &str) -> String {
     }
 
     if collapsed.is_empty() || collapsed.eq_ignore_ascii_case("NVIDIA GPU") {
-        return String::from("NVIDIA GPU");
+        return fl!("overview-gpu-drm-title", vendor = "NVIDIA");
     }
 
     let mut s = collapsed.as_str();
@@ -1146,9 +1192,13 @@ fn drm_vendor_name(vendor: GpuVendor) -> &'static str {
 fn format_drm_primary_title(drm: &DrmGpuSnapshot) -> String {
     let vendor = drm_vendor_name(drm.vendor);
     let title = if drm.driver.is_empty() {
-        format!("{vendor} GPU")
+        fl!("overview-gpu-drm-title", vendor = vendor)
     } else {
-        format!("{vendor} GPU · {}", drm.driver)
+        fl!(
+            "overview-gpu-drm-title-driver",
+            vendor = vendor,
+            driver = drm.driver.as_str()
+        )
     };
     truncate_chars(&title, MAX_GPU_NAME_CHARS)
 }
@@ -1159,9 +1209,9 @@ fn format_drm_promoted_label(drm: &DrmGpuSnapshot) -> String {
     let label = if !drm.driver.is_empty() {
         format!("{vendor} {}", drm.driver)
     } else if !drm.card_name.is_empty() {
-        format!("iGPU {}", drm.card_name)
+        fl!("overview-gpu-igpu-card", card = drm.card_name.as_str())
     } else {
-        format!("{vendor} iGPU")
+        fl!("overview-gpu-vendor-igpu", vendor = vendor)
     };
     truncate_chars(&label, 14)
 }
@@ -1169,16 +1219,19 @@ fn format_drm_promoted_label(drm: &DrmGpuSnapshot) -> String {
 /// Builds the compact companion iGPU summary line shown below an active NVIDIA dGPU.
 fn build_companion_drm_row(drm: &DrmGpuSnapshot, config: &PulseConfig) -> FooterRowModel {
     let left = if !drm.driver.is_empty() {
-        format!("iGPU · {}", drm.driver)
+        fl!("overview-gpu-companion-igpu", name = drm.driver.as_str())
     } else if !drm.card_name.is_empty() {
-        format!("iGPU · {}", drm.card_name)
+        fl!("overview-gpu-companion-igpu", name = drm.card_name.as_str())
     } else {
-        format!("iGPU · {}", drm_vendor_name(drm.vendor))
+        fl!(
+            "overview-gpu-companion-igpu",
+            name = drm_vendor_name(drm.vendor)
+        )
     };
 
     let right = match drm.power_state {
-        GpuPowerState::SuspendedD3 => String::from("Sleeping (D3)"),
-        GpuPowerState::Transitioning => String::from("Waking…"),
+        GpuPowerState::SuspendedD3 => fl!("overview-gpu-status-sleeping-d3"),
+        GpuPowerState::Transitioning => fl!("overview-gpu-status-waking"),
         GpuPowerState::Active | GpuPowerState::Unknown => {
             let busy = drm.gpu_busy_percent.filter(|v| v.is_finite());
             let clock = drm_active_clock_mhz(drm);
@@ -1201,7 +1254,7 @@ fn build_companion_drm_row(drm: &DrmGpuSnapshot, config: &PulseConfig) -> Footer
             }
 
             if parts.is_empty() {
-                String::from("Active")
+                fl!("common-active")
             } else if parts.len() >= 3 {
                 // Keep 3-metric hybrid summaries strictly within the 184 px Bento inner width.
                 parts.join(" ")
@@ -1262,8 +1315,12 @@ fn format_promoted_drm_hero(
             )
         } else {
             (
-                drm.max_freq_mhz
-                    .map(|max| format!("max {}", format_clock_mhz(max, true))),
+                drm.max_freq_mhz.map(|max| {
+                    fl!(
+                        "overview-gpu-max-clock-inline",
+                        clock = format_clock_mhz(max, true)
+                    )
+                }),
                 eval.resolved.secondary_text,
             )
         };
@@ -1276,7 +1333,7 @@ fn format_promoted_drm_hero(
             eval.resolved.secondary_text
         };
         (
-            String::from("Active"),
+            fl!("common-active"),
             eval.resolved.primary_text,
             secondary,
             sec_color,
@@ -1293,17 +1350,17 @@ fn format_drm_promoted_extra(
     if let (Some(used), Some(total)) = (drm.vram_used_bytes, drm.vram_total_bytes)
         && total > 0
     {
-        return format!(
-            "VRAM {}",
-            fmt_used_of_total(used, total, config.units.size_standard, 1)
+        return fl!(
+            "overview-gpu-vram-inline",
+            usage = fmt_used_of_total(used, total, config.units.size_standard, 1).to_string()
         );
     }
     if let (Some(used), Some(total)) = (drm.gtt_used_bytes, drm.gtt_total_bytes)
         && total > 0
     {
-        return format!(
-            "GTT {}",
-            fmt_used_of_total(used, total, config.units.size_standard, 1)
+        return fl!(
+            "overview-gpu-gtt-inline",
+            usage = fmt_used_of_total(used, total, config.units.size_standard, 1).to_string()
         );
     }
     if hero_had_busy && let Some(w) = drm.power_watts.filter(|v| v.is_finite() && *v >= 0.0) {
@@ -1312,7 +1369,7 @@ fn format_drm_promoted_extra(
     if !drm.card_name.is_empty() {
         return drm.card_name.clone();
     }
-    String::from("Active")
+    fl!("common-active")
 }
 
 /// Formats the hero row for a sole/primary DRM GPU.
@@ -1345,12 +1402,16 @@ fn format_sole_drm_hero(
         let secondary = if temp_in_header && let Some(w) = power {
             Some(fmt_watts(Some(w), 0).to_string())
         } else {
-            drm.max_freq_mhz
-                .map(|max| format!("max {}", format_clock_mhz(max, true)))
+            drm.max_freq_mhz.map(|max| {
+                fl!(
+                    "overview-gpu-max-clock-inline",
+                    clock = format_clock_mhz(max, true)
+                )
+            })
         };
         (hero, eval.resolved.primary_text, secondary)
     } else {
-        (String::from("Active"), eval.resolved.primary_text, None)
+        (fl!("common-active"), eval.resolved.primary_text, None)
     }
 }
 
@@ -1363,7 +1424,7 @@ fn build_drm_memory_bar(
     if drm.vram_total_bytes.is_some_and(|total| total > 0) {
         let ratio = compute_memory_ratio(drm.vram_used_bytes, drm.vram_total_bytes);
         return Some(MemoryBarModel {
-            label: "VRAM",
+            label: fl!("overview-gpu-vram"),
             usage_text: format_memory_usage(drm.vram_used_bytes, drm.vram_total_bytes, standard),
             ratio,
             fill_color: vram_bar_color(ratio, eval.stroke, &eval.resolved),
@@ -1372,7 +1433,7 @@ fn build_drm_memory_bar(
     if drm.gtt_total_bytes.is_some_and(|total| total > 0) {
         let ratio = compute_memory_ratio(drm.gtt_used_bytes, drm.gtt_total_bytes);
         return Some(MemoryBarModel {
-            label: "GTT",
+            label: fl!("overview-gpu-gtt"),
             usage_text: format_memory_usage(drm.gtt_used_bytes, drm.gtt_total_bytes, standard),
             ratio,
             fill_color: vram_bar_color(ratio, eval.stroke, &eval.resolved),
@@ -1392,14 +1453,14 @@ fn build_drm_clock_footer(drm: &DrmGpuSnapshot) -> FooterRowModel {
         }
         if !parts.is_empty() {
             return FooterRowModel {
-                left: String::from("Clocks"),
+                left: fl!("overview-gpu-footer-clocks"),
                 right: parts.join(" · "),
             };
         }
     }
     if let (Some(min), Some(max)) = (drm.min_freq_mhz, drm.max_freq_mhz) {
         return FooterRowModel {
-            left: String::from("Clock range"),
+            left: fl!("overview-gpu-footer-clock-range"),
             right: format!(
                 "{}–{}",
                 format_clock_mhz(min, true),
@@ -1409,12 +1470,12 @@ fn build_drm_clock_footer(drm: &DrmGpuSnapshot) -> FooterRowModel {
     }
     if let Some(max) = drm.max_freq_mhz {
         return FooterRowModel {
-            left: String::from("Max clock"),
+            left: fl!("overview-gpu-footer-max-clock"),
             right: format_clock_mhz(max, false),
         };
     }
     FooterRowModel {
-        left: String::from("Driver"),
+        left: fl!("overview-gpu-footer-driver"),
         right: if drm.driver.is_empty() {
             String::from("DRM")
         } else {

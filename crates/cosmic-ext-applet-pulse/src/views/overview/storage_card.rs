@@ -20,6 +20,7 @@ use pulse_telemetry::{
 };
 
 use crate::applet::Message;
+use crate::fl;
 use crate::format::{fmt_bytes_compact, fmt_percent, fmt_storage_rate, fmt_temp};
 use crate::icons::PulseIcon;
 use crate::views::overview::OverviewContext;
@@ -66,10 +67,14 @@ const MAX_MOUNT_LABEL_CHARS: usize = 20;
 const MAX_DRIVE_MODEL_CHARS: usize = 24;
 
 /// Concise 1-line note shown in Flatpak when container-internal bind mounts are filtered out.
-const FLATPAK_SANDBOX_NOTE: &str = "Host mount capacity hidden in Flatpak sandbox";
+fn flatpak_sandbox_note() -> String {
+    fl!("overview-storage-flatpak-sandbox-note")
+}
 
 /// Concise 1-line note shown on non-Flatpak hosts when mounts are empty while drives exist.
-const MOUNTS_UNAVAILABLE_NOTE: &str = "Mounted filesystem capacities unavailable";
+fn mounts_unavailable_note() -> String {
+    fl!("overview-storage-mounts-unavailable-note")
+}
 
 /// Unprivileged SMART health badge classification for a storage drive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,10 +88,10 @@ enum SmartBadgeState {
 }
 
 impl SmartBadgeState {
-    const fn label(self) -> &'static str {
+    fn label(self) -> String {
         match self {
-            Self::Ok => "SMART OK",
-            Self::Warn | Self::Critical => "SMART WARN",
+            Self::Ok => fl!("overview-storage-smart-ok"),
+            Self::Warn | Self::Critical => fl!("overview-storage-smart-warn"),
         }
     }
 
@@ -156,12 +161,12 @@ enum StorageCardBody {
     /// Graceful `UDisks2` block/SMART drive view when `mounts` is empty (e.g. Flatpak sandbox).
     UdisksFallback {
         drives: Vec<DriveRowModel>,
-        sandbox_note: &'static str,
+        sandbox_note: String,
     },
     /// No mounted filesystems, block devices, or `UDisks2` drives reported.
     Empty {
-        message: &'static str,
-        sandbox_note: Option<&'static str>,
+        message: String,
+        sandbox_note: Option<String>,
     },
 }
 
@@ -259,7 +264,7 @@ fn build_storage_card_column<'a>(
         .push(bento_card_header(
             PulseIcon::Storage,
             header_icon_color,
-            "Storage",
+            fl!("overview-storage-title"),
             Some(render_header_io(model)),
         ));
 
@@ -293,13 +298,9 @@ fn build_storage_card_column<'a>(
                 content = content.push(render_drive_row(drive, colors, model.ok_color));
             }
             if *hidden_mount_count > 0 {
-                let plural = if *hidden_mount_count == 1 {
-                    "mount"
-                } else {
-                    "mounts"
-                };
+                let count = *hidden_mount_count;
                 content = content.push(muted_caption(
-                    format!("+{hidden_mount_count} more {plural} in Storage tab"),
+                    fl!("overview-storage-more-mounts", count = count),
                     colors.secondary_text,
                 ));
             }
@@ -311,15 +312,15 @@ fn build_storage_card_column<'a>(
             for drive in drives {
                 content = content.push(render_drive_row(drive, colors, model.ok_color));
             }
-            content = content.push(muted_caption(*sandbox_note, colors.secondary_text));
+            content = content.push(muted_caption(sandbox_note.clone(), colors.secondary_text));
         }
         StorageCardBody::Empty {
             message,
             sandbox_note,
         } => {
-            content = content.push(muted_caption(*message, colors.secondary_text));
+            content = content.push(muted_caption(message.clone(), colors.secondary_text));
             if let Some(note) = sandbox_note {
-                content = content.push(muted_caption(*note, colors.secondary_text));
+                content = content.push(muted_caption(note.clone(), colors.secondary_text));
             }
         }
     }
@@ -372,7 +373,11 @@ fn render_mount_row<'a>(
         top_row = top_row.push(mono_text(tag.clone(), 10.0, colors.secondary_text));
     }
     if row.read_only {
-        top_row = top_row.push(mono_text("RO", 9.5, colors.secondary_text));
+        top_row = top_row.push(mono_text(
+            fl!("overview-storage-read-only-badge"),
+            9.5,
+            colors.secondary_text,
+        ));
     }
 
     top_row = top_row
@@ -587,19 +592,19 @@ fn build_storage_card_model(ctx: &OverviewContext<'_>, in_flatpak: bool) -> Stor
         if fallback_drives.is_empty() {
             StorageCardBody::Empty {
                 message: if in_flatpak {
-                    "No UDisks2 or block drives detected"
+                    fl!("overview-storage-empty-flatpak")
                 } else {
-                    "No storage devices or mounts detected"
+                    fl!("overview-storage-empty")
                 },
-                sandbox_note: in_flatpak.then_some(FLATPAK_SANDBOX_NOTE),
+                sandbox_note: in_flatpak.then(flatpak_sandbox_note),
             }
         } else {
             StorageCardBody::UdisksFallback {
                 drives: fallback_drives,
                 sandbox_note: if in_flatpak {
-                    FLATPAK_SANDBOX_NOTE
+                    flatpak_sandbox_note()
                 } else {
-                    MOUNTS_UNAVAILABLE_NOTE
+                    mounts_unavailable_note()
                 },
             }
         }
@@ -636,7 +641,7 @@ fn build_storage_card_model(ctx: &OverviewContext<'_>, in_flatpak: bool) -> Stor
         sparkline_read,
         sparkline_write,
         body,
-        a11y_name: String::from("Storage"),
+        a11y_name: fl!("overview-storage-a11y-name"),
         a11y_description,
     }
 }
@@ -714,7 +719,7 @@ fn build_mounts_body(
             .temp_c
             .map(|c| fmt_temp(Some(c), config.units.temp, 0).to_string());
         let wear_percent = smart_snap.and_then(|s| s.percentage_used);
-        let wear_text = wear_percent.map(|pct| format!("Wear {pct}%"));
+        let wear_text = wear_percent.map(|pct| fl!("overview-storage-wear", percent = pct));
 
         let (read_bps, write_bps, io_text) = match corr.disk {
             Some(disk) => {
@@ -858,7 +863,10 @@ fn build_drive_row_from_smart(
             .rsplit('/')
             .next()
             .filter(|s| !s.is_empty())
-            .map_or_else(|| String::from("Drive"), |s| truncate_chars(s, 18))
+            .map_or_else(
+                || fl!("overview-storage-fallback-drive"),
+                |s| truncate_chars(s, 18),
+            )
     };
 
     let model = if smart.device_name.is_empty() {
@@ -907,7 +915,9 @@ fn build_drive_row_from_smart(
         temp_text: temp_c.map(|c| fmt_temp(Some(c), config.units.temp, 0).to_string()),
         temp_severity,
         wear_percent: smart.percentage_used,
-        wear_text: smart.percentage_used.map(|pct| format!("Wear {pct}%")),
+        wear_text: smart
+            .percentage_used
+            .map(|pct| fl!("overview-storage-wear", percent = pct)),
         read_bps,
         write_bps,
         io_text,
@@ -1435,47 +1445,72 @@ fn build_a11y_description(
     body: &StorageCardBody,
 ) -> String {
     let status_note = match severity {
-        AlertSeverity::Normal => "",
-        AlertSeverity::Warn => " Warning threshold active.",
-        AlertSeverity::Critical => " Critical storage alert active.",
+        AlertSeverity::Normal => None,
+        AlertSeverity::Warn => Some(fl!("overview-storage-a11y-warn")),
+        AlertSeverity::Critical => Some(fl!("overview-storage-a11y-critical")),
     };
 
+    let mut parts = Vec::with_capacity(5);
     match body {
         StorageCardBody::Mounts {
             rows,
             hidden_mount_count,
             ..
         } => {
+            parts.push(fl!(
+                "overview-storage-a11y-io",
+                read = read_text,
+                write = write_text
+            ));
             let total_mounts = rows.len() + *hidden_mount_count;
-            let peak = rows
+            if let Some(top) = rows
                 .iter()
-                .max_by(|a, b| a.usage_percent.total_cmp(&b.usage_percent));
-            if let Some(top) = peak {
-                format!(
-                    "Aggregate I/O {read_text} {write_text}. {total_mounts} mounted filesystems, highest {} on {}.{} Open Storage tab.",
-                    top.percent_text, top.raw_mount_point, status_note
-                )
-            } else {
-                format!("Aggregate I/O {read_text} {write_text}.{status_note} Open Storage tab.")
+                .max_by(|a, b| a.usage_percent.total_cmp(&b.usage_percent))
+            {
+                parts.push(fl!(
+                    "overview-storage-a11y-mounts-peak",
+                    count = total_mounts,
+                    percent = top.percent_text.as_str(),
+                    mount = top.raw_mount_point.as_str()
+                ));
+            }
+            if let Some(note) = status_note {
+                parts.push(note);
             }
         }
         StorageCardBody::UdisksFallback {
             drives,
             sandbox_note,
         } => {
-            format!(
-                "Aggregate I/O {read_text} {write_text}. {} drives via UDisks2. {sandbox_note}.{status_note} Open Storage tab.",
-                drives.len()
-            )
+            parts.push(fl!(
+                "overview-storage-a11y-io",
+                read = read_text,
+                write = write_text
+            ));
+            parts.push(fl!(
+                "overview-storage-a11y-udisks-drives",
+                count = drives.len()
+            ));
+            parts.push(fl!(
+                "overview-storage-a11y-note",
+                note = sandbox_note.as_str()
+            ));
+            if let Some(note) = status_note {
+                parts.push(note);
+            }
         }
         StorageCardBody::Empty {
             message,
             sandbox_note,
-        } => match sandbox_note {
-            Some(note) => format!("{message}. {note}. Open Storage tab."),
-            None => format!("{message}. Open Storage tab."),
-        },
+        } => {
+            parts.push(fl!("overview-storage-a11y-note", note = message.as_str()));
+            if let Some(note) = sandbox_note {
+                parts.push(fl!("overview-storage-a11y-note", note = note.as_str()));
+            }
+        }
     }
+    parts.push(fl!("overview-storage-a11y-open-tab"));
+    parts.join(" ")
 }
 
 // ============================================================================
@@ -2092,8 +2127,13 @@ mod tests {
         assert_eq!(model.overall_severity, AlertSeverity::Warn);
         assert!(model.sparkline_read.is_some());
         assert!(model.sparkline_write.is_some());
+        let expected_flatpak_note = flatpak_sandbox_note();
+        assert_eq!(
+            expected_flatpak_note,
+            "Host mount capacity hidden in Flatpak sandbox"
+        );
         assert!(model.a11y_description.contains("UDisks2"));
-        assert!(model.a11y_description.contains(FLATPAK_SANDBOX_NOTE));
+        assert!(model.a11y_description.contains(&expected_flatpak_note));
 
         let StorageCardBody::UdisksFallback {
             drives,
@@ -2103,7 +2143,7 @@ mod tests {
             panic!("expected UdisksFallback body");
         };
 
-        assert_eq!(*sandbox_note, FLATPAK_SANDBOX_NOTE);
+        assert_eq!(*sandbox_note, expected_flatpak_note);
         // Should list the 2 physical SMART drives without polluting with `dm-0`.
         assert_eq!(drives.len(), 2);
 
@@ -2132,11 +2172,11 @@ mod tests {
         );
         let empty_model = build_storage_card_model(&empty_ctx, true);
         assert!(matches!(
-            empty_model.body,
+            &empty_model.body,
             StorageCardBody::Empty {
-                sandbox_note: Some(FLATPAK_SANDBOX_NOTE),
+                sandbox_note: Some(note),
                 ..
-            }
+            } if note == &expected_flatpak_note
         ));
 
         // Smoke-test building the live Element trees for both Flatpak fallback and mount modes.

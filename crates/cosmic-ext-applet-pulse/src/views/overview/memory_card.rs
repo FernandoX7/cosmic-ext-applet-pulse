@@ -8,8 +8,6 @@
 //! balanced vertically with [`super::fans_thermals_card`] and preserving native
 //! COSMIC Frosted Glass translucency with zero redundant clip masks.
 
-use std::fmt::Write as _;
-
 use cosmic::iced::widget::text::Wrapping;
 use cosmic::iced::{Alignment, Background, Border, Color, Length};
 use cosmic::{Element, font, theme, widget};
@@ -21,6 +19,7 @@ use pulse_config::{
 use pulse_telemetry::{MemorySnapshot, SwapDeviceKind};
 
 use crate::applet::Message;
+use crate::fl;
 use crate::format::{fmt_bytes_compact, fmt_percent, fmt_used_of_total};
 use crate::icons::PulseIcon;
 use crate::views::overview::OverviewContext;
@@ -84,11 +83,11 @@ enum DiskSwapLabel {
 }
 
 impl DiskSwapLabel {
-    const fn title(self) -> &'static str {
+    fn title(self) -> String {
         match self {
-            Self::Swapfile => "Swapfile",
-            Self::Partition => "Swap Part",
-            Self::DiskSwap => "Disk Swap",
+            Self::Swapfile => fl!("overview-memory-swapfile"),
+            Self::Partition => fl!("overview-memory-swap-partition"),
+            Self::DiskSwap => fl!("overview-memory-disk-swap"),
         }
     }
 }
@@ -148,10 +147,10 @@ struct ZramRowModel {
 /// Formatted view model for the disk swap / swap topology row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct DiskSwapRowModel {
-    row_label: &'static str,
+    row_label: String,
     detail_text: Option<String>,
     detail_color: Rgba8,
-    badge_label: &'static str,
+    badge_label: String,
     badge_color: Rgba8,
     bar_fill: Rgba8,
 }
@@ -176,7 +175,7 @@ pub(crate) fn view<'a>(ctx: &OverviewContext<'a>) -> Element<'a, Message> {
     let header = bento_card_header(
         PulseIcon::Memory,
         palette.icon,
-        "Memory",
+        fl!("overview-memory-title"),
         Some(
             widget::text::caption(header_readout)
                 .font(font::mono())
@@ -205,7 +204,7 @@ pub(crate) fn view<'a>(ctx: &OverviewContext<'a>) -> Element<'a, Message> {
         .spacing(4)
         .width(Length::Fill)
         .push(metric_badge_row(
-            "ZRAM",
+            fl!("overview-memory-zram"),
             zram_row.detail_text,
             zram_row.detail_color,
             zram_row.badge_label,
@@ -227,7 +226,7 @@ pub(crate) fn view<'a>(ctx: &OverviewContext<'a>) -> Element<'a, Message> {
 
     bento_card_button_with_accent(
         content,
-        "Memory summary card",
+        fl!("overview-memory-a11y-name"),
         a11y_description,
         palette.card_accent_border,
         Message::SelectTab(TabId::Memory),
@@ -273,7 +272,7 @@ fn build_donut_legend_row<'a>(
         .push(legend_row(
             palette.active_arc,
             false,
-            "Active",
+            fl!("overview-memory-legend-active"),
             fmt_slice(breakdown.active_kib),
             palette.primary_text,
             palette.secondary_text,
@@ -281,7 +280,7 @@ fn build_donut_legend_row<'a>(
         .push(legend_row(
             palette.cache_arc,
             false,
-            "Cache",
+            fl!("overview-memory-legend-cache"),
             fmt_slice(breakdown.cache_kib),
             palette.secondary_text,
             palette.secondary_text,
@@ -289,7 +288,7 @@ fn build_donut_legend_row<'a>(
         .push(legend_row(
             palette.free_track,
             true,
-            "Free",
+            fl!("overview-memory-legend-free"),
             fmt_slice(breakdown.free_kib),
             palette.secondary_text,
             palette.secondary_text,
@@ -831,7 +830,7 @@ fn build_zram_row_model(
         return ZramRowModel {
             detail_text: None,
             detail_color: palette.secondary_text,
-            badge_label: String::from("Off"),
+            badge_label: fl!("overview-memory-status-off"),
             badge_color: palette.secondary_text,
         };
     }
@@ -849,7 +848,7 @@ fn build_zram_row_model(
         ZramRowModel {
             detail_text,
             detail_color: palette.secondary_text,
-            badge_label: String::from("Idle"),
+            badge_label: fl!("overview-memory-status-idle"),
             badge_color: palette.ok_badge,
         }
     }
@@ -864,18 +863,18 @@ fn build_disk_swap_row_model(
 
     match *topology {
         SwapTopology::NoSwap => DiskSwapRowModel {
-            row_label: "Swap",
+            row_label: fl!("overview-memory-swap"),
             detail_text: None,
             detail_color: palette.secondary_text,
-            badge_label: "No swap",
+            badge_label: fl!("overview-memory-status-no-swap"),
             badge_color: palette.secondary_text,
             bar_fill: palette.secondary_text,
         },
         SwapTopology::ZramOnly => DiskSwapRowModel {
-            row_label: "Swap",
+            row_label: fl!("overview-memory-swap"),
             detail_text: None,
             detail_color: palette.secondary_text,
-            badge_label: "ZRAM only",
+            badge_label: fl!("overview-memory-status-zram-only"),
             badge_color: palette.secondary_text,
             bar_fill: palette.cache_arc,
         },
@@ -893,7 +892,7 @@ fn build_disk_swap_row_model(
                         fmt_bytes_compact(total_kib.saturating_mul(1024), size_std, 0).to_string(),
                     ),
                     detail_color: palette.secondary_text,
-                    badge_label: "Idle",
+                    badge_label: fl!("overview-memory-status-idle"),
                     badge_color: palette.ok_badge,
                     bar_fill: palette.active_arc,
                 };
@@ -903,14 +902,22 @@ fn build_disk_swap_row_model(
             let (detail_color, badge_label, badge_color, bar_fill) = match severity {
                 AlertSeverity::Normal => (
                     palette.primary_text,
-                    "Active",
+                    fl!("common-active"),
                     palette.active_arc,
                     palette.active_arc,
                 ),
-                AlertSeverity::Warn => (palette.warn, "High", palette.warn, palette.warn),
-                AlertSeverity::Critical => {
-                    (palette.critical, "Crit", palette.critical, palette.critical)
-                }
+                AlertSeverity::Warn => (
+                    palette.warn,
+                    fl!("overview-memory-status-high"),
+                    palette.warn,
+                    palette.warn,
+                ),
+                AlertSeverity::Critical => (
+                    palette.critical,
+                    fl!("overview-memory-status-crit"),
+                    palette.critical,
+                    palette.critical,
+                ),
             };
 
             DiskSwapRowModel {
@@ -939,39 +946,53 @@ fn build_a11y_description(
     size_std: SizeStandard,
 ) -> String {
     if breakdown.total_kib == 0 {
-        return String::from("Memory telemetry sampling. Open detailed Memory tab.");
+        return fl!("overview-memory-a11y-sampling");
     }
 
-    let pct = fmt_percent(breakdown.usage_percent, 0);
+    let pct = fmt_percent(breakdown.usage_percent, 0).to_string();
     let used_of_total = fmt_used_of_total(
         breakdown.active_kib.saturating_mul(1024),
         breakdown.total_kib.saturating_mul(1024),
         size_std,
         1,
-    );
-    let cache = fmt_bytes_compact(breakdown.cache_kib.saturating_mul(1024), size_std, 1);
-    let free = fmt_bytes_compact(breakdown.free_kib.saturating_mul(1024), size_std, 1);
+    )
+    .to_string();
+    let cache =
+        fmt_bytes_compact(breakdown.cache_kib.saturating_mul(1024), size_std, 1).to_string();
+    let free = fmt_bytes_compact(breakdown.free_kib.saturating_mul(1024), size_std, 1).to_string();
 
-    let mut desc = format!("RAM {pct}, {used_of_total} active, {cache} cache, {free} free.");
+    let mut parts = Vec::with_capacity(4);
+    parts.push(fl!(
+        "overview-memory-a11y-ram",
+        percent = pct,
+        used_of_total = used_of_total,
+        cache = cache,
+        free = free
+    ));
 
     if swap.zram.present {
         if swap.zram.orig_bytes > 0 {
-            let orig = fmt_bytes_compact(swap.zram.orig_bytes, size_std, 1);
+            let orig = fmt_bytes_compact(swap.zram.orig_bytes, size_std, 1).to_string();
             let ratio = format_zram_ratio(swap.zram.compression_ratio);
             if swap.zram.compr_bytes > 0 {
-                let compr = fmt_bytes_compact(swap.zram.compr_bytes, size_std, 1);
-                let _ = write!(desc, " ZRAM {orig} ({compr} compressed, {ratio}).");
+                let compr = fmt_bytes_compact(swap.zram.compr_bytes, size_std, 1).to_string();
+                parts.push(fl!(
+                    "overview-memory-a11y-zram-compressed",
+                    orig = orig,
+                    compr = compr,
+                    ratio = ratio
+                ));
             } else {
-                let _ = write!(desc, " ZRAM {orig} ({ratio}).");
+                parts.push(fl!("overview-memory-a11y-zram", orig = orig, ratio = ratio));
             }
         } else {
-            desc.push_str(" ZRAM idle.");
+            parts.push(fl!("overview-memory-a11y-zram-idle"));
         }
     }
 
     match swap.topology {
-        SwapTopology::NoSwap => desc.push_str(" No swap configured."),
-        SwapTopology::ZramOnly => desc.push_str(" ZRAM only, no disk swap."),
+        SwapTopology::NoSwap => parts.push(fl!("overview-memory-a11y-no-swap")),
+        SwapTopology::ZramOnly => parts.push(fl!("overview-memory-a11y-zram-only")),
         SwapTopology::DiskSwap {
             label,
             used_kib,
@@ -979,22 +1000,32 @@ fn build_a11y_description(
             ..
         } => {
             if used_kib == 0 {
-                let total = fmt_bytes_compact(total_kib.saturating_mul(1024), size_std, 0);
-                let _ = write!(desc, " {} idle ({total}).", label.title());
+                let total =
+                    fmt_bytes_compact(total_kib.saturating_mul(1024), size_std, 0).to_string();
+                parts.push(fl!(
+                    "overview-memory-a11y-disk-swap-idle",
+                    label = label.title(),
+                    total = total
+                ));
             } else {
                 let usage = fmt_used_of_total(
                     used_kib.saturating_mul(1024),
                     total_kib.saturating_mul(1024),
                     size_std,
                     1,
-                );
-                let _ = write!(desc, " {} {usage}.", label.title());
+                )
+                .to_string();
+                parts.push(fl!(
+                    "overview-memory-a11y-disk-swap-used",
+                    label = label.title(),
+                    usage = usage
+                ));
             }
         }
     }
 
-    desc.push_str(" Open detailed Memory tab.");
-    desc
+    parts.push(fl!("overview-memory-a11y-open-tab"));
+    parts.join(" ")
 }
 
 fn swatch_dot<'a>(color: Rgba8, is_track: bool) -> Element<'a, Message> {
@@ -1037,7 +1068,7 @@ fn swatch_dot<'a>(color: Rgba8, is_track: bool) -> Element<'a, Message> {
 fn legend_row<'a>(
     dot_color: Rgba8,
     is_track: bool,
-    label: &'static str,
+    label: impl Into<String>,
     value: String,
     value_color: Rgba8,
     label_color: Rgba8,
@@ -1048,7 +1079,7 @@ fn legend_row<'a>(
         .width(Length::Fill)
         .push(swatch_dot(dot_color, is_track))
         .push(
-            widget::text::caption(label)
+            widget::text::caption(label.into())
                 .size(10.5)
                 .wrapping(Wrapping::None)
                 .class(theme::Text::Color(rgba8_to_color(label_color))),
@@ -1065,7 +1096,7 @@ fn legend_row<'a>(
 }
 
 fn metric_badge_row<'a>(
-    label: &'static str,
+    label: impl Into<String>,
     detail_text: Option<String>,
     detail_color: Rgba8,
     badge_label: impl Into<String>,
@@ -1077,7 +1108,7 @@ fn metric_badge_row<'a>(
         .spacing(4)
         .width(Length::Fill)
         .push(
-            widget::text::caption(label)
+            widget::text::caption(label.into())
                 .size(10.5)
                 .wrapping(Wrapping::None)
                 .class(theme::Text::Color(rgba8_to_color(label_color))),

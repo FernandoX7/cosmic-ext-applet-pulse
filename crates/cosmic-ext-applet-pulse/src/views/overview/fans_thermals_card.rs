@@ -21,6 +21,7 @@ use pulse_config::{
 use pulse_telemetry::{FanReading, HwmonBusClass, HwmonChip, HwmonSensor, HwmonSnapshot};
 
 use crate::applet::Message;
+use crate::fl;
 use crate::format::fmt_temp;
 use crate::icons::PulseIcon;
 use crate::views::overview::OverviewContext;
@@ -186,7 +187,7 @@ pub(crate) fn view<'a>(ctx: &OverviewContext<'a>) -> Element<'a, Message> {
         .push(bento_card_header(
             PulseIcon::Fan,
             model.header_icon_color,
-            "Fans & Thermals",
+            fl!("overview-fans-title"),
             header_badge,
         ));
 
@@ -205,8 +206,14 @@ pub(crate) fn view<'a>(ctx: &OverviewContext<'a>) -> Element<'a, Message> {
 
 fn build_header_badge<'a>(model: &FansThermalsCardModel) -> Option<Element<'a, Message>> {
     match model.worst_severity {
-        AlertSeverity::Critical => Some(status_badge("Crit", model.thermal_colors.critical)),
-        AlertSeverity::Warn => Some(status_badge("Warn", model.thermal_colors.warn)),
+        AlertSeverity::Critical => Some(status_badge(
+            fl!("overview-fans-badge-crit"),
+            model.thermal_colors.critical,
+        )),
+        AlertSeverity::Warn => Some(status_badge(
+            fl!("overview-fans-badge-warn"),
+            model.thermal_colors.warn,
+        )),
         AlertSeverity::Normal => model
             .peak_temp_formatted
             .as_ref()
@@ -220,9 +227,9 @@ fn render_fans_section<'a>(
 ) -> Element<'a, Message> {
     if model.fans.is_empty() {
         let note = if model.raw_fan_count == 0 {
-            "Passive / No fans"
+            fl!("overview-fans-passive-no-fans")
         } else {
-            "All fans hidden"
+            fl!("overview-fans-all-hidden")
         };
         return widget::row::with_capacity(2)
             .align_y(Alignment::Center)
@@ -289,9 +296,10 @@ fn render_fans_section<'a>(
     }
 
     if let Some(overflow) = model.fan_overflow {
-        let summary = format!(
-            "+{} more · max {} RPM",
-            overflow.extra_count, overflow.max_rpm
+        let summary = fl!(
+            "overview-fans-overflow",
+            count = overflow.extra_count,
+            max_rpm = overflow.max_rpm
         );
         grid = grid.push(
             widget::container(muted_caption(summary, model.fan_colors.secondary_text))
@@ -332,7 +340,7 @@ fn render_fan_gauge_cell<'a>(
                 track: fan_colors.secondary_text,
                 value_text: fan.rpm.to_string(),
                 value_color: fan.value_color,
-                unit_text: Some(String::from("RPM")),
+                unit_text: Some(fl!("overview-fans-unit-rpm")),
                 unit_color: fan_colors.secondary_text,
                 stroke_width,
             },
@@ -352,9 +360,9 @@ fn render_fan_gauge_cell<'a>(
 fn render_thermals_section<'a>(model: &FansThermalsCardModel) -> Element<'a, Message> {
     if model.thermal_pills.is_empty() {
         let note = if model.raw_temp_count == 0 {
-            "No board thermals"
+            fl!("overview-fans-no-board-thermals")
         } else {
-            "Thermals hidden"
+            fl!("overview-fans-thermals-hidden")
         };
         return widget::row::with_capacity(2)
             .align_y(Alignment::Center)
@@ -519,7 +527,7 @@ fn build_card_model(ctx: &OverviewContext<'_>) -> FansThermalsCardModel {
         AlertSeverity::Critical => thermal_colors.critical,
     };
 
-    let a11y_name = String::from("Fans and Thermals summary card");
+    let a11y_name = fl!("overview-fans-a11y-name");
     let a11y_description = build_a11y_description(
         &fans,
         fan_overflow,
@@ -755,7 +763,8 @@ fn fallback_fan_label(fan: &FanReading, visible_pos: usize, duplicate_generic: b
     let trimmed = fan.label.trim();
     if is_generic_channel_label(trimmed, "fan") {
         if duplicate_generic {
-            return format!("Fan {}", visible_pos + 1);
+            let number = visible_pos + 1;
+            return fl!("overview-fans-fallback-fan", number = number);
         }
         let num = trimmed
             .get(3..)
@@ -763,7 +772,7 @@ fn fallback_fan_label(fan: &FanReading, visible_pos: usize, duplicate_generic: b
             .filter(|&n| n > 0)
             .or_else(|| (fan.id.channel > 0).then_some(fan.id.channel))
             .unwrap_or_else(|| u32::try_from(visible_pos + 1).unwrap_or(1));
-        return format!("Fan {num}");
+        return fl!("overview-fans-fallback-fan", number = num);
     }
     trimmed.to_owned()
 }
@@ -923,14 +932,18 @@ fn build_thermal_pills(hwmon: &HwmonSnapshot, ctx: &OverviewContext<'_>) -> Vec<
     // 1. DDR5 / RAM DIMMs (`spd5118`, `jc42`, `ee1004`): grouped into 1 pill showing worst/hottest.
     if let Some(rep) = pick_hottest_candidate(&dimms) {
         let base = if rep.chip.chip_name.eq_ignore_ascii_case("spd5118") {
-            "DDR5"
+            fl!("overview-fans-thermal-ddr5")
         } else {
-            "DIMM"
+            fl!("overview-fans-thermal-dimm")
         };
         let fallback = if dimms.len() > 1 {
-            format!("{base} ×{}", dimms.len())
+            fl!(
+                "overview-fans-thermal-group-count",
+                label = base,
+                count = dimms.len()
+            )
         } else {
-            base.to_owned()
+            base
         };
         pills.push(finalize_thermal_pill(rep, &fallback, dimms.len(), ctx));
     }
@@ -939,42 +952,13 @@ fn build_thermal_pills(hwmon: &HwmonSnapshot, ctx: &OverviewContext<'_>) -> Vec<
     // Show individual pills for 1..=2 drives (fits cleanly with DDR5 + Wi-Fi in 2×2 grid);
     // collapse 3+ drives into a single grouped `"NVMe ×N"` pill.
     if !nvmes.is_empty() {
-        let mut by_drive: BTreeMap<&str, Vec<&TempCandidate<'_>>> = BTreeMap::new();
-        for cand in &nvmes {
-            by_drive
-                .entry(cand.chip.device_id.as_str())
-                .or_default()
-                .push(cand);
-        }
-
-        let drive_count = by_drive.len();
-        if drive_count == 1 {
-            if let Some(group_cands) = by_drive.values().next()
-                && let Some(rep) = pick_hottest_ref(group_cands)
-            {
-                pills.push(finalize_thermal_pill(rep, "NVMe", group_cands.len(), ctx));
-            }
-        } else if drive_count == 2 {
-            for (idx, (&dev_id, group_cands)) in by_drive.iter().enumerate() {
-                if let Some(rep) = pick_hottest_ref(group_cands) {
-                    let fallback = nvme_drive_fallback_label(dev_id, idx);
-                    pills.push(finalize_thermal_pill(
-                        rep,
-                        &fallback,
-                        group_cands.len(),
-                        ctx,
-                    ));
-                }
-            }
-        } else if let Some(rep) = pick_hottest_candidate(&nvmes) {
-            let fallback = format!("NVMe ×{drive_count}");
-            pills.push(finalize_thermal_pill(rep, &fallback, drive_count, ctx));
-        }
+        append_nvme_thermal_pills(&mut pills, &nvmes, ctx);
     }
 
     // 3. Wi-Fi NIC (`iwlwifi*`, `mt79*`, `ath*`, `rtw*`): grouped into 1 pill.
     if let Some(rep) = pick_hottest_candidate(&wifis) {
-        pills.push(finalize_thermal_pill(rep, "Wi-Fi", wifis.len(), ctx));
+        let fallback = fl!("overview-fans-thermal-wifi");
+        pills.push(finalize_thermal_pill(rep, &fallback, wifis.len(), ctx));
     }
 
     // 4. Fallback to hottest visible board/chipset hwmon temps when slots remain.
@@ -993,6 +977,54 @@ fn build_thermal_pills(hwmon: &HwmonSnapshot, ctx: &OverviewContext<'_>) -> Vec<
     }
 
     pills
+}
+
+fn append_nvme_thermal_pills(
+    pills: &mut Vec<ThermalPillModel>,
+    nvmes: &[TempCandidate<'_>],
+    ctx: &OverviewContext<'_>,
+) {
+    let mut by_drive: BTreeMap<&str, Vec<&TempCandidate<'_>>> = BTreeMap::new();
+    for cand in nvmes {
+        by_drive
+            .entry(cand.chip.device_id.as_str())
+            .or_default()
+            .push(cand);
+    }
+
+    let drive_count = by_drive.len();
+    if drive_count == 1 {
+        if let Some(group_cands) = by_drive.values().next()
+            && let Some(rep) = pick_hottest_ref(group_cands)
+        {
+            let fallback = fl!("overview-fans-thermal-nvme");
+            pills.push(finalize_thermal_pill(
+                rep,
+                &fallback,
+                group_cands.len(),
+                ctx,
+            ));
+        }
+    } else if drive_count == 2 {
+        for (idx, (&dev_id, group_cands)) in by_drive.iter().enumerate() {
+            if let Some(rep) = pick_hottest_ref(group_cands) {
+                let fallback = nvme_drive_fallback_label(dev_id, idx);
+                pills.push(finalize_thermal_pill(
+                    rep,
+                    &fallback,
+                    group_cands.len(),
+                    ctx,
+                ));
+            }
+        }
+    } else if let Some(rep) = pick_hottest_candidate(nvmes) {
+        let fallback = fl!(
+            "overview-fans-thermal-group-count",
+            label = fl!("overview-fans-thermal-nvme"),
+            count = drive_count
+        );
+        pills.push(finalize_thermal_pill(rep, &fallback, drive_count, ctx));
+    }
 }
 
 fn append_fallback_pills(
@@ -1135,9 +1167,9 @@ fn nvme_drive_fallback_label(device_id: &str, idx: usize) -> String {
         && !rest.is_empty()
         && rest.bytes().all(|b| b.is_ascii_digit())
     {
-        return format!("NVMe {rest}");
+        return fl!("overview-fans-thermal-nvme-indexed", index = rest);
     }
-    format!("NVMe {idx}")
+    fl!("overview-fans-thermal-nvme-indexed", index = idx)
 }
 
 fn clean_fallback_temp_label(chip_name: &str, sensor_label: &str) -> String {
@@ -1154,13 +1186,13 @@ fn clean_fallback_temp_label(chip_name: &str, sensor_label: &str) -> String {
 
     let lower = chip_name.trim().to_ascii_lowercase();
     if lower.starts_with("pch_") {
-        return String::from("PCH");
+        return fl!("overview-fans-thermal-pch");
     }
     if lower == "acpitz" {
-        return String::from("ACPI");
+        return fl!("overview-fans-thermal-acpi");
     }
     if lower.starts_with("int340") {
-        return String::from("Board");
+        return fl!("overview-fans-thermal-board");
     }
     if matches!(
         lower.as_str(),
@@ -1178,22 +1210,22 @@ fn clean_fallback_temp_label(chip_name: &str, sensor_label: &str) -> String {
             | "msi_ec"
             | "gigabyte_wmi"
     ) {
-        return String::from("EC");
+        return fl!("overview-fans-thermal-ec");
     }
     if lower.starts_with("bat") || lower.starts_with("sbs-") {
-        return String::from("Battery");
+        return fl!("overview-fans-thermal-battery");
     }
     if matches!(
         lower.as_str(),
         "coretemp" | "k10temp" | "k8temp" | "zenpower" | "cpu_thermal" | "x86_pkg_temp"
     ) {
-        return String::from("CPU");
+        return fl!("overview-cpu-title");
     }
     if matches!(
         lower.as_str(),
         "amdgpu" | "radeon" | "nouveau" | "i915" | "xe" | "nvidia"
     ) {
-        return String::from("GPU");
+        return fl!("overview-gpu-title");
     }
 
     let cleaned = chip_name
@@ -1202,7 +1234,7 @@ fn clean_fallback_temp_label(chip_name: &str, sensor_label: &str) -> String {
         .or_else(|| chip_name.trim().strip_suffix("_thermal"))
         .unwrap_or_else(|| chip_name.trim());
     if cleaned.is_empty() {
-        String::from("Board")
+        fl!("overview-fans-thermal-board")
     } else {
         cleaned.to_owned()
     }
@@ -1219,42 +1251,67 @@ fn build_a11y_description(
 
     if fans.is_empty() {
         if raw_fan_count == 0 {
-            parts.push(String::from("Passive cooling, no fans detected"));
+            parts.push(fl!("overview-fans-a11y-passive"));
         } else {
-            parts.push(String::from("All detected fans hidden"));
+            parts.push(fl!("overview-fans-a11y-all-hidden"));
         }
     } else {
         let mut fan_items: Vec<String> = fans
             .iter()
-            .map(|f| format!("{} {} RPM", f.label, f.rpm))
+            .map(|f| {
+                fl!(
+                    "overview-fans-a11y-fan-item",
+                    label = f.label.as_str(),
+                    rpm = f.rpm
+                )
+            })
             .collect();
         if let Some(ov) = fan_overflow {
-            fan_items.push(format!("+{} more (max {} RPM)", ov.extra_count, ov.max_rpm));
+            fan_items.push(fl!(
+                "overview-fans-a11y-fan-overflow",
+                count = ov.extra_count,
+                max_rpm = ov.max_rpm
+            ));
         }
-        parts.push(format!("Fans: {}", fan_items.join(", ")));
+        parts.push(fl!(
+            "overview-fans-a11y-fans-list",
+            items = fan_items.join(", ")
+        ));
     }
 
     if !pills.is_empty() {
         let temp_items: Vec<String> = pills
             .iter()
-            .map(|p| {
-                let sev_tag = match p.severity {
-                    AlertSeverity::Normal => "",
-                    AlertSeverity::Warn => " warning",
-                    AlertSeverity::Critical => " critical",
-                };
-                format!("{} {}{sev_tag}", p.label, p.formatted_temp)
+            .map(|p| match p.severity {
+                AlertSeverity::Normal => fl!(
+                    "overview-fans-a11y-thermal-item",
+                    label = p.label.as_str(),
+                    temp = p.formatted_temp.as_str()
+                ),
+                AlertSeverity::Warn => fl!(
+                    "overview-fans-a11y-thermal-item-warn",
+                    label = p.label.as_str(),
+                    temp = p.formatted_temp.as_str()
+                ),
+                AlertSeverity::Critical => fl!(
+                    "overview-fans-a11y-thermal-item-critical",
+                    label = p.label.as_str(),
+                    temp = p.formatted_temp.as_str()
+                ),
             })
             .collect();
-        parts.push(format!("Thermals: {}", temp_items.join(", ")));
+        parts.push(fl!(
+            "overview-fans-a11y-thermals-list",
+            items = temp_items.join(", ")
+        ));
     }
 
     let status = match worst_severity {
-        AlertSeverity::Normal => "Open detailed Fans and Sensors tab",
-        AlertSeverity::Warn => "Warning thermal threshold exceeded; open Fans and Sensors tab",
-        AlertSeverity::Critical => "Critical thermal threshold exceeded; open Fans and Sensors tab",
+        AlertSeverity::Normal => fl!("overview-fans-a11y-open-tab"),
+        AlertSeverity::Warn => fl!("overview-fans-a11y-open-tab-warn"),
+        AlertSeverity::Critical => fl!("overview-fans-a11y-open-tab-critical"),
     };
-    parts.push(String::from(status));
+    parts.push(status);
 
     parts.join(". ")
 }
