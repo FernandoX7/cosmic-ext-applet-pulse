@@ -1,0 +1,89 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: CC0-1.0 -->
+<!-- Copyright (C) 2026 Fernando Ramirez -->
+<component type="desktop-application">
+  <id>io.github.fernandox7.CosmicExtAppletPulse</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-only</project_license>
+  <name>Pulse</name>
+  <summary>Hardware telemetry and sensor monitor for the COSMIC™ desktop</summary>
+  <description>
+    <p>
+      Pulse is a strictly read-only hardware telemetry and sensor monitor panel applet built natively for the COSMIC™ desktop. It delivers live system metrics directly in your top bar or dock and expands into a Frosted-Glass Bento dashboard without background telemetry subprocesses or elevated privileges.
+    </p>
+    <ul>
+      <li>Zero-wobble top-bar pills supporting both horizontal and vertical COSMIC panels</li>
+      <li>Frosted-Glass Bento overview with live CPU, GPU, thermal, fan, memory, and storage cards</li>
+      <li>Seven diagnostic tabs covering CPU, GPU, Sensors, Storage, Memory, Network, and Power</li>
+      <li>Inline Settings and Customization Studio with 13 palettes and WCAG 2.1 contrast auditing</li>
+      <li>RTD3-safe NVIDIA NVML monitoring, UDisks2 SMART health, and XDG Portal threshold alerts</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">io.github.fernandox7.CosmicExtAppletPulse.desktop</launchable>
+  <provides>
+    <id>com.system76.CosmicApplet</id>
+    <binary>cosmic-ext-applet-pulse</binary>
+  </provides>
+  <categories>
+    <category>COSMIC</category>
+    <category>System</category>
+    <category>Monitor</category>
+  </categories>
+  <keywords>
+    <keyword>COSMIC</keyword>
+    <keyword>Pulse</keyword>
+    <keyword>Monitor</keyword>
+    <keyword>Sensors</keyword>
+    <keyword>Hardware</keyword>
+    <keyword>CPU</keyword>
+    <keyword>GPU</keyword>
+    <keyword>Temperature</keyword>
+  </keywords>
+  <developer id="io.github.fernandox7">
+    <name>Fernando Ramirez</name>
+  </developer>
+  <url type="homepage">https://github.com/FernandoX7/cosmic-ext-applet-pulse</url>
+  <url type="bugtracker">https://github.com/FernandoX7/cosmic-ext-applet-pulse/issues</url>
+  <url type="vcs-browser">https://github.com/FernandoX7/cosmic-ext-applet-pulse</url>
+  <branding>
+    <color type="primary" scheme_preference="light">#48b9c7</color>
+    <color type="primary" scheme_preference="dark">#1b3043</color>
+  </branding>
+  <recommends>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </recommends>
+  <content_rating type="oars-1.1" />
+  <screenshots>
+    <screenshot type="default">
+      <caption>Pulse Frosted-Glass Bento overview in COSMIC dark theme</caption>
+      <image width="1200" height="1650">https://raw.githubusercontent.com/FernandoX7/cosmic-ext-applet-pulse/main/data/screenshots/pulse-dark-overview.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Pulse Frosted-Glass Bento overview in COSMIC light theme</caption>
+      <image width="1200" height="1650">https://raw.githubusercontent.com/FernandoX7/cosmic-ext-applet-pulse/main/data/screenshots/pulse-light-overview.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Pulse GPU diagnostic tab with multi-GPU telemetry</caption>
+      <image width="1200" height="1480">https://raw.githubusercontent.com/FernandoX7/cosmic-ext-applet-pulse/main/data/screenshots/pulse-dark-gpu-tab.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Pulse inline Settings and Top-Bar Customization Studio</caption>
+      <image width="1200" height="1540">https://raw.githubusercontent.com/FernandoX7/cosmic-ext-applet-pulse/main/data/screenshots/pulse-dark-settings.png</image>
+    </screenshot>
+  </screenshots>
+  <releases>
+    <release version="0.1.0" date="2026-12-09">
+      <description>
+        <p>Initial release of Pulse for the COSMIC™ desktop.</p>
+        <ul>
+          <li>Zero-wobble top-bar telemetry pills with horizontal and vertical panel support</li>
+          <li>Frosted-Glass Bento overview with live CPU, GPU, thermal, fan, memory, and storage cards</li>
+          <li>Seven diagnostic tabs covering CPU, GPU, Sensors, Storage, Memory, Network, and Power</li>
+          <li>Inline Settings and Customization Studio with 3-tier RGBA and WCAG 2.1 theming</li>
+          <li>Strictly read-only telemetry with RTD3-safe NVIDIA NVML support and XDG Portal alerts</li>
+        </ul>
+      </description>
+    </release>
+  </releases>
+</component>

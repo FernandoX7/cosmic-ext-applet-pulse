@@ -27,3 +27,27 @@ tempfile = "3"
 
 [lints]
 workspace = true
+
+[package.metadata.deb]
+maintainer = "Fernando Ramirez <16779411+FernandoX7@users.noreply.github.com>"
+copyright = "2026 Fernando Ramirez"
+license-file = ["../../LICENSE-GPL-3.0", "0"]
+extended-description = """\
+Pulse is a strictly read-only hardware telemetry and sensor monitor applet \
+built natively for the COSMIC™ desktop (Pop!_OS 26.04+). It provides \
+zero-wobble top-bar telemetry pills, a Frosted-Glass Bento overview, seven \
+diagnostic tabs (CPU, GPU, Sensors, Storage, Memory, Network, Power), an \
+inline Settings and Customization Studio, and XDG Portal threshold alerts."""
+depends = "$auto"
+section = "utils"
+priority = "optional"
+assets = [
+    ["target/release/cosmic-ext-applet-pulse", "usr/bin/cosmic-ext-applet-pulse", "755"],
+    ["../../data/io.github.fernandox7.CosmicExtAppletPulse.desktop", "usr/share/applications/io.github.fernandox7.CosmicExtAppletPulse.desktop", "644"],
+    ["../../data/io.github.fernandox7.CosmicExtAppletPulse.metainfo.xml", "usr/share/metainfo/io.github.fernandox7.CosmicExtAppletPulse.metainfo.xml", "644"],
+    ["../../data/icons/hicolor/scalable/apps/io.github.fernandox7.CosmicExtAppletPulse.svg", "usr/share/icons/hicolor/scalable/apps/io.github.fernandox7.CosmicExtAppletPulse.svg", "644"],
+    ["../../data/icons/hicolor/scalable/apps/io.github.fernandox7.CosmicExtAppletPulse-symbolic.svg", "usr/share/icons/hicolor/scalable/apps/io.github.fernandox7.CosmicExtAppletPulse-symbolic.svg", "644"],
+    ["../../LICENSE-GPL-3.0", "usr/share/doc/cosmic-ext-applet-pulse/LICENSE-GPL-3.0", "644"],
+    ["../../LICENSE-MPL-2.0", "usr/share/doc/cosmic-ext-applet-pulse/LICENSE-MPL-2.0", "644"],
+    ["../../NOTICE", "usr/share/doc/cosmic-ext-applet-pulse/NOTICE", "644"],
+]

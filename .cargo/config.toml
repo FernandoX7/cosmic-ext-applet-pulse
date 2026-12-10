@@ -1,3 +1,7 @@
-[target.x86_64-unknown-linux-gnu]
-linker = "clang"
-rustflags = ["-C", "link-arg=-fuse-ld=mold"]
+# SPDX-License-Identifier: MPL-2.0
+# Copyright (C) 2026 Fernando Ramirez
+#
+# Keep Cargo configuration portable across Flatpak (org.freedesktop.Sdk),
+# Debian/Ubuntu buildds, and contributor machines without assuming clang/mold.
+# Local `just` recipes automatically opt into clang + mold on x86_64 when both
+# tools are present on PATH.

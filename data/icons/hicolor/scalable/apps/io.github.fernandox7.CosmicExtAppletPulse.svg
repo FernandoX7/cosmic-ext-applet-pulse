@@ -1,0 +1,111 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<!-- Copyright (C) 2026 Fernando Ramirez -->
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" fill="none">
+  <defs>
+    <!-- Rear elevation shadow plate -->
+    <linearGradient id="plate-base" x1="64" y1="16" x2="64" y2="118" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#172838"/>
+      <stop offset="100%" stop-color="#081018"/>
+    </linearGradient>
+
+    <!-- Primary COSMIC rounded-square chassis (top-to-bottom surface gradient) -->
+    <linearGradient id="plate-surface" x1="64" y1="10" x2="64" y2="114" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2D4A62"/>
+      <stop offset="48%" stop-color="#1B3043"/>
+      <stop offset="100%" stop-color="#101E2C"/>
+    </linearGradient>
+
+    <!-- Subtle rim specular highlight for crisp separation on Dark themes -->
+    <linearGradient id="plate-rim" x1="64" y1="10" x2="64" y2="114" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#8CE8F0" stop-opacity="0.52"/>
+      <stop offset="50%" stop-color="#4B7B96" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#0A131C" stop-opacity="0.60"/>
+    </linearGradient>
+
+    <!-- Recessed oscilloscope / telemetry viewport -->
+    <linearGradient id="screen-bg" x1="64" y1="16" x2="64" y2="108" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0C1722"/>
+      <stop offset="100%" stop-color="#132535"/>
+    </linearGradient>
+
+    <!-- Soft sparkline area fill under the waveform -->
+    <linearGradient id="pulse-area" x1="64" y1="28" x2="64" y2="100" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38E8D8" stop-opacity="0.30"/>
+      <stop offset="65%" stop-color="#14B8A6" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#14B8A6" stop-opacity="0.00"/>
+    </linearGradient>
+
+    <!-- High-contrast teal/cyan pulse waveform gradient -->
+    <linearGradient id="pulse-stroke" x1="26" y1="30" x2="102" y2="94" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2DD4BF"/>
+      <stop offset="42%" stop-color="#99F6F0"/>
+      <stop offset="72%" stop-color="#38E8D8"/>
+      <stop offset="100%" stop-color="#22D3EE"/>
+    </linearGradient>
+
+    <!-- Inner screen clip so area shading stays razor-sharp inside the viewport -->
+    <clipPath id="screen-clip">
+      <rect x="18" y="16" width="92" height="92" rx="20"/>
+    </clipPath>
+  </defs>
+
+  <!-- Silhouette & Depth Layer -->
+  <g id="silhouette">
+    <!-- Subtle bottom elevation base (stays comfortably inside 10..118px safe area) -->
+    <rect x="12" y="14" width="104" height="104" rx="26" fill="url(#plate-base)"/>
+    <!-- Main rounded-square plate -->
+    <rect x="12" y="10" width="104" height="104" rx="26" fill="url(#plate-surface)"/>
+    <!-- Crisp rim highlight for dark-background contrast -->
+    <rect x="12.75" y="10.75" width="102.5" height="102.5" rx="25.25" stroke="url(#plate-rim)" stroke-width="1.5"/>
+  </g>
+
+  <!-- Main Telemetry Detail Layer -->
+  <g id="main-detail">
+    <!-- Recessed instrument screen (sleek 6px bezel) -->
+    <rect x="18" y="16" width="92" height="92" rx="20" fill="url(#screen-bg)"/>
+
+    <g clip-path="url(#screen-clip)">
+      <!-- Subtle horizontal baseline echoing a live telemetry trace -->
+      <line x1="18" y1="64" x2="110" y2="64" stroke="#48B9C7" stroke-opacity="0.22" stroke-width="2"/>
+
+      <!-- Area fill beneath the pulse waveform -->
+      <path
+        d="M24 64 H40.5 L53 29.5 L69.5 92.5 L82 53.5 L89.5 64 H104 V108 H24 Z"
+        fill="url(#pulse-area)"
+      />
+
+      <!-- Soft vector luminance halo (deterministic across librsvg/resvg/browsers) -->
+      <path
+        d="M25.5 64 H40.5 L53 29.5 L69.5 92.5 L82 53.5 L89.5 64 H102.5"
+        stroke="#2DD4BF"
+        stroke-opacity="0.22"
+        stroke-width="13"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      />
+    </g>
+
+    <!-- Primary high-contrast teal/cyan pulse waveform -->
+    <path
+      d="M25.5 64 H40.5 L53 29.5 L69.5 92.5 L82 53.5 L89.5 64 H102.5"
+      stroke="url(#pulse-stroke)"
+      stroke-width="8.5"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    />
+
+    <!-- Crisp bright specular highlight along the waveform -->
+    <path
+      d="M25.5 64 H40.5 L53 29.5 L69.5 92.5 L82 53.5 L89.5 64 H102.5"
+      stroke="#ECFEFF"
+      stroke-opacity="0.40"
+      stroke-width="2"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    />
+
+    <!-- Subtle inner bezel stroke -->
+    <rect x="18.75" y="16.75" width="90.5" height="90.5" rx="19.25" stroke="#99E6EE" stroke-opacity="0.16" stroke-width="1.5"/>
+  </g>
+</svg>

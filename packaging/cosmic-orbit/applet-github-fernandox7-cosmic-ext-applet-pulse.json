@@ -1,0 +1,8 @@
+{
+  "category": "applets",
+  "name": "Pulse",
+  "description": "Strictly read-only hardware telemetry and sensor monitor applet for the COSMIC™ desktop with zero-wobble top-bar pills, a Frosted-Glass Bento overview, seven diagnostic tabs, and inline theme customization.",
+  "repo": "https://github.com/FernandoX7/cosmic-ext-applet-pulse",
+  "icon": "https://raw.githubusercontent.com/FernandoX7/cosmic-ext-applet-pulse/HEAD/data/icons/hicolor/scalable/apps/io.github.fernandox7.CosmicExtAppletPulse.svg",
+  "developer": "Fernando Ramirez"
+}
