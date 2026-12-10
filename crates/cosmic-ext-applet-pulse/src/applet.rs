@@ -14,21 +14,35 @@ use cosmic::applet::token::subscription::{
     TokenRequest, TokenUpdate, activation_token_subscription,
 };
 use cosmic::cctk::sctk::reexports::calloop;
+use cosmic::cosmic_config::{Config as CosmicConfig, CosmicConfigEntry as _};
 use cosmic::iced::widget::canvas;
 use cosmic::iced::{Color, Subscription, window};
 use cosmic::surface::action::{LiveSettings, app_popup, destroy_popup};
 use cosmic::{Application, Core, Element, widget};
-use pulse_config::{APP_ID, ClickBehavior, PulseConfig, Rgba8, TabId, ThemeContext};
-use pulse_telemetry::{HistoryPoint, SystemSnapshot};
+use pulse_config::{
+    APP_ID, AlertThreshold, ClickBehavior, MAX_ALERT_COOLDOWN_SECS, MAX_CONFIG_CONTRAST_RATIO,
+    MAX_PILL_PADDING, MAX_PILL_RADIUS, MAX_POLL_MS, MAX_SMART_CACHE_SECS, MIN_ALERT_COOLDOWN_SECS,
+    MIN_CONFIG_CONTRAST_RATIO, MIN_POLL_MS, MIN_SMART_CACHE_SECS, PollMask, PollPlan, PulseConfig,
+    Rgba8, TabId, ThemeContext, WCAG_AA,
+};
+use pulse_telemetry::{CoretempMode, HistoryPoint, SystemSnapshot};
 
+use crate::alerts::{build_test_alert_event, dispatch_alert_dbus};
 use crate::bridge::{self, BridgeEvent, PollerHandle, PollerSchedule};
 use crate::model::{PanelFrame, build_panel_frame};
 use crate::popup::{PopupViewProps, popup_positioner_limits, view_popup};
 use crate::top_bar::{
     view_top_bar, visible_horizontal_bar_width_px, visible_vertical_bar_height_px,
 };
+use crate::views::settings::{AlertRuleTarget, SettingsMessage, SettingsState, SettingsTab};
 use crate::views::tabs::{HistoryRange, TabUiState, toggle_pin_sensor_item};
 use crate::widgets::charts::OverviewChartCaches;
+use crate::widgets::color_studio::{
+    ColorElement, apply_graph_fill_alpha_to_all, apply_target_color_to_all, auto_fix_contrast,
+    effective_panel_surface, export_theme_text, import_theme_text, read_graph_fill_alpha,
+    reset_all_colors_to_palette, reset_module_colors, write_graph_fill_alpha,
+    write_target_override_spec,
+};
 
 /// Messages handled by [`PulseApplet`].
 #[derive(Debug, Clone)]
@@ -85,12 +99,8 @@ pub enum Message {
     /// User requested an immediate `UDisks2` SMART cache invalidation and refresh on the Storage tab.
     #[allow(dead_code)]
     RefreshSmart,
-    /// User toggled showing non-VPN virtual interfaces on the Network tab.
-    #[allow(dead_code)]
-    ToggleShowVirtualNics(bool),
-    /// User toggled showing VPN tunnel interfaces on the Network tab.
-    #[allow(dead_code)]
-    ToggleShowVpnNics(bool),
+    /// Inline Settings & Customization Studio action.
+    Settings(SettingsMessage),
 }
 
 /// Action returned by [`PopoverNavState`] transitions for [`PulseApplet`] to execute.
@@ -272,11 +282,23 @@ fn apply_theme_appearance_change(
     true
 }
 
+/// Persistence cadence for live configuration mutations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PersistMode {
+    Immediate,
+    Debounced250ms,
+}
+
 /// Main state for the Pulse COSMIC panel applet.
 pub(crate) struct PulseApplet {
     core: Core,
     nav: PopoverNavState,
     config: Arc<PulseConfig>,
+    config_handler: Option<CosmicConfig>,
+    config_dirty: bool,
+    config_save_seq: u64,
+    last_local_save_at: Option<Instant>,
+    allow_disk_persist: bool,
     appearance: ThemeAppearance,
     render_generation: u64,
     poller: Option<PollerHandle>,
@@ -288,7 +310,7 @@ pub(crate) struct PulseApplet {
     popup_history_300s: Vec<HistoryPoint>,
     tab_ui: TabUiState,
     paused: bool,
-    settings_focus_top_bar: bool,
+    settings_ui: SettingsState,
     /// Channel sender for Wayland XDG activation tokens (strictly scoped to open popover).
     token_tx: Option<calloop::channel::Sender<TokenRequest>>,
     /// Monotonic sequence number correlating pending System Monitor token requests.
@@ -298,13 +320,34 @@ pub(crate) struct PulseApplet {
 }
 
 impl PulseApplet {
+    fn effective_poll_plan(&self, popover_open: bool, active_tab: Option<TabId>) -> PollPlan {
+        let mut poll_plan = self.config.required_poll_plan(popover_open, active_tab);
+        if popover_open && active_tab == Some(TabId::Settings) {
+            match self.settings_ui.active_tab {
+                SettingsTab::Sensors => {
+                    poll_plan.mask |= PollMask::HWMON_SLOW | PollMask::NETWORK_IO;
+                    poll_plan.coretemp_mode = CoretempMode::AllCores;
+                }
+                SettingsTab::Alerts => {
+                    poll_plan.mask |= PollMask::HWMON_SLOW;
+                }
+                SettingsTab::TopBar if self.settings_ui.show_add_sensor_picker => {
+                    poll_plan.mask |= PollMask::HWMON_SLOW;
+                    poll_plan.coretemp_mode = CoretempMode::AllCores;
+                }
+                SettingsTab::TopBar | SettingsTab::Colors | SettingsTab::General => {}
+            }
+        }
+        poll_plan
+    }
+
     fn sync_schedule(&self, immediate: bool) {
         let Some(ref poller) = self.poller else {
             return;
         };
         let popover_open = self.nav.is_open();
         let active_tab = popover_open.then_some(self.nav.active_tab);
-        let poll_plan = self.config.required_poll_plan(popover_open, active_tab);
+        let poll_plan = self.effective_poll_plan(popover_open, active_tab);
         let interval = Duration::from_millis(self.config.effective_poll_ms(popover_open));
         let smart_cache_ttl = self.config.effective_smart_cache_duration();
 
@@ -338,7 +381,11 @@ impl PulseApplet {
             &mut self.render_generation,
             &mut self.overview_caches,
         ) {
+            self.settings_ui
+                .color_studio
+                .sync_from_config(self.appearance.panel, &self.config.theme);
             self.sync_visual_cache_count(true);
+            self.rebuild_panel_frame_sync();
         } else {
             self.overview_caches.clear_all();
         }
@@ -384,16 +431,19 @@ impl PulseApplet {
     }
 
     fn finish_popup_close(&mut self) {
+        if self.config_dirty {
+            self.persist_config_now();
+        }
         self.popup_snapshot = None;
         self.popup_history.clear();
         self.popup_history.shrink_to_fit();
         self.popup_history_300s.clear();
         self.popup_history_300s.shrink_to_fit();
         self.paused = false;
-        self.settings_focus_top_bar = false;
         self.token_tx = None;
         self.overview_caches.clear_all();
         self.tab_ui.clear_transient_on_close();
+        self.settings_ui.clear_transient_on_close();
         self.sync_schedule(false);
         // Release transient popup layout/snapshot/canvas heap pages immediately back to the OS.
         crate::trim_heap();
@@ -427,11 +477,99 @@ impl PulseApplet {
         }
     }
 
-    fn handle_bridge_event(&mut self, event: BridgeEvent) {
+    fn rebuild_panel_frame_sync(&mut self) {
+        let empty_snap;
+        let snap = if let Some(s) = self.popup_snapshot.as_deref() {
+            s
+        } else {
+            empty_snap = SystemSnapshot::default();
+            &empty_snap
+        };
+        let mut ring = pulse_telemetry::RingBuffer::with_capacity(self.popup_history.len());
+        for &pt in &self.popup_history {
+            ring.push(pt);
+        }
+        let (frame, _, _) = build_panel_frame(
+            snap,
+            &ring,
+            &self.config,
+            self.appearance.panel,
+            self.render_generation,
+        );
+        self.panel_frame = frame;
+    }
+
+    fn persist_config_now(&mut self) {
+        self.config_save_seq = self.config_save_seq.wrapping_add(1);
+        if let Some(ref handler) = self.config_handler {
+            let _ = self.config.write_entry(handler);
+        } else if self.allow_disk_persist {
+            let _ = self.config.save();
+        }
+        self.config_dirty = false;
+        self.last_local_save_at = Some(Instant::now());
+    }
+
+    fn schedule_debounced_save(&mut self) -> Task<Message> {
+        self.config_dirty = true;
+        self.config_save_seq = self.config_save_seq.wrapping_add(1);
+        let seq = self.config_save_seq;
+        Task::perform(
+            async move {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                seq
+            },
+            |seq| cosmic::Action::App(Message::Settings(SettingsMessage::DebouncedSaveTick(seq))),
+        )
+    }
+
+    fn apply_config_mutation(
+        &mut self,
+        persist_mode: PersistMode,
+        mutate: impl FnOnce(&mut PulseConfig),
+    ) -> Task<Message> {
+        let mut updated = (*self.config).clone();
+        mutate(&mut updated);
+        updated.top_bar.normalize_recent_hex_colors();
+        if updated == *self.config {
+            return Task::none();
+        }
+        self.config = Arc::new(updated);
+        self.nav.clamp_active_pill(self.config.top_bar.items.len());
+        self.render_generation = self.render_generation.wrapping_add(1);
+        self.sync_visual_cache_count(true);
+        self.rebuild_panel_frame_sync();
+        self.overview_caches.clear_all();
+        self.tab_ui.caches.clear_all();
+        self.sync_schedule(true);
+
+        match persist_mode {
+            PersistMode::Immediate => {
+                self.persist_config_now();
+                Task::none()
+            }
+            PersistMode::Debounced250ms => self.schedule_debounced_save(),
+        }
+    }
+
+    fn handle_bridge_event(&mut self, event: BridgeEvent) -> Task<Message> {
         match event {
             BridgeEvent::Ready(handle) => {
                 self.poller = Some(handle);
                 self.sync_schedule(true);
+                Task::none()
+            }
+            BridgeEvent::Alerts(events) => {
+                if !self.config.alerts.desktop_notifications || events.is_empty() {
+                    return Task::none();
+                }
+                let tasks = events.into_iter().map(|ev| {
+                    cosmic::iced::Task::future(async move {
+                        let _ = dispatch_alert_dbus(ev).await;
+                    })
+                    .discard()
+                });
+                Task::batch(tasks)
             }
             BridgeEvent::Frame {
                 panel,
@@ -451,7 +589,7 @@ impl PulseApplet {
                     self.tab_ui.smart_refreshing = false;
                 }
                 if !should_accept_bridge_frame(panel.generation, self.render_generation) {
-                    return;
+                    return Task::none();
                 }
                 self.panel_frame = panel;
                 self.sync_visual_cache_count(false);
@@ -485,22 +623,27 @@ impl PulseApplet {
                         self.render_generation,
                     );
                 }
+                Task::none()
             }
         }
     }
 
     fn open_settings_tab(&mut self, focus_top_bar: bool) -> Task<Message> {
-        self.settings_focus_top_bar = focus_top_bar;
+        let prev_section = self.settings_ui.active_tab;
+        if focus_top_bar {
+            self.settings_ui.active_tab = SettingsTab::TopBar;
+        }
         let action = self
             .nav
             .on_select_tab(TabId::Settings, self.config.click_behavior);
-        self.execute_nav_action(action)
+        let task = self.execute_nav_action(action);
+        if action == NavAction::None && focus_top_bar && prev_section != SettingsTab::TopBar {
+            self.sync_schedule(true);
+        }
+        task
     }
 
     fn handle_select_tab(&mut self, tab: TabId) -> Task<Message> {
-        if tab != TabId::Settings {
-            self.settings_focus_top_bar = false;
-        }
         if !matches!(tab, TabId::Cpu | TabId::Memory) && !self.popup_history_300s.is_empty() {
             self.popup_history_300s.clear();
             self.popup_history_300s.shrink_to_fit();
@@ -511,42 +654,44 @@ impl PulseApplet {
     }
 
     fn handle_config_changed(&mut self, next_config: PulseConfig) {
+        if self.config_dirty
+            || self
+                .last_local_save_at
+                .is_some_and(|t| t.elapsed() < Duration::from_millis(500))
+        {
+            return;
+        }
         if next_config == *self.config {
             return;
         }
         self.config = Arc::new(next_config);
+        self.settings_ui.sysmon_cmd_draft = self
+            .config
+            .system_monitor_command
+            .clone()
+            .unwrap_or_default();
+        self.settings_ui
+            .color_studio
+            .sync_from_config(self.appearance.panel, &self.config.theme);
         self.nav.clamp_active_pill(self.config.top_bar.items.len());
         self.render_generation = self.render_generation.wrapping_add(1);
         self.sync_visual_cache_count(true);
+        self.rebuild_panel_frame_sync();
         self.overview_caches.clear_all();
         self.tab_ui.caches.clear_all();
         self.sync_schedule(true);
     }
 
-    fn handle_toggle_gpu_fdinfo(&mut self, enabled: bool) {
-        if self.config.enable_gpu_fdinfo == enabled {
-            return;
-        }
-        let mut updated = (*self.config).clone();
-        updated.enable_gpu_fdinfo = enabled;
-        let _ = updated.save();
-        self.config = Arc::new(updated);
-        self.render_generation = self.render_generation.wrapping_add(1);
-        self.tab_ui.caches.clear_all();
-        self.sync_schedule(true);
+    fn handle_toggle_gpu_fdinfo(&mut self, enabled: bool) -> Task<Message> {
+        self.apply_config_mutation(PersistMode::Immediate, |cfg| {
+            cfg.enable_gpu_fdinfo = enabled;
+        })
     }
 
-    fn handle_pin_sensor_to_top_bar(&mut self, sensor_key: String, label: &str) {
-        let mut updated = (*self.config).clone();
-        let _ = toggle_pin_sensor_item(&mut updated.top_bar.items, sensor_key, label);
-        let _ = updated.save();
-        self.config = Arc::new(updated);
-        self.nav.clamp_active_pill(self.config.top_bar.items.len());
-        self.render_generation = self.render_generation.wrapping_add(1);
-        self.sync_visual_cache_count(true);
-        self.overview_caches.clear_all();
-        self.tab_ui.caches.clear_all();
-        self.sync_schedule(true);
+    fn handle_pin_sensor_to_top_bar(&mut self, sensor_key: String, label: &str) -> Task<Message> {
+        self.apply_config_mutation(PersistMode::Immediate, |cfg| {
+            let _ = toggle_pin_sensor_item(&mut cfg.top_bar.items, sensor_key, label);
+        })
     }
 
     fn handle_refresh_smart(&mut self) {
@@ -564,9 +709,794 @@ impl PulseApplet {
             &mut self.render_generation,
             &mut self.overview_caches,
         ) {
+            self.settings_ui
+                .color_studio
+                .sync_from_config(self.appearance.panel, &self.config.theme);
             self.tab_ui.caches.clear_all();
             self.sync_visual_cache_count(true);
+            self.rebuild_panel_frame_sync();
             self.sync_schedule(true);
+        }
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn handle_settings_message(&mut self, msg: SettingsMessage) -> Task<Message> {
+        match msg {
+            // Navigation & Persistence
+            SettingsMessage::SelectSection(tab) => {
+                if self.settings_ui.active_tab != tab {
+                    self.settings_ui.active_tab = tab;
+                    self.sync_schedule(true);
+                }
+                Task::none()
+            }
+            SettingsMessage::DebouncedSaveTick(seq) => {
+                if self.config_dirty && seq == self.config_save_seq {
+                    self.persist_config_now();
+                }
+                Task::none()
+            }
+            SettingsMessage::ClipboardCopied(status) => {
+                match self.settings_ui.active_tab {
+                    SettingsTab::Colors => {
+                        self.settings_ui.color_studio.bundle_status = Some(Ok(status));
+                    }
+                    _ => {
+                        self.settings_ui.config_status = Some(Ok(status));
+                    }
+                }
+                Task::none()
+            }
+            SettingsMessage::ClipboardReadForThemeBundle(opt_text) => {
+                match opt_text {
+                    Some(text) if !text.trim().is_empty() => {
+                        self.settings_ui.color_studio.bundle_io_text = text;
+                        self.settings_ui.color_studio.bundle_status = Some(Ok(String::from(
+                            "Pasted theme bundle — click Import to apply",
+                        )));
+                    }
+                    _ => {
+                        self.settings_ui.color_studio.bundle_status =
+                            Some(Err(String::from("Clipboard is empty or unavailable")));
+                    }
+                }
+                Task::none()
+            }
+            SettingsMessage::ClipboardReadForHex(opt_text) => {
+                let Some(raw) = opt_text else {
+                    self.settings_ui.color_studio.hex_error =
+                        Some(String::from("Clipboard is empty or unavailable"));
+                    return Task::none();
+                };
+                match self.settings_ui.color_studio.apply_hex_input(&raw) {
+                    Ok(rgba) => {
+                        let target = self.settings_ui.color_studio.target;
+                        if target.element() == ColorElement::GraphFill {
+                            return Task::none();
+                        }
+                        let spec = self.settings_ui.color_studio.build_color_spec();
+                        self.apply_config_mutation(PersistMode::Immediate, |cfg| {
+                            write_target_override_spec(&mut cfg.theme, target, Some(spec));
+                            cfg.top_bar.record_recent_hex_color(rgba);
+                        })
+                    }
+                    Err(_) => Task::none(),
+                }
+            }
+
+            // Top-Bar Composer
+            SettingsMessage::ApplyPreset(preset) => {
+                self.settings_ui.expanded_module_idx = None;
+                self.apply_config_mutation(PersistMode::Immediate, |cfg| {
+                    cfg.top_bar.apply_preset(preset);
+                })
+            }
+            SettingsMessage::MoveItemUp(idx) => {
+                if idx == 0 || idx >= self.config.top_bar.items.len() {
+                    return Task::none();
+                }
+                if self.settings_ui.expanded_module_idx == Some(idx) {
+                    self.settings_ui.expanded_module_idx = Some(idx - 1);
+                } else if self.settings_ui.expanded_module_idx == Some(idx - 1) {
+                    self.settings_ui.expanded_module_idx = Some(idx);
+                }
+                self.apply_config_mutation(PersistMode::Immediate, |cfg| {
+                    if idx > 0 && idx < cfg.top_bar.items.len() {
+                        cfg.top_bar.items.swap(idx - 1, idx);
+                    }
+                })
+            }
+            SettingsMessage::MoveItemDown(idx) => {
+                if idx + 1 >= self.config.top_bar.items.len() {
+                    return Task::none();
+                }
+                if self.settings_ui.expanded_module_idx == Some(idx) {
+                    self.settings_ui.expanded_module_idx = Some(idx + 1);
+                } else if self.settings_ui.expanded_module_idx == Some(idx + 1) {
+                    self.settings_ui.expanded_module_idx = Some(idx);
+                }
+                self.apply_config_mutation(PersistMode::Immediate, |cfg| {
+                    if idx + 1 < cfg.top_bar.items.len() {
+                        cfg.top_bar.items.swap(idx, idx + 1);
+                    }
+                })
+            }
+            SettingsMessage::ToggleItemEnabled(idx, enabled) => {
+                self.apply_config_mutation(PersistMode::Immediate, |cfg| {
+                    if let Some(item) = cfg.top_bar.items.get_mut(idx) {
+                        item.set_enabled(enabled);
+                    }
+                })
+            }
+            SettingsMessage::RemoveItem(idx) => {
+                if idx >= self.config.top_bar.items.len() {
+                    return Task::none();
+                }
+                self.settings_ui.expanded_module_idx = match self.settings_ui.expanded_module_idx {
+                    Some(exp) if exp == idx => None,
+                    Some(exp) if exp > idx => Some(exp - 1),
+                    other => other,
+                };
+                self.apply_config_mutation(PersistMode::Immediate, |cfg| {
+                    if idx < cfg.top_bar.items.len() {
+                        cfg.top_bar.items.remove(idx);
+                    }
+                })
+            }
+            SettingsMessage::ToggleExpandItem(idx) => {
+                if self.settings_ui.expanded_module_idx == Some(idx) {
+                    self.settings_ui.expanded_module_idx = None;
+                } else if idx < self.config.top_bar.items.len() {
+                    self.settings_ui.expanded_module_idx = Some(idx);
+                }
+                Task::none()
+            }
+            SettingsMessage::ToggleAddModulePicker => {
+                self.settings_ui.show_add_module_picker = !self.settings_ui.show_add_module_picker;
+                Task::none()
+            }
+            SettingsMessage::ToggleAddSensorPicker => {
+                self.settings_ui.show_add_sensor_picker = !self.settings_ui.show_add_sensor_picker;
+                self.sync_schedule(true);
+                Task::none()
+            }
+            SettingsMessage::AddItem(item) => {
+                self.apply_config_mutation(PersistMode::Immediate, |cfg| {
+                    cfg.top_bar.items.push(item);
+                })
+            }
+            SettingsMessage::UpdateItem(idx, item) => {
+                self.apply_config_mutation(PersistMode::Debounced250ms, |cfg| {
+                    if let Some(slot) = cfg.top_bar.items.get_mut(idx) {
+                        *slot = item;
+                    }
+                })
+            }
+            SettingsMessage::SetContainerStyle(style) => {
+                self.apply_config_mutation(PersistMode::Immediate, |cfg| {
+                    cfg.top_bar.container_style = style;
+                })
+            }
+            SettingsMessage::SetPillRadius(radius) => {
+                let clamped = if radius.is_finite() {
+                    radius.clamp(0.0, MAX_PILL_RADIUS)
+                } else {
+                    pulse_config::DEFAULT_PILL_RADIUS
+                };
+                self.apply_config_mutation(PersistMode::Debounced250ms, |cfg| {
+                    cfg.top_bar.pill_radius = clamped;
+                })
+            }
+            SettingsMessage::SetPillPadding(pad) => {
+                let clamped = pad.min(MAX_PILL_PADDING);
+                self.apply_config_mutation(PersistMode::Debounced250ms, |cfg| {
+                    cfg.top_bar.pill_padding = clamped;
+                })
+            }
+            SettingsMessage::SetFontScale(scale) => {
+                self.apply_config_mutation(PersistMode::Immediate, |cfg| {
+                    cfg.top_bar.font_scale = scale;
+                })
+            }
+            SettingsMessage::SetClickBehavior(behavior) => {
+                self.apply_config_mutation(PersistMode::Immediate, |cfg| {
+                    cfg.click_behavior = behavior;
+                })
+            }
+
+            // Color & Hex Studio
+            SettingsMessage::SelectPalette(palette) => {
+                let task = self.apply_config_mutation(PersistMode::Immediate, |cfg| {
+                    cfg.theme.palette = palette;
+                });
+                self.settings_ui
+                    .color_studio
+                    .sync_from_config(self.appearance.panel, &self.config.theme);
+                task
+            }
+            SettingsMessage::ToggleExpandModuleColors(opt_mod) => {
+                self.settings_ui.color_studio.expanded_module = opt_mod;
+                Task::none()
+            }
+            SettingsMessage::SelectColorTarget(target) => {
+                self.settings_ui.color_studio.target = target;
+                self.settings_ui
+                    .color_studio
+                    .sync_from_config(self.appearance.panel, &self.config.theme);
+                Task::none()
+            }
+            SettingsMessage::ApplyColorSpec(target, spec) => {
+                let task = self.apply_config_mutation(PersistMode::Immediate, |cfg| {
+                    write_target_override_spec(&mut cfg.theme, target, Some(spec));
+                });
+                if self.settings_ui.color_studio.target == target {
+                    self.settings_ui
+                        .color_studio
+                        .sync_from_config(self.appearance.panel, &self.config.theme);
+                }
+                task
+            }
+            SettingsMessage::ApplyTargetColorToAll(el) => {
+                let task = if el == ColorElement::GraphFill {
+                    let alpha = read_graph_fill_alpha(
+                        &self.config.theme,
+                        self.settings_ui.color_studio.target.module(),
+                    );
+                    self.apply_config_mutation(PersistMode::Immediate, |cfg| {
+                        apply_graph_fill_alpha_to_all(&mut cfg.theme, alpha);
+                    })
+                } else {
+                    let spec = self.settings_ui.color_studio.build_color_spec();
+                    self.apply_config_mutation(PersistMode::Immediate, |cfg| {
+                        apply_target_color_to_all(&mut cfg.theme, el, spec);
+                    })
+                };
+                self.settings_ui
+                    .color_studio
+                    .sync_from_config(self.appearance.panel, &self.config.theme);
+                task
+            }
+            SettingsMessage::ResetModuleColors(scope) => {
+                let task = self.apply_config_mutation(PersistMode::Immediate, |cfg| {
+                    reset_module_colors(&mut cfg.theme, scope);
+                });
+                self.settings_ui
+                    .color_studio
+                    .sync_from_config(self.appearance.panel, &self.config.theme);
+                task
+            }
+            SettingsMessage::ResetAllColorsToPalette => {
+                let task = self.apply_config_mutation(PersistMode::Immediate, |cfg| {
+                    reset_all_colors_to_palette(&mut cfg.theme);
+                });
+                self.settings_ui
+                    .color_studio
+                    .sync_from_config(self.appearance.panel, &self.config.theme);
+                task
+            }
+            SettingsMessage::SetEditorHsva(h, s, v, a) => {
+                let _rgba = self.settings_ui.color_studio.set_hsva(h, s, v, a);
+                let target = self.settings_ui.color_studio.target;
+                if target.element() == ColorElement::GraphFill {
+                    return Task::none();
+                }
+                let spec = self.settings_ui.color_studio.build_color_spec();
+                self.apply_config_mutation(PersistMode::Debounced250ms, |cfg| {
+                    write_target_override_spec(&mut cfg.theme, target, Some(spec));
+                })
+            }
+            SettingsMessage::SetEditorHexInput(raw) => {
+                self.settings_ui.color_studio.set_hex_input_live(raw);
+                Task::none()
+            }
+            SettingsMessage::CommitEditorHex => {
+                let raw = self.settings_ui.color_studio.hex_input.clone();
+                match self.settings_ui.color_studio.apply_hex_input(&raw) {
+                    Ok(rgba) => {
+                        let target = self.settings_ui.color_studio.target;
+                        if target.element() == ColorElement::GraphFill {
+                            return Task::none();
+                        }
+                        let spec = self.settings_ui.color_studio.build_color_spec();
+                        self.apply_config_mutation(PersistMode::Immediate, |cfg| {
+                            write_target_override_spec(&mut cfg.theme, target, Some(spec));
+                            cfg.top_bar.record_recent_hex_color(rgba);
+                        })
+                    }
+                    Err(_) => Task::none(),
+                }
+            }
+            SettingsMessage::PickSwatch(rgba) => {
+                self.settings_ui.color_studio.set_active_rgba_for_stop(rgba);
+                let target = self.settings_ui.color_studio.target;
+                if target.element() == ColorElement::GraphFill {
+                    return Task::none();
+                }
+                let spec = self.settings_ui.color_studio.build_color_spec();
+                self.apply_config_mutation(PersistMode::Immediate, |cfg| {
+                    write_target_override_spec(&mut cfg.theme, target, Some(spec));
+                    cfg.top_bar.record_recent_hex_color(rgba);
+                })
+            }
+            SettingsMessage::CopyEditorHex => {
+                let hex = self.settings_ui.color_studio.active_rgba.to_hex_string();
+                let msg = format!("Copied {hex} to clipboard");
+                cosmic::iced::clipboard::write(hex).chain(Task::done(cosmic::Action::App(
+                    Message::Settings(SettingsMessage::ClipboardCopied(msg)),
+                )))
+            }
+            SettingsMessage::PasteEditorHex => cosmic::iced::clipboard::read().map(|opt| {
+                cosmic::Action::App(Message::Settings(SettingsMessage::ClipboardReadForHex(opt)))
+            }),
+            SettingsMessage::ToggleThresholdEditor(enabled) => {
+                self.settings_ui.color_studio.set_threshold_editing(
+                    enabled,
+                    self.appearance.panel,
+                    &self.config.theme,
+                );
+                let target = self.settings_ui.color_studio.target;
+                if target.element() == ColorElement::GraphFill {
+                    return Task::none();
+                }
+                let spec = self.settings_ui.color_studio.build_color_spec();
+                self.apply_config_mutation(PersistMode::Immediate, |cfg| {
+                    write_target_override_spec(&mut cfg.theme, target, Some(spec));
+                })
+            }
+            SettingsMessage::SelectThresholdStop(stop) => {
+                self.settings_ui.color_studio.select_threshold_stop(stop);
+                Task::none()
+            }
+            SettingsMessage::SetThresholdMode(mode) => {
+                self.settings_ui.color_studio.threshold_mode = mode;
+                let target = self.settings_ui.color_studio.target;
+                if !self.settings_ui.color_studio.threshold_editing
+                    || target.element() == ColorElement::GraphFill
+                {
+                    return Task::none();
+                }
+                let spec = self.settings_ui.color_studio.build_color_spec();
+                self.apply_config_mutation(PersistMode::Immediate, |cfg| {
+                    write_target_override_spec(&mut cfg.theme, target, Some(spec));
+                })
+            }
+            SettingsMessage::SetGraphFillAlpha(scope, alpha) => {
+                let task = self.apply_config_mutation(PersistMode::Debounced250ms, |cfg| {
+                    write_graph_fill_alpha(&mut cfg.theme, scope, alpha);
+                });
+                if self.settings_ui.color_studio.target.element() == ColorElement::GraphFill
+                    && self.settings_ui.color_studio.target.module() == scope
+                {
+                    self.settings_ui
+                        .color_studio
+                        .sync_from_config(self.appearance.panel, &self.config.theme);
+                }
+                task
+            }
+            SettingsMessage::ToggleContrastGuard(enabled) => {
+                let task = self.apply_config_mutation(PersistMode::Immediate, |cfg| {
+                    cfg.theme.contrast_guard_enabled = enabled;
+                });
+                self.settings_ui
+                    .color_studio
+                    .sync_from_config(self.appearance.panel, &self.config.theme);
+                task
+            }
+            SettingsMessage::SetMinContrastRatio(ratio) => {
+                #[allow(clippy::cast_possible_truncation)]
+                let fallback = WCAG_AA as f32;
+                let clamped = if ratio.is_finite() {
+                    ratio.clamp(MIN_CONFIG_CONTRAST_RATIO, MAX_CONFIG_CONTRAST_RATIO)
+                } else {
+                    fallback
+                };
+                let task = self.apply_config_mutation(PersistMode::Debounced250ms, |cfg| {
+                    cfg.theme.min_contrast_ratio = clamped;
+                });
+                self.settings_ui
+                    .color_studio
+                    .sync_from_config(self.appearance.panel, &self.config.theme);
+                task
+            }
+            SettingsMessage::AutoAdjustCurrentColor => {
+                let target = self.settings_ui.color_studio.target;
+                if target.element() == ColorElement::GraphFill {
+                    return Task::none();
+                }
+                let panel_surface = effective_panel_surface(self.appearance.panel, &self.config);
+                let min_ratio = f64::from(self.config.theme.effective_min_contrast_ratio());
+                let fixed = auto_fix_contrast(
+                    self.settings_ui.color_studio.active_rgba,
+                    panel_surface,
+                    min_ratio,
+                );
+                self.settings_ui
+                    .color_studio
+                    .set_active_rgba_for_stop(fixed);
+                let spec = self.settings_ui.color_studio.build_color_spec();
+                self.apply_config_mutation(PersistMode::Immediate, |cfg| {
+                    write_target_override_spec(&mut cfg.theme, target, Some(spec));
+                    cfg.top_bar.record_recent_hex_color(fixed);
+                })
+            }
+            SettingsMessage::SetThemeBundleName(name) => {
+                self.settings_ui.color_studio.bundle_name = name;
+                Task::none()
+            }
+            SettingsMessage::SetThemeBundleFormat(fmt) => {
+                self.settings_ui.color_studio.bundle_format = fmt;
+                Task::none()
+            }
+            SettingsMessage::SetThemeBundleText(text) => {
+                self.settings_ui.color_studio.bundle_io_text = text;
+                Task::none()
+            }
+            SettingsMessage::ExportThemeBundle => {
+                let name = if self.settings_ui.color_studio.bundle_name.trim().is_empty() {
+                    "Custom Pulse Theme"
+                } else {
+                    self.settings_ui.color_studio.bundle_name.as_str()
+                };
+                match export_theme_text(
+                    name,
+                    &self.config.theme,
+                    self.settings_ui.color_studio.bundle_format,
+                ) {
+                    Ok(text) => {
+                        self.settings_ui.color_studio.bundle_io_text = text;
+                        self.settings_ui.color_studio.bundle_status =
+                            Some(Ok(String::from("Exported theme bundle")));
+                    }
+                    Err(err) => {
+                        self.settings_ui.color_studio.bundle_status = Some(Err(err.to_string()));
+                    }
+                }
+                Task::none()
+            }
+            SettingsMessage::CopyThemeBundle => {
+                if self
+                    .settings_ui
+                    .color_studio
+                    .bundle_io_text
+                    .trim()
+                    .is_empty()
+                {
+                    let name = if self.settings_ui.color_studio.bundle_name.trim().is_empty() {
+                        "Custom Pulse Theme"
+                    } else {
+                        self.settings_ui.color_studio.bundle_name.as_str()
+                    };
+                    match export_theme_text(
+                        name,
+                        &self.config.theme,
+                        self.settings_ui.color_studio.bundle_format,
+                    ) {
+                        Ok(text) => self.settings_ui.color_studio.bundle_io_text = text,
+                        Err(err) => {
+                            self.settings_ui.color_studio.bundle_status =
+                                Some(Err(err.to_string()));
+                            return Task::none();
+                        }
+                    }
+                }
+                let text = self.settings_ui.color_studio.bundle_io_text.clone();
+                cosmic::iced::clipboard::write(text).chain(Task::done(cosmic::Action::App(
+                    Message::Settings(SettingsMessage::ClipboardCopied(String::from(
+                        "Copied theme bundle to clipboard",
+                    ))),
+                )))
+            }
+            SettingsMessage::PasteThemeBundle => cosmic::iced::clipboard::read().map(|opt| {
+                cosmic::Action::App(Message::Settings(
+                    SettingsMessage::ClipboardReadForThemeBundle(opt),
+                ))
+            }),
+            SettingsMessage::ImportThemeBundle => {
+                let raw = self.settings_ui.color_studio.bundle_io_text.clone();
+                match import_theme_text(&raw) {
+                    Ok(imported_theme) => {
+                        let task = self.apply_config_mutation(PersistMode::Immediate, |cfg| {
+                            cfg.theme = imported_theme;
+                        });
+                        self.settings_ui
+                            .color_studio
+                            .sync_from_config(self.appearance.panel, &self.config.theme);
+                        self.settings_ui.color_studio.bundle_status =
+                            Some(Ok(String::from("Imported and applied theme bundle")));
+                        task
+                    }
+                    Err(err) => {
+                        self.settings_ui.color_studio.bundle_status = Some(Err(err.to_string()));
+                        Task::none()
+                    }
+                }
+            }
+
+            // Sensors
+            SettingsMessage::SetSensorSearch(query) => {
+                self.settings_ui.sensor_search = query;
+                Task::none()
+            }
+            SettingsMessage::BeginEditSensorAlias(key, draft) => {
+                self.settings_ui.editing_sensor_alias = Some((key, draft));
+                Task::none()
+            }
+            SettingsMessage::UpdateSensorAliasDraft(draft) => {
+                if let Some((_, ref mut cur)) = self.settings_ui.editing_sensor_alias {
+                    *cur = draft;
+                }
+                Task::none()
+            }
+            SettingsMessage::CommitSensorAlias => {
+                let Some((key, draft)) = self.settings_ui.editing_sensor_alias.take() else {
+                    return Task::none();
+                };
+                let trimmed = draft.trim().to_owned();
+                self.apply_config_mutation(PersistMode::Immediate, |cfg| {
+                    if trimmed.is_empty() {
+                        cfg.sensor_aliases.remove(&key);
+                    } else {
+                        cfg.sensor_aliases.insert(key, trimmed);
+                    }
+                })
+            }
+            SettingsMessage::ClearSensorAlias(key) => {
+                if self
+                    .settings_ui
+                    .editing_sensor_alias
+                    .as_ref()
+                    .is_some_and(|(k, _)| k == &key)
+                {
+                    self.settings_ui.editing_sensor_alias = None;
+                }
+                self.apply_config_mutation(PersistMode::Immediate, |cfg| {
+                    cfg.sensor_aliases.remove(&key);
+                })
+            }
+            SettingsMessage::ToggleSensorHidden(key) => {
+                self.apply_config_mutation(PersistMode::Immediate, |cfg| {
+                    if !cfg.hidden_sensors.remove(&key) {
+                        cfg.hidden_sensors.insert(key);
+                    }
+                })
+            }
+            SettingsMessage::TogglePinSensor { sensor_key, label } => {
+                self.handle_pin_sensor_to_top_bar(sensor_key, &label)
+            }
+            SettingsMessage::ToggleNicHidden(nic) => {
+                self.apply_config_mutation(PersistMode::Immediate, |cfg| {
+                    if !cfg.hidden_nics.remove(&nic) {
+                        cfg.hidden_nics.insert(nic);
+                    }
+                })
+            }
+            SettingsMessage::ToggleShowVirtualNics(show) => {
+                self.apply_config_mutation(PersistMode::Immediate, |cfg| {
+                    cfg.show_virtual_nics = show;
+                })
+            }
+            SettingsMessage::ToggleShowVpnNics(show) => {
+                self.apply_config_mutation(PersistMode::Immediate, |cfg| {
+                    cfg.show_vpn_nics = show;
+                })
+            }
+            SettingsMessage::ToggleRtd3SleepGuard(enabled) => {
+                self.apply_config_mutation(PersistMode::Immediate, |cfg| {
+                    cfg.rtd3_sleep_guard = enabled;
+                })
+            }
+            SettingsMessage::ToggleGpuFdinfo(enabled) => self.handle_toggle_gpu_fdinfo(enabled),
+
+            // Alerts
+            SettingsMessage::ToggleDesktopNotifications(enabled) => {
+                self.apply_config_mutation(PersistMode::Immediate, |cfg| {
+                    cfg.alerts.desktop_notifications = enabled;
+                })
+            }
+            SettingsMessage::SetAlertCooldownSecs(secs) => {
+                let clamped = secs.clamp(MIN_ALERT_COOLDOWN_SECS, MAX_ALERT_COOLDOWN_SECS);
+                self.apply_config_mutation(PersistMode::Debounced250ms, |cfg| {
+                    cfg.alerts.cooldown_secs = clamped;
+                })
+            }
+            SettingsMessage::UpdateAlertRule(target, rule) => {
+                let is_low = matches!(target, AlertRuleTarget::BatteryLow);
+                let sanitized = sanitize_alert_threshold(rule, is_low);
+                let immediate = match &target {
+                    AlertRuleTarget::CpuUsage => {
+                        self.config.alerts.cpu_usage.notify != sanitized.notify
+                    }
+                    AlertRuleTarget::CpuTemp => {
+                        self.config.alerts.cpu_temp_c.notify != sanitized.notify
+                    }
+                    AlertRuleTarget::GpuUsage => {
+                        self.config.alerts.gpu_usage.notify != sanitized.notify
+                    }
+                    AlertRuleTarget::GpuTemp => {
+                        self.config.alerts.gpu_temp_c.notify != sanitized.notify
+                    }
+                    AlertRuleTarget::MemoryUsage => {
+                        self.config.alerts.memory_usage.notify != sanitized.notify
+                    }
+                    AlertRuleTarget::SwapUsage => {
+                        self.config.alerts.swap_usage.notify != sanitized.notify
+                    }
+                    AlertRuleTarget::DiskUsage => {
+                        self.config.alerts.disk_usage.notify != sanitized.notify
+                    }
+                    AlertRuleTarget::BatteryLow => {
+                        self.config.alerts.battery_low.notify != sanitized.notify
+                    }
+                    AlertRuleTarget::Sensor(key) => {
+                        if self.settings_ui.selected_new_sensor_alert_key.as_deref()
+                            == Some(key.as_str())
+                        {
+                            self.settings_ui.selected_new_sensor_alert_key = None;
+                        }
+                        self.config
+                            .alerts
+                            .sensor_overrides
+                            .get(key)
+                            .is_none_or(|prev| prev.notify != sanitized.notify)
+                    }
+                };
+                let mode = if immediate {
+                    PersistMode::Immediate
+                } else {
+                    PersistMode::Debounced250ms
+                };
+                self.apply_config_mutation(mode, move |cfg| match target {
+                    AlertRuleTarget::CpuUsage => cfg.alerts.cpu_usage = sanitized,
+                    AlertRuleTarget::CpuTemp => cfg.alerts.cpu_temp_c = sanitized,
+                    AlertRuleTarget::GpuUsage => cfg.alerts.gpu_usage = sanitized,
+                    AlertRuleTarget::GpuTemp => cfg.alerts.gpu_temp_c = sanitized,
+                    AlertRuleTarget::MemoryUsage => cfg.alerts.memory_usage = sanitized,
+                    AlertRuleTarget::SwapUsage => cfg.alerts.swap_usage = sanitized,
+                    AlertRuleTarget::DiskUsage => cfg.alerts.disk_usage = sanitized,
+                    AlertRuleTarget::BatteryLow => cfg.alerts.battery_low = sanitized,
+                    AlertRuleTarget::Sensor(key) => {
+                        cfg.alerts.sensor_overrides.insert(key, sanitized);
+                    }
+                })
+            }
+            SettingsMessage::SelectNewSensorAlertKey(key) => {
+                self.settings_ui.selected_new_sensor_alert_key = key;
+                Task::none()
+            }
+            SettingsMessage::RemoveSensorAlertRule(key) => {
+                self.apply_config_mutation(PersistMode::Immediate, |cfg| {
+                    cfg.alerts.sensor_overrides.remove(&key);
+                })
+            }
+            SettingsMessage::SendTestAlert => {
+                let event = build_test_alert_event(&self.config);
+                Task::perform(
+                    async move {
+                        dispatch_alert_dbus(event).await.map(|backend| {
+                            format!("Sent test alert via {}", backend.display_name())
+                        })
+                    },
+                    |res| {
+                        cosmic::Action::App(Message::Settings(
+                            SettingsMessage::AlertDispatchFinished(res),
+                        ))
+                    },
+                )
+            }
+            SettingsMessage::AlertDispatchFinished(res) => {
+                self.settings_ui.alert_test_status = Some(res);
+                Task::none()
+            }
+
+            // General
+            SettingsMessage::SetClosedPollMs(ms) => {
+                let clamped = ms.clamp(MIN_POLL_MS, MAX_POLL_MS);
+                self.apply_config_mutation(PersistMode::Debounced250ms, |cfg| {
+                    cfg.closed_poll_ms = clamped;
+                })
+            }
+            SettingsMessage::SetOpenPollMs(ms) => {
+                let clamped = ms.clamp(MIN_POLL_MS, MAX_POLL_MS);
+                self.apply_config_mutation(PersistMode::Debounced250ms, |cfg| {
+                    cfg.open_poll_ms = clamped;
+                })
+            }
+            SettingsMessage::SetSmartCacheSecs(secs) => {
+                let clamped = secs.clamp(MIN_SMART_CACHE_SECS, MAX_SMART_CACHE_SECS);
+                self.apply_config_mutation(PersistMode::Debounced250ms, |cfg| {
+                    cfg.smart_cache_secs = clamped;
+                })
+            }
+            SettingsMessage::SetTempUnit(unit) => {
+                self.apply_config_mutation(PersistMode::Immediate, |cfg| {
+                    cfg.units.temp = unit;
+                })
+            }
+            SettingsMessage::SetSizeStandard(std) => {
+                self.apply_config_mutation(PersistMode::Immediate, |cfg| {
+                    cfg.units.size_standard = std;
+                })
+            }
+            SettingsMessage::SetNetUnit(unit) => {
+                self.apply_config_mutation(PersistMode::Immediate, |cfg| {
+                    cfg.units.net = unit;
+                })
+            }
+            SettingsMessage::SetSystemMonitorDraft(draft) => {
+                self.settings_ui.sysmon_cmd_draft = draft;
+                Task::none()
+            }
+            SettingsMessage::CommitSystemMonitorCommand => {
+                let trimmed = self.settings_ui.sysmon_cmd_draft.trim();
+                if trimmed.contains(['\0', '\n', '\r']) {
+                    self.settings_ui.config_status = Some(Err(String::from(
+                        "System monitor command cannot contain NUL or newline characters",
+                    )));
+                    return Task::none();
+                }
+                let next_val = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+                self.settings_ui.sysmon_cmd_draft = next_val.clone().unwrap_or_default();
+                let task = self.apply_config_mutation(PersistMode::Immediate, |cfg| {
+                    cfg.system_monitor_command = next_val;
+                });
+                self.settings_ui.config_status = Some(Ok(format!(
+                    "System monitor command set to {}",
+                    self.config.effective_system_monitor_command()
+                )));
+                task
+            }
+            SettingsMessage::ExportFullConfig => {
+                match self.config.to_ron_pretty() {
+                    Ok(ron) => {
+                        self.settings_ui.config_export_text = ron;
+                        self.settings_ui.config_status =
+                            Some(Ok(String::from("Exported full v1 RON configuration")));
+                    }
+                    Err(err) => {
+                        self.settings_ui.config_status =
+                            Some(Err(format!("Failed to export configuration: {err}")));
+                    }
+                }
+                Task::none()
+            }
+            SettingsMessage::CopyFullConfig => {
+                if self.settings_ui.config_export_text.is_empty() {
+                    match self.config.to_ron_pretty() {
+                        Ok(ron) => self.settings_ui.config_export_text = ron,
+                        Err(err) => {
+                            self.settings_ui.config_status =
+                                Some(Err(format!("Failed to export configuration: {err}")));
+                            return Task::none();
+                        }
+                    }
+                }
+                let text = self.settings_ui.config_export_text.clone();
+                cosmic::iced::clipboard::write(text).chain(Task::done(cosmic::Action::App(
+                    Message::Settings(SettingsMessage::ClipboardCopied(String::from(
+                        "Copied full RON configuration to clipboard",
+                    ))),
+                )))
+            }
+            SettingsMessage::ArmResetDefaults(armed) => {
+                self.settings_ui.reset_confirm_armed = armed;
+                Task::none()
+            }
+            SettingsMessage::ConfirmResetDefaults => {
+                self.settings_ui.reset_confirm_armed = false;
+                let task = self.apply_config_mutation(PersistMode::Immediate, |cfg| {
+                    *cfg = PulseConfig::default();
+                });
+                self.settings_ui.sysmon_cmd_draft.clear();
+                self.settings_ui.editing_sensor_alias = None;
+                self.settings_ui.expanded_module_idx = None;
+                self.settings_ui.selected_new_sensor_alert_key = None;
+                self.settings_ui
+                    .color_studio
+                    .sync_from_config(self.appearance.panel, &self.config.theme);
+                self.settings_ui.config_status =
+                    Some(Ok(String::from("Reset all Pulse settings to defaults")));
+                task
+            }
         }
     }
 
@@ -608,7 +1538,10 @@ impl PulseApplet {
                 },
                 |update| cosmic::Action::App(Message::ActivationToken(update)),
             ),
-            MonitorLaunchAction::SpawnNow(token) => spawn_system_monitor_task(token.as_deref()),
+            MonitorLaunchAction::SpawnNow(token) => spawn_system_monitor_task(
+                self.config.effective_system_monitor_command(),
+                token.as_deref(),
+            ),
         }
     }
 
@@ -661,7 +1594,12 @@ impl Application for PulseApplet {
     }
 
     fn init(core: Core, _flags: Self::Flags) -> (Self, Task<Self::Message>) {
-        let config = Arc::new(PulseConfig::load());
+        let config_handler = PulseConfig::config_handler().ok();
+        let config = Arc::new(
+            config_handler
+                .as_ref()
+                .map_or_else(PulseConfig::default, PulseConfig::load_from_config),
+        );
         let appearance = ThemeAppearance::from_applet(&core, None);
 
         // Build a deterministic placeholder panel frame immediately so fixed slots
@@ -674,10 +1612,23 @@ impl Application for PulseApplet {
         let mut visual_caches = Vec::with_capacity(config.top_bar.items.len());
         visual_caches.resize_with(config.top_bar.items.len(), canvas::Cache::new);
 
+        let mut color_studio = crate::widgets::color_studio::ColorStudioState::default();
+        color_studio.sync_from_config(appearance.panel, &config.theme);
+        let settings_ui = SettingsState {
+            sysmon_cmd_draft: config.system_monitor_command.clone().unwrap_or_default(),
+            color_studio,
+            ..SettingsState::default()
+        };
+
         let app = Self {
             core,
             nav: PopoverNavState::default(),
             config,
+            config_handler,
+            config_dirty: false,
+            config_save_seq: 0,
+            last_local_save_at: None,
+            allow_disk_persist: true,
             appearance,
             render_generation: 0,
             poller: None,
@@ -689,7 +1640,7 @@ impl Application for PulseApplet {
             popup_history_300s: Vec::new(),
             tab_ui: TabUiState::new(),
             paused: false,
-            settings_focus_top_bar: false,
+            settings_ui,
             token_tx: None,
             monitor_launch_seq: 0,
             pending_monitor_launch: None,
@@ -713,8 +1664,12 @@ impl Application for PulseApplet {
 
     fn on_applet_settings(&mut self) -> Task<Self::Message> {
         self.appearance = ThemeAppearance::from_applet(&self.core, None);
+        self.settings_ui
+            .color_studio
+            .sync_from_config(self.appearance.panel, &self.config.theme);
         self.render_generation = self.render_generation.wrapping_add(1);
         self.sync_visual_cache_count(true);
+        self.rebuild_panel_frame_sync();
         self.overview_caches.clear_all();
         self.tab_ui.caches.clear_all();
         self.sync_schedule(true);
@@ -795,9 +1750,10 @@ impl Application for PulseApplet {
             Message::OpenCustomizeTopBar => self.open_settings_tab(true),
             Message::LaunchSystemMonitor => self.handle_launch_system_monitor(),
             Message::ActivationToken(update) => match self.handle_activation_token_update(update) {
-                TokenUpdateAction::SpawnSystemMonitor(token) => {
-                    spawn_system_monitor_task(token.as_deref())
-                }
+                TokenUpdateAction::SpawnSystemMonitor(token) => spawn_system_monitor_task(
+                    self.config.effective_system_monitor_command(),
+                    token.as_deref(),
+                ),
                 TokenUpdateAction::None => Task::none(),
             },
             Message::ClosePopup => {
@@ -814,10 +1770,7 @@ impl Application for PulseApplet {
                 }
                 Task::none()
             }
-            Message::Bridge(event) => {
-                self.handle_bridge_event(event);
-                Task::none()
-            }
+            Message::Bridge(event) => self.handle_bridge_event(event),
             Message::ConfigChanged(next_config) => {
                 self.handle_config_changed(*next_config);
                 Task::none()
@@ -839,28 +1792,15 @@ impl Application for PulseApplet {
                 self.tab_ui.caches.gpu_vram_bar.clear();
                 Task::none()
             }
-            Message::ToggleGpuFdinfo(enabled) => {
-                self.handle_toggle_gpu_fdinfo(enabled);
-                Task::none()
-            }
+            Message::ToggleGpuFdinfo(enabled) => self.handle_toggle_gpu_fdinfo(enabled),
             Message::PinSensorToTopBar { sensor_key, label } => {
-                self.handle_pin_sensor_to_top_bar(sensor_key, &label);
-                Task::none()
+                self.handle_pin_sensor_to_top_bar(sensor_key, &label)
             }
             Message::RefreshSmart => {
                 self.handle_refresh_smart();
                 Task::none()
             }
-            Message::ToggleShowVirtualNics(show) => {
-                self.tab_ui.show_virtual_nics = show;
-                self.tab_ui.caches.clear_all();
-                Task::none()
-            }
-            Message::ToggleShowVpnNics(show) => {
-                self.tab_ui.show_vpn_nics = show;
-                self.tab_ui.caches.clear_all();
-                Task::none()
-            }
+            Message::Settings(settings_msg) => self.handle_settings_message(settings_msg),
         }
     }
 
@@ -890,11 +1830,14 @@ impl Application for PulseApplet {
             history_60s: &self.popup_history,
             history_300s: &self.popup_history_300s,
             theme_ctx: self.appearance.popup,
+            panel_theme_ctx: self.appearance.panel,
+            panel_frame: &self.panel_frame,
+            visual_caches: &self.visual_caches,
             active_tab: self.nav.active_tab,
             paused: self.paused,
-            settings_focus_top_bar: self.settings_focus_top_bar,
             overview_caches: &self.overview_caches,
             tab_ui: &self.tab_ui,
+            settings_state: &self.settings_ui,
             in_flatpak: crate::sandbox::is_flatpak(),
         })
     }
@@ -1039,10 +1982,11 @@ enum TokenUpdateAction {
     SpawnSystemMonitor(Option<String>),
 }
 
-/// Pure, testable command specification for launching `cosmic-monitor` (native or Flatpak).
+/// Pure, testable command specification for launching the external system monitor
+/// (`cosmic-monitor` or user override) natively or via `flatpak-spawn --host`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SystemMonitorCommandSpec {
-    program: &'static str,
+    program: String,
     args: Vec<String>,
     envs: Vec<(&'static str, String)>,
 }
@@ -1059,6 +2003,30 @@ impl SystemMonitorCommandSpec {
         }
         cmd
     }
+}
+
+fn sanitize_alert_threshold(rule: AlertThreshold, is_low_rule: bool) -> AlertThreshold {
+    let (fallback_warn, fallback_crit) = if is_low_rule {
+        (20.0, 10.0)
+    } else {
+        (75.0, 90.0)
+    };
+    let warn = if rule.warn.is_finite() {
+        rule.warn
+    } else {
+        fallback_warn
+    };
+    let raw_crit = if rule.critical.is_finite() {
+        rule.critical
+    } else {
+        fallback_crit
+    };
+    let critical = if is_low_rule {
+        raw_crit.min(warn)
+    } else {
+        raw_crit.max(warn)
+    };
+    AlertThreshold::new(warn, critical, rule.notify)
 }
 
 fn format_monitor_exec_tag(seq: u64) -> String {
@@ -1078,25 +2046,31 @@ fn matches_pending_monitor_exec(pending: Option<u64>, exec: &str) -> bool {
         .is_some_and(|seq| seq == expected_seq)
 }
 
-/// Builds the Flatpak-aware command specification for launching `cosmic-monitor`.
+/// Builds the Flatpak-aware command specification for launching the configured system monitor
+/// command (splitting whitespace arguments without invoking a shell).
 fn build_system_monitor_command(
+    command_line: &str,
     is_flatpak: bool,
     activation_token: Option<&str>,
 ) -> SystemMonitorCommandSpec {
+    let mut parts = command_line.split_ascii_whitespace();
+    let base_program = parts.next().unwrap_or(SYSTEM_MONITOR_EXEC);
+    let extra_args: Vec<&str> = parts.collect();
     let token = activation_token
         .map(str::trim)
         .filter(|tok| !tok.is_empty());
 
     if is_flatpak {
-        let mut args = Vec::with_capacity(4);
+        let mut args = Vec::with_capacity(4 + extra_args.len());
         args.push(String::from("--host"));
         if let Some(tok) = token {
             args.push(format!("--env=XDG_ACTIVATION_TOKEN={tok}"));
             args.push(format!("--env=DESKTOP_STARTUP_ID={tok}"));
         }
-        args.push(String::from(SYSTEM_MONITOR_EXEC));
+        args.push(base_program.to_owned());
+        args.extend(extra_args.into_iter().map(str::to_owned));
         SystemMonitorCommandSpec {
-            program: FLATPAK_SPAWN_EXEC,
+            program: String::from(FLATPAK_SPAWN_EXEC),
             args,
             envs: Vec::new(),
         }
@@ -1107,17 +2081,17 @@ fn build_system_monitor_command(
             envs.push(("DESKTOP_STARTUP_ID", tok.to_owned()));
         }
         SystemMonitorCommandSpec {
-            program: SYSTEM_MONITOR_EXEC,
-            args: Vec::new(),
+            program: base_program.to_owned(),
+            args: extra_args.into_iter().map(str::to_owned).collect(),
             envs,
         }
     }
 }
 
-/// Spawns `cosmic-monitor` (or `flatpak-spawn --host ... cosmic-monitor`) on the existing
+/// Spawns the configured system monitor (or `flatpak-spawn --host ...`) on the existing
 /// Tokio runtime and reaps the child cleanly with zero zombies and zero extra OS threads.
-fn spawn_system_monitor_task(token: Option<&str>) -> Task<Message> {
-    let spec = build_system_monitor_command(crate::sandbox::is_flatpak(), token);
+fn spawn_system_monitor_task(command_line: &str, token: Option<&str>) -> Task<Message> {
+    let spec = build_system_monitor_command(command_line, crate::sandbox::is_flatpak(), token);
     cosmic::iced::Task::future(async move {
         let mut cmd = spec.into_std_command();
         if let Ok(child) = cmd.spawn() {
@@ -1563,10 +2537,23 @@ mod tests {
         let (panel_frame, _, _) =
             build_panel_frame(&empty_snap, &empty_ring, &config, appearance.panel, 0);
 
+        let mut color_studio = crate::widgets::color_studio::ColorStudioState::default();
+        color_studio.sync_from_config(appearance.panel, &config.theme);
+        let settings_ui = SettingsState {
+            sysmon_cmd_draft: config.system_monitor_command.clone().unwrap_or_default(),
+            color_studio,
+            ..SettingsState::default()
+        };
+
         PulseApplet {
             core: Core::default(),
             nav: PopoverNavState::default(),
             config,
+            config_handler: None,
+            config_dirty: false,
+            config_save_seq: 0,
+            last_local_save_at: None,
+            allow_disk_persist: false,
             appearance,
             render_generation: 0,
             poller: None,
@@ -1578,7 +2565,7 @@ mod tests {
             popup_history_300s: Vec::new(),
             tab_ui: TabUiState::new(),
             paused: false,
-            settings_focus_top_bar: false,
+            settings_ui,
             token_tx: None,
             monitor_launch_seq: 0,
             pending_monitor_launch: None,
@@ -1612,17 +2599,18 @@ mod tests {
         assert!(crate::sandbox::detect_flatpak(false, true));
 
         // Native without token.
-        let native_no_tok = build_system_monitor_command(false, None);
+        let native_no_tok = build_system_monitor_command("cosmic-monitor", false, None);
         assert_eq!(native_no_tok.program, "cosmic-monitor");
         assert_eq!(native_no_tok.args, Vec::<String>::new());
         assert_eq!(native_no_tok.envs, Vec::<(&str, String)>::new());
 
         // Native with blank/whitespace token treats token as absent.
-        let native_blank = build_system_monitor_command(false, Some("   "));
+        let native_blank = build_system_monitor_command("cosmic-monitor", false, Some("   "));
         assert_eq!(native_blank.envs, Vec::<(&str, String)>::new());
 
         // Native with valid XDG activation token sets both env vars.
-        let native_with_tok = build_system_monitor_command(false, Some("xdg-token-42"));
+        let native_with_tok =
+            build_system_monitor_command("cosmic-monitor", false, Some("xdg-token-42"));
         assert_eq!(native_with_tok.program, "cosmic-monitor");
         assert_eq!(native_with_tok.args, Vec::<String>::new());
         assert_eq!(
@@ -1634,13 +2622,14 @@ mod tests {
         );
 
         // Flatpak without token spawns via `flatpak-spawn --host cosmic-monitor`.
-        let flatpak_no_tok = build_system_monitor_command(true, None);
+        let flatpak_no_tok = build_system_monitor_command("cosmic-monitor", true, None);
         assert_eq!(flatpak_no_tok.program, "flatpak-spawn");
         assert_eq!(flatpak_no_tok.args, vec!["--host", "cosmic-monitor"]);
         assert_eq!(flatpak_no_tok.envs, Vec::<(&str, String)>::new());
 
         // Flatpak with token forwards both env vars via `--env=...` before `cosmic-monitor`.
-        let flatpak_with_tok = build_system_monitor_command(true, Some("xdg-token-99"));
+        let flatpak_with_tok =
+            build_system_monitor_command("cosmic-monitor", true, Some("xdg-token-99"));
         assert_eq!(flatpak_with_tok.program, "flatpak-spawn");
         assert_eq!(
             flatpak_with_tok.args,
@@ -1652,6 +2641,25 @@ mod tests {
             ]
         );
         assert_eq!(flatpak_with_tok.envs, Vec::<(&str, String)>::new());
+
+        // Custom command override splits ASCII whitespace arguments cleanly (never `sh -c`).
+        let custom_native =
+            build_system_monitor_command("  btop   --utf-force  --preset 1 ", false, None);
+        assert_eq!(custom_native.program, "btop");
+        assert_eq!(custom_native.args, vec!["--utf-force", "--preset", "1"]);
+
+        let custom_flatpak = build_system_monitor_command("htop --tree", true, Some("tok-7"));
+        assert_eq!(custom_flatpak.program, "flatpak-spawn");
+        assert_eq!(
+            custom_flatpak.args,
+            vec![
+                "--host",
+                "--env=XDG_ACTIVATION_TOKEN=tok-7",
+                "--env=DESKTOP_STARTUP_ID=tok-7",
+                "htop",
+                "--tree",
+            ]
+        );
     }
 
     #[test]
@@ -1803,11 +2811,13 @@ mod tests {
             Some("0000:02:00.0")
         );
 
-        let _ = applet.update(Message::ToggleShowVirtualNics(true));
-        assert!(applet.tab_ui.show_virtual_nics);
+        let _ = applet.update(Message::Settings(SettingsMessage::ToggleShowVirtualNics(
+            true,
+        )));
+        assert!(applet.config.show_virtual_nics);
 
-        let _ = applet.update(Message::ToggleShowVpnNics(false));
-        assert!(!applet.tab_ui.show_vpn_nics);
+        let _ = applet.update(Message::Settings(SettingsMessage::ToggleShowVpnNics(false)));
+        assert!(!applet.config.show_vpn_nics);
 
         // Bridge frame populates 300s history, per-disk/NIC rolling histories, and clears smart_refreshing.
         applet.tab_ui.smart_refreshing = true;
@@ -1829,7 +2839,7 @@ mod tests {
                 ..Default::default()
             });
         let pt = HistoryPoint::from_snapshot(&snap);
-        applet.handle_bridge_event(BridgeEvent::Frame {
+        let _ = applet.handle_bridge_event(BridgeEvent::Frame {
             panel: applet.panel_frame.clone(),
             dirty_visuals: crate::model::DirtyVisualMask::NONE,
             popup_snapshot: Some(Box::new(snap)),
@@ -1867,7 +2877,7 @@ mod tests {
         applet.tab_ui.smart_last_refreshed_at = None;
         let mut stale_panel = applet.panel_frame.clone();
         stale_panel.generation = 6;
-        applet.handle_bridge_event(BridgeEvent::Frame {
+        let _ = applet.handle_bridge_event(BridgeEvent::Frame {
             panel: stale_panel,
             dirty_visuals: crate::model::DirtyVisualMask::NONE,
             popup_snapshot: None,
@@ -1878,5 +2888,193 @@ mod tests {
         });
         assert!(!applet.tab_ui.smart_refreshing);
         assert!(applet.tab_ui.smart_last_refreshed_at.is_some());
+    }
+
+    #[test]
+    fn live_config_mutation_rebuilds_panel_frame_caches_and_poll_plan_immediately() {
+        let mut applet = test_applet();
+        applet.sync_visual_cache_count(false);
+        assert_eq!(applet.panel_frame.entries.len(), applet.visual_caches.len());
+
+        let initial_gen = applet.render_generation;
+        let initial_items = applet.config.top_bar.items.len();
+
+        // Apply Minimalist preset -> shrinks items, bumps generation, rebuilds `panel_frame` &
+        // `visual_caches` synchronously in lockstep.
+        let _ = applet.update(Message::Settings(SettingsMessage::ApplyPreset(
+            pulse_config::LayoutPreset::Minimalist,
+        )));
+        assert_eq!(
+            applet.config.top_bar.items.len(),
+            pulse_config::LayoutPreset::Minimalist.items().len()
+        );
+        assert_ne!(applet.config.top_bar.items.len(), initial_items);
+        assert_eq!(applet.panel_frame.entries.len(), applet.visual_caches.len());
+        assert_eq!(applet.panel_frame.generation, applet.render_generation);
+        assert!(applet.render_generation > initial_gen);
+        assert!(!applet.config_dirty);
+        assert!(applet.last_local_save_at.is_some());
+
+        // MoveItemUp / MoveItemDown tracks `expanded_module_idx` across swaps.
+        let _ = applet.update(Message::Settings(SettingsMessage::ToggleExpandItem(0)));
+        assert_eq!(applet.settings_ui.expanded_module_idx, Some(0));
+        let _ = applet.update(Message::Settings(SettingsMessage::MoveItemDown(0)));
+        assert_eq!(applet.settings_ui.expanded_module_idx, Some(1));
+        let _ = applet.update(Message::Settings(SettingsMessage::MoveItemUp(1)));
+        assert_eq!(applet.settings_ui.expanded_module_idx, Some(0));
+        let _ = applet.update(Message::Settings(SettingsMessage::RemoveItem(0)));
+        assert_eq!(applet.settings_ui.expanded_module_idx, None);
+        assert_eq!(applet.panel_frame.entries.len(), applet.visual_caches.len());
+    }
+
+    #[test]
+    fn debounce_coalesces_ticks_suppresses_watch_echo_and_flushes_on_popup_close() {
+        let mut applet = test_applet();
+        let popup_id = window::Id::unique();
+        applet.nav.on_opened(popup_id, TabId::Settings, None);
+
+        // Two rapid slider mutations produce increasing save sequence numbers.
+        let _ = applet.update(Message::Settings(SettingsMessage::SetPillRadius(12.0)));
+        let seq1 = applet.config_save_seq;
+        assert!(applet.config_dirty);
+        assert!((applet.config.top_bar.pill_radius - 12.0).abs() < f32::EPSILON);
+
+        let _ = applet.update(Message::Settings(SettingsMessage::SetPillRadius(16.0)));
+        let seq2 = applet.config_save_seq;
+        assert!(seq2 > seq1);
+        assert!(applet.config_dirty);
+
+        // Stale tick `seq1` MUST NOT clear `config_dirty`.
+        let _ = applet.update(Message::Settings(SettingsMessage::DebouncedSaveTick(seq1)));
+        assert!(applet.config_dirty);
+
+        // While `config_dirty == true`, `watch_config` echo MUST be suppressed.
+        let stale_external = PulseConfig::default();
+        applet.handle_config_changed(stale_external.clone());
+        assert!((applet.config.top_bar.pill_radius - 16.0).abs() < f32::EPSILON);
+
+        // Populate transient buffers, then close popover: `finish_popup_close` flushes
+        // dirty config AND clears transient buffers.
+        applet.settings_ui.config_export_text = String::from("(large: 1)");
+        applet.settings_ui.color_studio.bundle_io_text = String::from("(bundle: 1)");
+        applet.settings_ui.reset_confirm_armed = true;
+        applet.nav.clear_closed();
+        applet.finish_popup_close();
+        assert!(!applet.config_dirty);
+        assert!(applet.last_local_save_at.is_some());
+        assert_eq!(applet.settings_ui.config_export_text, "");
+        assert_eq!(applet.settings_ui.color_studio.bundle_io_text, "");
+        assert!(!applet.settings_ui.reset_confirm_armed);
+
+        // Within 500ms of `last_local_save_at`, `watch_config` echo MUST still be suppressed.
+        applet.handle_config_changed(stale_external);
+        assert!((applet.config.top_bar.pill_radius - 16.0).abs() < f32::EPSILON);
+
+        // Once outside the 500ms echo window, an external config update applies and re-syncs drafts.
+        applet.last_local_save_at = Instant::now().checked_sub(Duration::from_secs(1));
+        let mut external = PulseConfig {
+            system_monitor_command: Some(String::from("btop")),
+            ..PulseConfig::default()
+        };
+        external.theme.palette = pulse_config::PaletteId::Dracula;
+        applet.handle_config_changed(external);
+        assert_eq!(applet.settings_ui.sysmon_cmd_draft, "btop");
+        assert_eq!(
+            applet.config.theme.palette,
+            pulse_config::PaletteId::Dracula
+        );
+    }
+
+    #[test]
+    fn settings_tab_expands_poll_plan_by_active_section_only_when_open() {
+        let mut applet = test_applet();
+        applet.config = Arc::new(PulseConfig {
+            top_bar: pulse_config::TopBarConfig {
+                items: pulse_config::LayoutPreset::Minimalist.items(),
+                ..Default::default()
+            },
+            ..PulseConfig::default()
+        });
+
+        let closed_plan = applet.effective_poll_plan(false, None);
+        assert!(!closed_plan.mask.contains(PollMask::HWMON_SLOW));
+        assert!(!closed_plan.mask.contains(PollMask::NETWORK_IO));
+        assert_eq!(closed_plan.coretemp_mode, CoretempMode::PackageOnly);
+
+        // TopBar without sensor picker keeps Minimalist mask.
+        applet.settings_ui.active_tab = SettingsTab::TopBar;
+        applet.settings_ui.show_add_sensor_picker = false;
+        let top_bar_plan = applet.effective_poll_plan(true, Some(TabId::Settings));
+        assert!(!top_bar_plan.mask.contains(PollMask::HWMON_SLOW));
+
+        // TopBar with sensor picker expands HWMON_SLOW + AllCores.
+        applet.settings_ui.show_add_sensor_picker = true;
+        let picker_plan = applet.effective_poll_plan(true, Some(TabId::Settings));
+        assert!(picker_plan.mask.contains(PollMask::HWMON_SLOW));
+        assert_eq!(picker_plan.coretemp_mode, CoretempMode::AllCores);
+
+        // Sensors section expands HWMON_SLOW + NETWORK_IO + AllCores.
+        applet.settings_ui.active_tab = SettingsTab::Sensors;
+        let sensors_plan = applet.effective_poll_plan(true, Some(TabId::Settings));
+        assert!(
+            sensors_plan
+                .mask
+                .contains(PollMask::HWMON_SLOW | PollMask::NETWORK_IO)
+        );
+        assert_eq!(sensors_plan.coretemp_mode, CoretempMode::AllCores);
+
+        // Alerts section expands HWMON_SLOW.
+        applet.settings_ui.active_tab = SettingsTab::Alerts;
+        let alerts_plan = applet.effective_poll_plan(true, Some(TabId::Settings));
+        assert!(alerts_plan.mask.contains(PollMask::HWMON_SLOW));
+
+        // General section does not spuriously expand slow hwmon.
+        applet.settings_ui.active_tab = SettingsTab::General;
+        let general_plan = applet.effective_poll_plan(true, Some(TabId::Settings));
+        assert!(!general_plan.mask.contains(PollMask::HWMON_SLOW));
+    }
+
+    #[test]
+    fn color_studio_mru_records_only_on_explicit_commit_and_sysmon_draft_commits() {
+        let mut applet = test_applet();
+        let drag_color = Rgba8::rgb(0x11, 0x22, 0x33);
+        let (h, s, v, a) = drag_color.to_hsva();
+
+        // Slider drag updates theme live (debounced) WITHOUT recording MRU.
+        let _ = applet.update(Message::Settings(SettingsMessage::SetEditorHsva(
+            h, s, v, a,
+        )));
+        assert_eq!(applet.config.top_bar.recent_hex_colors, [] as [Rgba8; 0]);
+
+        // Explicit swatch pick or hex commit records into MRU.
+        let swatch = Rgba8::rgb(0x2D, 0xD4, 0xBF);
+        let _ = applet.update(Message::Settings(SettingsMessage::PickSwatch(swatch)));
+        assert_eq!(applet.config.top_bar.recent_hex_colors, vec![swatch]);
+
+        let _ = applet.update(Message::Settings(SettingsMessage::SetEditorHexInput(
+            String::from("#FF8800"),
+        )));
+        let _ = applet.update(Message::Settings(SettingsMessage::CommitEditorHex));
+        assert_eq!(
+            applet.config.top_bar.recent_hex_colors,
+            vec![Rgba8::rgb(0xFF, 0x88, 0x00), swatch]
+        );
+
+        // System monitor draft commits & resets cleanly.
+        let _ = applet.update(Message::Settings(SettingsMessage::SetSystemMonitorDraft(
+            String::from("  htop --tree "),
+        )));
+        let _ = applet.update(Message::Settings(
+            SettingsMessage::CommitSystemMonitorCommand,
+        ));
+        assert_eq!(
+            applet.config.system_monitor_command.as_deref(),
+            Some("htop --tree")
+        );
+        assert_eq!(applet.settings_ui.sysmon_cmd_draft, "htop --tree");
+
+        let _ = applet.update(Message::Settings(SettingsMessage::ConfirmResetDefaults));
+        assert!(applet.config.system_monitor_command.is_none());
+        assert_eq!(applet.settings_ui.sysmon_cmd_draft, "");
     }
 }

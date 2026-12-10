@@ -14,12 +14,13 @@ use std::fmt::Write as _;
 use cosmic::iced::alignment::{Horizontal, Vertical};
 use cosmic::iced::widget::{
     canvas,
+    scrollable::{Direction, Scrollbar},
     text::{LineHeight, Wrapping},
 };
 use cosmic::iced::{Alignment, Background, Border, Color, Length, Padding};
 use cosmic::{Core, Element, font, theme, widget};
 use pulse_config::{
-    ClickBehavior, PillContainerStyle, PulseConfig, Rgba8, SeparatorStyle, TabId,
+    ClickBehavior, PillContainerStyle, PulseConfig, Rgba8, SeparatorStyle, TabId, ThemeContext,
     estimate_slot_width_px,
 };
 
@@ -31,6 +32,9 @@ use crate::visuals::{micro_visual, rgba8_to_color, visual_dimensions};
 /// Horizontal border allowance (1px left + 1px right) added to each pill's fixed slot so
 /// active/individual borders never squeeze inner visuals (e.g. `MicroRingsOnly`) or text.
 const PILL_BORDER_ALLOWANCE_PX: f32 = 2.0;
+
+/// Maximum logical pixel width of the inline top-bar preview strip inside the 440 px popover.
+const PREVIEW_MAX_WIDTH_PX: f32 = 416.0;
 
 /// Conservative upper-bound monospace glyph advance ratio (`advance_px / font_size_px`) used to
 /// keep vertical panel readouts strictly inside narrow side-panel widths without clip-mask thrash.
@@ -538,6 +542,94 @@ fn compact_verbose_units(raw: &str, max_chars: usize) -> PanelStr {
     PanelStr::from_str_trunc(raw)
 }
 
+/// Renders an inert, horizontally scrollable miniature preview of the user's configured
+/// horizontal COSMIC top bar over their active panel backdrop (`panel_theme_ctx.bg_base`).
+///
+/// Every pill button in the preview is inert (never closes the popover or switches tabs).
+/// When all pills are disabled or hidden, renders a compact fallback Pulse icon + label so
+/// the preview strip is never blank.
+pub(crate) fn view_top_bar_preview<'a, M: Clone + 'static>(
+    frame: &'a PanelFrame,
+    caches: &'a [canvas::Cache],
+    config: &'a PulseConfig,
+    panel_theme_ctx: ThemeContext,
+    on_noop: M,
+) -> Element<'a, M> {
+    let _ = on_noop;
+    let visible_indices = collect_visible_entries(&frame.entries);
+
+    let strip_inner: Element<'a, M> = if visible_indices.is_empty() {
+        let icon_color = panel_theme_ctx.accent;
+        let text_color = rgba8_to_color(panel_theme_ctx.on_bg);
+        widget::container(
+            widget::row::with_capacity(2)
+                .align_y(Alignment::Center)
+                .spacing(6)
+                .push(tinted_icon(PulseIcon::Pulse, icon_color, 16.0))
+                .push(
+                    widget::text::caption("Pulse (all pills hidden)")
+                        .size(11.5)
+                        .wrapping(Wrapping::None)
+                        .class(theme::Text::Color(text_color)),
+                ),
+        )
+        .height(Length::Fixed(36.0))
+        .padding([0, 8])
+        .align_y(Vertical::Center)
+        .into()
+    } else {
+        render_horizontal_bar_inner(
+            config,
+            frame,
+            &visible_indices,
+            caches,
+            None,
+            false,
+            16.0,
+            36.0,
+            |_, _| None,
+        )
+    };
+
+    let scroller = widget::scrollable(
+        widget::container(strip_inner)
+            .padding([4, 6])
+            .align_y(Vertical::Center),
+    )
+    .direction(Direction::Horizontal(
+        Scrollbar::new().width(4).scroller_width(4).spacing(2),
+    ))
+    .width(Length::Shrink)
+    .height(Length::Shrink);
+
+    let bg_color = rgba8_to_color(panel_theme_ctx.bg_base);
+    let border_base = rgba8_to_color(panel_theme_ctx.on_bg);
+    let border_color = Color {
+        a: if panel_theme_ctx.is_dark { 0.20 } else { 0.16 },
+        ..border_base
+    };
+
+    widget::container(scroller)
+        .width(Length::Fill)
+        .max_width(PREVIEW_MAX_WIDTH_PX)
+        .align_x(Horizontal::Center)
+        .align_y(Vertical::Center)
+        .padding([2, 2])
+        .class(theme::Container::custom(move |_| {
+            cosmic::iced::widget::container::Style {
+                background: Some(Background::Color(bg_color)),
+                border: Border {
+                    color: border_color,
+                    width: 1.0,
+                    radius: 8.0.into(),
+                },
+                snap: true,
+                ..Default::default()
+            }
+        }))
+        .into()
+}
+
 /// Renders the entire Pulse panel bar wrapped in `core.applet.autosize_window(...)`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn view_top_bar<'a, Message: Clone + 'static>(
@@ -671,6 +763,31 @@ fn render_horizontal_bar<'a, Message: Clone + 'static>(
     panel_height: f32,
     on_pill_click: impl Fn(usize, TabId) -> Message + Copy + 'static,
 ) -> Element<'a, Message> {
+    render_horizontal_bar_inner(
+        config,
+        frame,
+        visible_indices,
+        visual_caches,
+        active_pill,
+        popup_open,
+        suggested_icon_px,
+        panel_height,
+        move |idx, tab| Some(on_pill_click(idx, tab)),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_horizontal_bar_inner<'a, Message: Clone + 'static>(
+    config: &'a PulseConfig,
+    frame: &'a PanelFrame,
+    visible_indices: &[usize],
+    visual_caches: &'a [canvas::Cache],
+    active_pill: Option<usize>,
+    popup_open: bool,
+    suggested_icon_px: f32,
+    panel_height: f32,
+    on_pill_click: impl Fn(usize, TabId) -> Option<Message> + Copy + 'static,
+) -> Element<'a, Message> {
     let top_bar = &config.top_bar;
     let style = top_bar.container_style;
     let scale = top_bar.font_scale.scale_factor();
@@ -796,7 +913,7 @@ fn render_horizontal_pill<'a, Message: Clone + 'static>(
     stacked_font_px: f32,
     is_active: bool,
     a11y_description: &'static str,
-    on_press: Message,
+    on_press: Option<Message>,
 ) -> Element<'a, Message> {
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let gap = (4.0 * scale).round().max(2.0) as u16;
@@ -856,22 +973,24 @@ fn render_horizontal_pill<'a, Message: Clone + 'static>(
         PillContainerStyle::Borderless => 6.0,
     };
 
-    widget::button::custom(centered)
+    let mut btn = widget::button::custom(centered)
         .name(pill.a11y_summary.as_str())
         .description(a11y_description)
         .selected(is_active)
         .width(Length::Fixed(slot_w))
         .height(Length::Fixed(pill_height))
         .padding(Padding::from([0, item_padding]))
-        .on_press(on_press)
         .class(pill_button_class(
             container_style,
             pill_bg,
             pill_border,
             inner_radius,
             is_active,
-        ))
-        .into()
+        ));
+    if let Some(msg) = on_press {
+        btn = btn.on_press(msg);
+    }
+    btn.into()
 }
 
 fn render_segments<'a, Message: 'a>(
@@ -1619,5 +1738,72 @@ mod tests {
             pro_h > min_h,
             "4-pill PerformancePro vertical bar ({pro_h}px) should be taller than 2-pill Minimalist ({min_h}px)"
         );
+    }
+
+    #[test]
+    fn disabled_pills_in_frame_collapse_separators_and_preview_renders_fallback() {
+        let snap = SystemSnapshot::default();
+        let ring = RingBuffer::new_60s();
+
+        let mut cfg = PulseConfig::default();
+        cfg.top_bar.apply_preset(LayoutPreset::Minimalist);
+        // Disable CPU, leaving only Separator::Dot and Memory -> leading dot collapses.
+        cfg.top_bar.items[0].set_enabled(false);
+        let cfg_arc = Arc::new(cfg);
+        let (partial_frame, _, _) =
+            build_panel_frame(&snap, &ring, &cfg_arc, ThemeContext::cosmic_dark(), 1);
+        let visible_partial = collect_visible_entries(&partial_frame.entries);
+        assert_eq!(visible_partial, vec![2]);
+
+        // Preview renders cleanly with enabled pills.
+        let caches: Vec<canvas::Cache> = (0..cfg_arc.top_bar.items.len())
+            .map(|_| canvas::Cache::new())
+            .collect();
+        let _preview_partial = view_top_bar_preview(
+            &partial_frame,
+            &caches,
+            &cfg_arc,
+            ThemeContext::cosmic_dark(),
+            (),
+        );
+
+        // Disable all pills -> visible_entries is empty and preview uses fallback Pulse badge.
+        let mut disabled_cfg = (*cfg_arc).clone();
+        for item in &mut disabled_cfg.top_bar.items {
+            item.set_enabled(false);
+        }
+        let disabled_arc = Arc::new(disabled_cfg);
+        let (empty_frame, _, _) =
+            build_panel_frame(&snap, &ring, &disabled_arc, ThemeContext::cosmic_light(), 2);
+        assert_eq!(
+            collect_visible_entries(&empty_frame.entries),
+            Vec::<usize>::new()
+        );
+        assert_eq!(visible_horizontal_bar_width_px(&empty_frame), 0.0);
+
+        let _preview_fallback = view_top_bar_preview(
+            &empty_frame,
+            &caches,
+            &disabled_arc,
+            ThemeContext::cosmic_light(),
+            (),
+        );
+    }
+
+    #[test]
+    fn preview_renders_wide_power_bar_without_panicking() {
+        let snap = SystemSnapshot::default();
+        let ring = RingBuffer::new_60s();
+        let mut cfg = PulseConfig::default();
+        cfg.top_bar.apply_preset(LayoutPreset::PowerBar);
+        let cfg_arc = Arc::new(cfg);
+        let (frame, _, _) =
+            build_panel_frame(&snap, &ring, &cfg_arc, ThemeContext::cosmic_dark(), 1);
+        let caches: Vec<canvas::Cache> = (0..cfg_arc.top_bar.items.len())
+            .map(|_| canvas::Cache::new())
+            .collect();
+        assert!(visible_horizontal_bar_width_px(&frame) > PREVIEW_MAX_WIDTH_PX);
+        let _wide_preview =
+            view_top_bar_preview(&frame, &caches, &cfg_arc, ThemeContext::cosmic_dark(), ());
     }
 }

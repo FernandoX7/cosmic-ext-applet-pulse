@@ -32,10 +32,14 @@ use pulse_telemetry::{
     StorageCollector, SystemSnapshot, TelemetryEngine, WifiInfo,
 };
 
+use crate::alerts::{AlertEvaluator, AlertEvent};
 use crate::model::{
     DirtyVisualMask, PanelFrame, PanelRenderKey, VisualRenderKey, build_panel_frame,
     diff_visual_keys,
 };
+
+/// Maximum number of buffered alert events retained across UI channel backpressure.
+const MAX_PENDING_ALERTS: usize = 32;
 
 /// Cold-Tier D-Bus mask bits serviced lazily on Tokio when active.
 const COLD_DBUS_MASK: PollMask = PollMask::STORAGE_SMART
@@ -160,6 +164,8 @@ impl PollerHandle {
 pub(crate) enum BridgeEvent {
     /// Emitted once on startup with the command handle for dynamic reconfiguration.
     Ready(PollerHandle),
+    /// Emitted when threshold alerts trigger (even while the popover is closed and panel visuals are unchanged).
+    Alerts(Vec<AlertEvent>),
     /// Emitted ONLY when the panel is dirty or the popover is open.
     Frame {
         panel: PanelFrame,
@@ -397,6 +403,8 @@ fn run_poller_loop(
     let mut gate = DirtyGateState::new();
     let mut cold_poke = ColdPokeState::default();
     let mut pending_smart = PendingSmartFlags::default();
+    let mut alert_evaluator = AlertEvaluator::new();
+    let mut pending_alerts: Vec<AlertEvent> = Vec::new();
 
     // Block cleanly until `PulseApplet::update(BridgeEvent::Ready)` delivers the actual
     // loaded `PulseConfig` schedule before Sweep #1. Never speculatively sweep a default
@@ -443,6 +451,17 @@ fn run_poller_loop(
         engine.set_gpu_tab_active(schedule.popover_open && schedule.active_tab == Some(TabId::Gpu));
         let _ = engine.sweep(schedule.poll_plan.mask);
         sweeps_completed = sweeps_completed.saturating_add(1);
+
+        if !evaluate_and_flush_alerts(
+            &mut alert_evaluator,
+            &mut pending_alerts,
+            engine.latest(),
+            &schedule.config,
+            Instant::now(),
+            event_tx,
+        ) {
+            break;
+        }
 
         if !emit_prepared_frame(&mut gate, &engine, &schedule, &mut pending_smart, event_tx) {
             break;
@@ -493,6 +512,59 @@ fn run_poller_loop(
             }
         }
     }
+}
+
+/// Evaluates alert thresholds against the latest sweep and flushes buffered alerts
+/// to the UI channel, retaining unsent alerts across `TrySendError::Full` backpressure.
+///
+/// Returns `false` if the UI event channel has closed.
+fn evaluate_and_flush_alerts(
+    evaluator: &mut AlertEvaluator,
+    pending_alerts: &mut Vec<AlertEvent>,
+    snap: &SystemSnapshot,
+    config: &PulseConfig,
+    now: Instant,
+    event_tx: &tokio::sync::mpsc::Sender<BridgeEvent>,
+) -> bool {
+    if config.alerts.desktop_notifications {
+        let newly_triggered = evaluator.evaluate(snap, config, now);
+        append_bounded_alerts(pending_alerts, newly_triggered);
+    } else {
+        evaluator.reset();
+        pending_alerts.clear();
+    }
+
+    if pending_alerts.is_empty() {
+        return true;
+    }
+
+    let batch = std::mem::take(pending_alerts);
+    match event_tx.try_send(BridgeEvent::Alerts(batch)) {
+        Ok(()) => true,
+        Err(tokio::sync::mpsc::error::TrySendError::Full(BridgeEvent::Alerts(unsent))) => {
+            *pending_alerts = unsent;
+            true
+        }
+        Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => unreachable!(),
+        Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => false,
+    }
+}
+
+fn append_bounded_alerts(pending: &mut Vec<AlertEvent>, newly_triggered: Vec<AlertEvent>) {
+    if newly_triggered.is_empty() {
+        return;
+    }
+    if newly_triggered.len() >= MAX_PENDING_ALERTS {
+        pending.clear();
+        let skip = newly_triggered.len() - MAX_PENDING_ALERTS;
+        pending.extend(newly_triggered.into_iter().skip(skip));
+        return;
+    }
+    let total = pending.len() + newly_triggered.len();
+    if total > MAX_PENDING_ALERTS {
+        pending.drain(..(total - MAX_PENDING_ALERTS));
+    }
+    pending.extend(newly_triggered);
 }
 
 /// Attempts to emit a prepared frame and settles one-shot SMART notification flags.
@@ -1108,5 +1180,137 @@ mod tests {
         assert!(!handle.force_refresh_smart()); // channel full (cap 1)
         drop(cold_rx);
         assert!(!handle.force_refresh_smart()); // channel closed
+    }
+
+    #[test]
+    fn closed_state_alerts_deliver_independently_of_dirty_gate_and_survive_backpressure() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut engine = TelemetryEngine::with_roots(dir.path(), dir.path());
+        let mut gate = DirtyGateState::new();
+        let mut schedule = PollerSchedule::default();
+
+        // Stabilize closed panel key so `gate.prepare` returns `None`.
+        let (event_tx, mut event_rx) = tokio::sync::mpsc::channel::<BridgeEvent>(2);
+        for _ in 0..22 {
+            let _ = engine.sweep(schedule.poll_plan.mask);
+            assert!(emit_prepared_frame(
+                &mut gate,
+                &engine,
+                &schedule,
+                &mut PendingSmartFlags::default(),
+                &event_tx
+            ));
+            while event_rx.try_recv().is_ok() {}
+        }
+        assert!(
+            gate.prepare(&engine, &schedule, PendingSmartFlags::default())
+                .is_none()
+        );
+
+        let mut cfg = (*schedule.config).clone();
+        cfg.alerts.desktop_notifications = true;
+        cfg.alerts.cooldown_secs = 60;
+        cfg.alerts.memory_usage = pulse_config::AlertThreshold::new(75.0, 90.0, true);
+        schedule.config = Arc::new(cfg);
+
+        let mut evaluator = AlertEvaluator::new();
+        let mut pending_alerts = Vec::new();
+        let mut alert_snap = SystemSnapshot::default();
+        alert_snap.memory.total_kib = 32_000_000;
+        alert_snap.memory.usage_percent = 84.0;
+
+        // Fill channel (capacity 2) to trigger `TrySendError::Full` backpressure.
+        let t0 = Instant::now();
+        let _ = event_tx.try_send(BridgeEvent::Ready(PollerHandle {
+            cmd_tx: mpsc::channel().0,
+            cold_tx: tokio::sync::mpsc::channel(1).0,
+        }));
+        let _ = event_tx.try_send(BridgeEvent::Ready(PollerHandle {
+            cmd_tx: mpsc::channel().0,
+            cold_tx: tokio::sync::mpsc::channel(1).0,
+        }));
+
+        assert!(evaluate_and_flush_alerts(
+            &mut evaluator,
+            &mut pending_alerts,
+            &alert_snap,
+            &schedule.config,
+            t0,
+            &event_tx,
+        ));
+        assert_eq!(
+            pending_alerts.len(),
+            1,
+            "alerts must be retained across TrySendError::Full"
+        );
+
+        // Drain channel; next closed tick (even with zero new alerts & `gate.prepare == None`)
+        // flushes the buffered alert cleanly!
+        while event_rx.try_recv().is_ok() {}
+        assert!(evaluate_and_flush_alerts(
+            &mut evaluator,
+            &mut pending_alerts,
+            &alert_snap,
+            &schedule.config,
+            t0 + Duration::from_secs(1),
+            &event_tx,
+        ));
+        assert_eq!(pending_alerts.len(), 0);
+        match event_rx.try_recv() {
+            Ok(BridgeEvent::Alerts(evs)) => {
+                assert_eq!(evs.len(), 1);
+                assert_eq!(evs[0].key, crate::alerts::AlertKey::MemoryUsage);
+            }
+            other => panic!("expected BridgeEvent::Alerts, got {other:?}"),
+        }
+
+        // Closed channel signals poller loop to exit cleanly.
+        drop(event_rx);
+        assert!(!evaluate_and_flush_alerts(
+            &mut evaluator,
+            &mut pending_alerts,
+            &alert_snap,
+            &schedule.config,
+            t0 + Duration::from_secs(120),
+            &event_tx,
+        ));
+    }
+
+    #[test]
+    fn pending_alerts_buffer_is_bounded_and_resets_when_disabled() {
+        let mut evaluator = AlertEvaluator::new();
+        let mut pending_alerts = Vec::new();
+        for i in 0..40_usize {
+            let ev = AlertEvent {
+                key: crate::alerts::AlertKey::Sensor(format!("sensor-{i}")),
+                severity: pulse_config::AlertSeverity::Warn,
+                title: format!("Alert {i}"),
+                body: String::from("test"),
+                urgency_u8: 1,
+                portal_priority: "normal",
+            };
+            append_bounded_alerts(&mut pending_alerts, vec![ev]);
+        }
+        assert_eq!(pending_alerts.len(), MAX_PENDING_ALERTS);
+        assert_eq!(
+            pending_alerts.first().map(|e| &e.key),
+            Some(&crate::alerts::AlertKey::Sensor(String::from("sensor-8")))
+        );
+
+        let (event_tx, mut event_rx) = tokio::sync::mpsc::channel::<BridgeEvent>(2);
+        let mut alert_snap = SystemSnapshot::default();
+        alert_snap.memory.total_kib = 32_000_000;
+        alert_snap.memory.usage_percent = 84.0;
+        let disabled_cfg = PulseConfig::default();
+        assert!(evaluate_and_flush_alerts(
+            &mut evaluator,
+            &mut pending_alerts,
+            &alert_snap,
+            &disabled_cfg,
+            Instant::now(),
+            &event_tx,
+        ));
+        assert_eq!(pending_alerts.len(), 0);
+        assert!(event_rx.try_recv().is_err());
     }
 }

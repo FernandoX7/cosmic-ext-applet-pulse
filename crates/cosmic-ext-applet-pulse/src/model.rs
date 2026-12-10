@@ -551,6 +551,43 @@ fn finalize_pill(
     (pill, key)
 }
 
+fn disabled_pill(
+    idx: usize,
+    target_tab: TabId,
+    stacked_two_line: bool,
+    a11y_prefix: &str,
+) -> (PanelPillModel, ItemRenderKey) {
+    let mut a11y_summary = A11yStr::new();
+    a11y_summary.push_str_trunc(a11y_prefix);
+    a11y_summary.push_str_trunc(" disabled");
+
+    let key = ItemRenderKey {
+        visible: false,
+        icon: None,
+        label: None,
+        segment_count: 0,
+        segments: [PillSegment::default(); MAX_PILL_SEGMENTS],
+        pill_bg: Rgba8::TRANSPARENT,
+        pill_border: Rgba8::TRANSPARENT,
+        visual: VisualRenderKey::None,
+    };
+    let pill = PanelPillModel {
+        item_index: idx,
+        target_tab,
+        visible: false,
+        icon: None,
+        label: None,
+        segment_count: 0,
+        segments: [PillSegment::default(); MAX_PILL_SEGMENTS],
+        stacked_two_line,
+        pill_bg: Rgba8::TRANSPARENT,
+        pill_border: Rgba8::TRANSPARENT,
+        visual: VisualData::None,
+        a11y_summary,
+    };
+    (pill, key)
+}
+
 #[allow(clippy::too_many_lines)]
 fn build_cpu_pill(
     idx: usize,
@@ -560,6 +597,9 @@ fn build_cpu_pill(
     config: &PulseConfig,
     resolver: &ColorResolver,
 ) -> (PanelPillModel, ItemRenderKey) {
+    if !cfg.enabled {
+        return disabled_pill(idx, TabId::Cpu, cfg.stacked_two_line, "CPU");
+    }
     let usage = snapshot.cpu.usage_percent;
     let temp_c = match cfg.temp_mode {
         CpuTempDisplay::Off => None,
@@ -886,6 +926,9 @@ fn build_gpu_pill(
     config: &PulseConfig,
     resolver: &ColorResolver,
 ) -> (PanelPillModel, ItemRenderKey) {
+    if !cfg.enabled {
+        return disabled_pill(idx, TabId::Gpu, cfg.stacked_two_line, "GPU");
+    }
     let dgpu = find_dgpu(snapshot);
     let igpu = find_igpu(snapshot);
 
@@ -1089,6 +1132,9 @@ fn build_memory_pill(
     config: &PulseConfig,
     resolver: &ColorResolver,
 ) -> (PanelPillModel, ItemRenderKey) {
+    if !cfg.enabled {
+        return disabled_pill(idx, TabId::Memory, cfg.stacked_two_line, "Memory");
+    }
     let mem = &snapshot.memory;
     let has_mem = mem.total_kib > 0;
     let pct = has_mem.then_some(mem.usage_percent);
@@ -1239,6 +1285,13 @@ fn build_fan_sensor_pill(
     config: &PulseConfig,
     resolver: &ColorResolver,
 ) -> (PanelPillModel, ItemRenderKey) {
+    if !cfg.enabled {
+        let prefix = match &cfg.target {
+            FanSensorTarget::SpecificSensor(k) if k.contains("/temp") => "Sensor",
+            _ => "Fan",
+        };
+        return disabled_pill(idx, TabId::Sensors, cfg.stacked_two_line, prefix);
+    }
     let mut visible = true;
     let mut icon_kind = PulseIcon::Fan;
     let mut module_id = ModuleId::Fan;
@@ -1402,6 +1455,9 @@ fn build_storage_pill(
     config: &PulseConfig,
     resolver: &ColorResolver,
 ) -> (PanelPillModel, ItemRenderKey) {
+    if !cfg.enabled {
+        return disabled_pill(idx, TabId::Storage, cfg.stacked_two_line, "Storage");
+    }
     let (read_bps, write_bps) = if let Some(ref dev) = cfg.device_filter {
         snapshot
             .storage
@@ -1537,6 +1593,9 @@ fn build_network_pill(
     config: &PulseConfig,
     resolver: &ColorResolver,
 ) -> (PanelPillModel, ItemRenderKey) {
+    if !cfg.enabled {
+        return disabled_pill(idx, TabId::Network, cfg.stacked_two_line, "Network");
+    }
     let (rx_bps, tx_bps, wifi_signal) = if let Some(ref nic) = cfg.nic_filter {
         snapshot
             .network
@@ -1682,6 +1741,9 @@ fn build_battery_pill(
     config: &PulseConfig,
     resolver: &ColorResolver,
 ) -> (PanelPillModel, ItemRenderKey) {
+    if !cfg.enabled {
+        return disabled_pill(idx, TabId::Power, cfg.stacked_two_line, "Battery");
+    }
     let Some(bat) = snapshot.power.batteries.first() else {
         let colors = resolver.resolve_module(ModuleId::Battery, &config.theme, None);
         return finalize_pill(
@@ -2711,5 +2773,65 @@ mod tests {
         } else {
             panic!("expected pill");
         }
+    }
+
+    #[test]
+    fn disabled_pills_render_invisible_and_keep_render_key_invariant() {
+        let mut cfg = PulseConfig::default();
+        cfg.top_bar.items = vec![
+            TopBarItem::Cpu(CpuPillConfig {
+                enabled: false,
+                ..CpuPillConfig::default()
+            }),
+            TopBarItem::Gpu(GpuPillConfig {
+                enabled: false,
+                ..GpuPillConfig::default()
+            }),
+            TopBarItem::Memory(MemoryPillConfig {
+                enabled: false,
+                ..MemoryPillConfig::default()
+            }),
+            TopBarItem::FanSensor(FanSensorPillConfig {
+                enabled: false,
+                ..FanSensorPillConfig::default()
+            }),
+            TopBarItem::Storage(StoragePillConfig {
+                enabled: false,
+                ..StoragePillConfig::default()
+            }),
+            TopBarItem::Network(NetworkPillConfig {
+                enabled: false,
+                ..NetworkPillConfig::default()
+            }),
+            TopBarItem::Battery(BatteryPillConfig {
+                enabled: false,
+                ..BatteryPillConfig::default()
+            }),
+        ];
+        let cfg = Arc::new(cfg);
+
+        let snap1 = sample_snapshot(15.0, 42.0, 30.0);
+        let snap2 = sample_snapshot(95.0, 88.0, 91.0);
+        let ring = RingBuffer::new_60s();
+
+        let (frame1, key1, vis1) =
+            build_panel_frame(&snap1, &ring, &cfg, ThemeContext::cosmic_dark(), 1);
+        let (_frame2, key2, vis2) =
+            build_panel_frame(&snap2, &ring, &cfg, ThemeContext::cosmic_dark(), 1);
+
+        assert_eq!(frame1.entries.len(), cfg.top_bar.items.len());
+        for entry in &frame1.entries {
+            match entry {
+                PanelEntry::Pill(p) => {
+                    assert!(!p.visible);
+                    assert_eq!(p.visual, VisualData::None);
+                    assert_eq!(p.segment_count, 0);
+                }
+                PanelEntry::Separator(_) => panic!("expected pill"),
+            }
+        }
+        assert_eq!(key1, key2);
+        assert_eq!(vis1, vis2);
+        assert!(vis1.iter().all(|v| *v == VisualRenderKey::None));
     }
 }

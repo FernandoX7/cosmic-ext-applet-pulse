@@ -3,6 +3,7 @@
 
 //! Pulse — Hardware telemetry and sensor monitor for the COSMIC™ desktop.
 
+mod alerts;
 mod applet;
 mod bridge;
 mod format;

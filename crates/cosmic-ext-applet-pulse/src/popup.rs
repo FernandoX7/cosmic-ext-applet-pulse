@@ -9,16 +9,18 @@
 //! Frosted Glass (`theme.frosted_applets`) translucency.
 
 use cosmic::iced::alignment::Horizontal;
-use cosmic::iced::widget::text::Wrapping;
-use cosmic::iced::{Alignment, Length, Limits};
-use cosmic::{Core, Element, font, widget};
+use cosmic::iced::widget::canvas;
+use cosmic::iced::{Length, Limits};
+use cosmic::{Core, Element, widget};
 use pulse_config::{PulseConfig, TabId, ThemeContext};
 use pulse_telemetry::{HistoryPoint, SystemSnapshot};
 
 use crate::applet::Message;
+use crate::model::PanelFrame;
 use crate::views::footer::{self, FooterProps};
 use crate::views::header::{self, HeaderProps};
 use crate::views::overview;
+use crate::views::settings::{self, SettingsContext, SettingsState};
 use crate::views::tabs::{self, TabContext, TabUiState};
 use crate::widgets::charts::OverviewChartCaches;
 
@@ -63,11 +65,14 @@ pub(crate) struct PopupViewProps<'a> {
     pub(crate) history_60s: &'a [HistoryPoint],
     pub(crate) history_300s: &'a [HistoryPoint],
     pub(crate) theme_ctx: ThemeContext,
+    pub(crate) panel_theme_ctx: ThemeContext,
+    pub(crate) panel_frame: &'a PanelFrame,
+    pub(crate) visual_caches: &'a [canvas::Cache],
     pub(crate) active_tab: TabId,
     pub(crate) paused: bool,
-    pub(crate) settings_focus_top_bar: bool,
     pub(crate) overview_caches: &'a OverviewChartCaches,
     pub(crate) tab_ui: &'a TabUiState,
+    pub(crate) settings_state: &'a SettingsState,
     pub(crate) in_flatpak: bool,
 }
 
@@ -110,7 +115,7 @@ pub(crate) fn view_popup<'a>(props: &PopupViewProps<'a>) -> Element<'a, Message>
 
 fn render_tab_body<'a>(props: &PopupViewProps<'a>) -> Element<'a, Message> {
     if props.active_tab == TabId::Settings {
-        return render_settings_summary(props.config, props.settings_focus_top_bar);
+        return render_settings_view(props);
     }
 
     let Some(snap) = props.snapshot else {
@@ -130,7 +135,7 @@ fn render_tab_body<'a>(props: &PopupViewProps<'a>) -> Element<'a, Message> {
             props.overview_caches,
             props.paused,
         ),
-        TabId::Settings => render_settings_summary(props.config, props.settings_focus_top_bar),
+        TabId::Settings => render_settings_view(props),
         detail_tab => {
             let tab_ctx = TabContext::new(
                 props.config,
@@ -156,56 +161,19 @@ fn render_tab_body<'a>(props: &PopupViewProps<'a>) -> Element<'a, Message> {
     }
 }
 
-fn kv_row<'a>(label: impl Into<String>, value: impl Into<String>) -> Element<'a, Message> {
-    widget::row::with_capacity(3)
-        .align_y(Alignment::Center)
-        .spacing(8)
-        .push(widget::text::caption(label.into()))
-        .push(widget::space::horizontal().width(Length::Fill))
-        .push(
-            widget::text::body(value.into())
-                .font(font::mono())
-                .size(12.5)
-                .wrapping(Wrapping::None),
-        )
-        .into()
-}
-
-fn render_settings_summary(config: &PulseConfig, focus_top_bar: bool) -> Element<'_, Message> {
-    let mut col = widget::column::with_capacity(7)
-        .spacing(6)
-        .push(kv_row("Palette", config.theme.palette.display_name()))
-        .push(kv_row(
-            "Top-Bar Style",
-            format!("{:?}", config.top_bar.container_style),
-        ))
-        .push(kv_row(
-            "Pinned Items",
-            format!("{}", config.top_bar.items.len()),
-        ))
-        .push(kv_row(
-            "Poll (Closed / Open)",
-            format!(
-                "{}ms / {}ms",
-                config.effective_closed_poll_ms(),
-                config.effective_open_poll_ms()
-            ),
-        ))
-        .push(kv_row(
-            "Click Behavior",
-            match config.click_behavior {
-                pulse_config::ClickBehavior::OpenOverview => String::from("Open Overview"),
-                pulse_config::ClickBehavior::JumpToTab(_) => String::from("Jump to Pill Tab"),
-            },
-        ));
-
-    let note = if focus_top_bar {
-        "Top Bar customization section selected — full interactive Top Bar & RGBA Studio arrives in Slice 7."
-    } else {
-        "Live cosmic-config v1 watching is active; full interactive editor arrives in Slice 7."
-    };
-    col = col.push(widget::text::caption(note));
-    col.into()
+fn render_settings_view<'a>(props: &PopupViewProps<'a>) -> Element<'a, Message> {
+    settings::view(&SettingsContext {
+        config: props.config,
+        snapshot: props.snapshot,
+        history_60s: props.history_60s,
+        panel_frame: props.panel_frame,
+        visual_caches: props.visual_caches,
+        panel_theme_ctx: props.panel_theme_ctx,
+        popup_theme_ctx: props.theme_ctx,
+        state: props.settings_state,
+        in_flatpak: props.in_flatpak,
+    })
+    .map(Message::Settings)
 }
 
 #[cfg(test)]

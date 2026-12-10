@@ -7,4 +7,5 @@
 pub(crate) mod footer;
 pub(crate) mod header;
 pub(crate) mod overview;
+pub(crate) mod settings;
 pub(crate) mod tabs;

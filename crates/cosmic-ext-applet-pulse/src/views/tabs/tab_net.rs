@@ -8,12 +8,15 @@
 use cosmic::iced::widget::text::Wrapping;
 use cosmic::iced::{Alignment, Background, Border, Color, Length, Padding};
 use cosmic::{Element, font, theme, widget};
-use pulse_config::{ModuleId, NetUnit, PresetSwatch, ResolvedModuleColors, Rgba8, SizeStandard};
+use pulse_config::{
+    ModuleId, NetUnit, PresetSwatch, PulseConfig, ResolvedModuleColors, Rgba8, SizeStandard,
+};
 use pulse_telemetry::{InterfaceKind, LinkState, NetworkInterfaceSnapshot, WifiInfo};
 
 use crate::applet::Message;
 use crate::format::{fmt_bytes_compact, fmt_net_rate};
 use crate::icons::PulseIcon;
+use crate::views::settings::SettingsMessage;
 use crate::views::tabs::{
     TabContext, empty_state_card, filter_pill_button, kv_row, mono_text, section_card,
     section_header, tab_scroll, truncate_ellipsis,
@@ -260,8 +263,8 @@ fn build_net_tab_model(ctx: &TabContext<'_>) -> NetTabModel {
     let net = &ctx.snapshot.network;
     let net_unit = ctx.config.units.net;
     let size_std = ctx.config.units.size_standard;
-    let show_virtual = ctx.ui_state.show_virtual_nics;
-    let show_vpn = ctx.ui_state.show_vpn_nics;
+    let show_virtual = ctx.config.show_virtual_nics;
+    let show_vpn = ctx.config.show_vpn_nics;
 
     let mut physical_count = 0_usize;
     let mut vpn_count = 0_usize;
@@ -279,7 +282,7 @@ fn build_net_tab_model(ctx: &TabContext<'_>) -> NetTabModel {
     let mut visible: Vec<&NetworkInterfaceSnapshot> = net
         .interfaces
         .iter()
-        .filter(|nic| is_nic_visible(nic, show_virtual, show_vpn))
+        .filter(|nic| is_nic_visible(nic, ctx.config))
         .collect();
 
     visible.sort_by(|a, b| compare_nics_smart(a, b, primary_name));
@@ -542,15 +545,14 @@ const fn classify_nic_category(nic: &NetworkInterfaceSnapshot) -> NicCategory {
     }
 }
 
-const fn is_nic_visible(
-    nic: &NetworkInterfaceSnapshot,
-    show_virtual_nics: bool,
-    show_vpn_nics: bool,
-) -> bool {
+fn is_nic_visible(nic: &NetworkInterfaceSnapshot, config: &PulseConfig) -> bool {
+    if config.is_nic_hidden(&nic.name) {
+        return false;
+    }
     match classify_nic_category(nic) {
         NicCategory::Physical => true,
-        NicCategory::Vpn => show_vpn_nics,
-        NicCategory::Virtual => show_virtual_nics,
+        NicCategory::Vpn => config.show_vpn_nics,
+        NicCategory::Virtual => config.show_virtual_nics,
     }
 }
 
@@ -898,13 +900,15 @@ fn render_aggregate_filter_card<'a>(
             bar.virtual_pill_label.clone(),
             bar.show_virtual_nics,
             bar.virtual_pill_a11y.clone(),
-            Message::ToggleShowVirtualNics(!bar.show_virtual_nics),
+            Message::Settings(SettingsMessage::ToggleShowVirtualNics(
+                !bar.show_virtual_nics,
+            )),
         ))
         .push(filter_pill_button(
             bar.vpn_pill_label.clone(),
             bar.show_vpn_nics,
             bar.vpn_pill_a11y.clone(),
-            Message::ToggleShowVpnNics(!bar.show_vpn_nics),
+            Message::Settings(SettingsMessage::ToggleShowVpnNics(!bar.show_vpn_nics)),
         ))
         .push(widget::space::horizontal().width(Length::Fill))
         .push(mono_text(
@@ -1360,7 +1364,7 @@ mod tests {
 
     #[test]
     fn mixed_nics_sort_filter_and_render_with_wifi_virtual_and_vpn_toggles() {
-        let cfg = PulseConfig::default();
+        let mut cfg = PulseConfig::default();
         let snap = workstation_mixed_snapshot();
         let mut ui = TabUiState::new();
         ui.record_snapshot(&snap);
@@ -1407,11 +1411,11 @@ mod tests {
         assert_eq!(cards[2].link_badge, NicLinkBadge::Up);
         assert!(cards[2].wifi.is_none());
 
-        // Smoke-test widget tree construction before mutating `ui`.
+        // Smoke-test widget tree construction before mutating `cfg`.
         drop(view(&ctx));
 
         // Toggle Virtual/Containers ON: all 6 NICs visible, sorted smartly with `lo` last.
-        ui.show_virtual_nics = true;
+        cfg.show_virtual_nics = true;
         let ctx_virt = make_ctx(&cfg, &snap, &ui);
         let model_virt = build_net_tab_model(&ctx_virt);
         assert_eq!(model_virt.filter_bar.visible_count, 6);
@@ -1434,8 +1438,8 @@ mod tests {
         drop(view(&ctx_virt));
 
         // Toggle Virtual OFF and VPN OFF: only physical NICs remain.
-        ui.show_virtual_nics = false;
-        ui.show_vpn_nics = false;
+        cfg.show_virtual_nics = false;
+        cfg.show_vpn_nics = false;
         let ctx_phys = make_ctx(&cfg, &snap, &ui);
         let model_phys = build_net_tab_model(&ctx_phys);
         assert_eq!(model_phys.filter_bar.visible_count, 2);
@@ -1447,6 +1451,16 @@ mod tests {
         assert_eq!(phys_cards[0].name, "enp130s0");
         assert_eq!(phys_cards[1].name, "wlp131s0f0");
         drop(view(&ctx_phys));
+
+        // Hiding a specific NIC via `config.hidden_nics` excludes it regardless of category.
+        cfg.hidden_nics.insert(String::from("wlp131s0f0"));
+        let ctx_hidden_nic = make_ctx(&cfg, &snap, &ui);
+        let model_hidden_nic = build_net_tab_model(&ctx_hidden_nic);
+        assert_eq!(model_hidden_nic.filter_bar.visible_count, 1);
+        let NetTabBody::Interfaces(ref remaining_cards) = model_hidden_nic.body else {
+            panic!("expected 1 remaining physical card");
+        };
+        assert_eq!(remaining_cards[0].name, "enp130s0");
     }
 
     #[test]
@@ -1697,8 +1711,8 @@ mod tests {
 
     #[test]
     fn empty_no_interfaces_and_all_filtered_out_states_render_cleanly() {
-        let cfg = PulseConfig::default();
-        let mut ui = TabUiState::new();
+        let mut cfg = PulseConfig::default();
+        let ui = TabUiState::new();
 
         // 1. No interfaces detected at all.
         let mut empty_snap = SystemSnapshot::default();
@@ -1737,8 +1751,8 @@ mod tests {
                 ..Default::default()
             },
         ];
-        ui.show_virtual_nics = false;
-        ui.show_vpn_nics = false;
+        cfg.show_virtual_nics = false;
+        cfg.show_vpn_nics = false;
 
         let ctx_hidden = make_ctx(&cfg, &hidden_snap, &ui);
         let model_hidden = build_net_tab_model(&ctx_hidden);

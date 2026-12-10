@@ -72,10 +72,6 @@ pub(crate) struct TabUiState {
     pub(crate) memory_history_range: HistoryRange,
     /// User-selected GPU identifier on the GPU tab (PCI BDF or DRM card name; `None` = auto).
     pub(crate) selected_gpu_key: Option<String>,
-    /// Whether non-VPN virtual interfaces (`lo`, bridges, container veth) are shown on Net tab.
-    pub(crate) show_virtual_nics: bool,
-    /// Whether VPN tunnel interfaces (`tailscale*`, `wg*`, `tun*`) are shown on Net tab.
-    pub(crate) show_vpn_nics: bool,
     /// Per-disk 60-sample `(read_bytes_per_sec, write_bytes_per_sec)` rolling histories keyed by block name.
     pub(crate) disk_histories: BTreeMap<String, VecDeque<(f64, f64)>>,
     /// Per-NIC 60-sample `(rx_bytes_per_sec, tx_bytes_per_sec)` rolling histories keyed by interface name.
@@ -97,15 +93,12 @@ impl Default for TabUiState {
 }
 
 impl TabUiState {
-    /// Creates a new [`TabUiState`] with sensible defaults (`show_virtual_nics = false`,
-    /// `show_vpn_nics = true`, 60s history ranges).
+    /// Creates a new [`TabUiState`] with sensible defaults (60s history ranges).
     pub(crate) fn new() -> Self {
         Self {
             cpu_history_range: HistoryRange::Sec60,
             memory_history_range: HistoryRange::Sec60,
             selected_gpu_key: None,
-            show_virtual_nics: false,
-            show_vpn_nics: true,
             disk_histories: BTreeMap::new(),
             nic_histories: BTreeMap::new(),
             nic_session_baselines: BTreeMap::new(),
@@ -290,7 +283,7 @@ impl<'a> TabContext<'a> {
 
 /// Wraps a detail tab's vertical layout in a bounded, Frosted-Glass-safe vertical scroll container
 /// capped at [`TAB_SCROLL_MAX_HEIGHT`] (`500 px`) so tall sensor/core trees never overflow the panel.
-pub(crate) fn tab_scroll<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+pub(crate) fn tab_scroll<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> {
     let padded = widget::container(content)
         .width(Length::Fill)
         .padding(Padding {
@@ -657,8 +650,6 @@ mod tests {
         let mut ui = TabUiState::new();
         assert_eq!(ui.cpu_history_range, HistoryRange::Sec60);
         assert_eq!(ui.memory_history_range, HistoryRange::Sec60);
-        assert!(!ui.show_virtual_nics);
-        assert!(ui.show_vpn_nics);
 
         let mut snap = SystemSnapshot::default();
         snap.storage.disks.push(DiskIoSnapshot {

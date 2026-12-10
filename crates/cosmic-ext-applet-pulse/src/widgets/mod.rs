@@ -9,6 +9,7 @@
 //! Light, Dark, High-Contrast, and translucent desktop modes without redundant clip masks.
 
 pub(crate) mod charts;
+pub(crate) mod color_studio;
 
 use std::rc::Rc;
 
