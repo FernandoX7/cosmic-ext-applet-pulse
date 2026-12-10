@@ -180,6 +180,9 @@ mod tests {
     use super::*;
 
     const DOMAIN_FTL_SUFFIX: &str = "/cosmic_ext_applet_pulse.ftl";
+    const WAVE1_LOCALES: &[&str] = &[
+        "en", "de", "es", "fr", "it", "ja", "ko", "pl", "pt-BR", "ru", "zh-Hans",
+    ];
     const PANEL_STR_MAX_BYTES: usize = 32;
     const A11Y_STR_MAX_BYTES: usize = 64;
 
@@ -294,9 +297,12 @@ mod tests {
             }
         }
         locales.sort_by(|a, b| (a.0 != "en", &a.0).cmp(&(b.0 != "en", &b.0)));
-        assert!(
-            locales.iter().any(|(code, _, _)| code == "en"),
-            "canonical English locale `en` must be embedded"
+        let found_codes: BTreeSet<&str> =
+            locales.iter().map(|(code, _, _)| code.as_str()).collect();
+        let expected_codes: BTreeSet<&str> = WAVE1_LOCALES.iter().copied().collect();
+        assert_eq!(
+            found_codes, expected_codes,
+            "embedded locales must match the exact 11 Wave-1 locale set"
         );
         locales
     }
@@ -1110,10 +1116,16 @@ mod tests {
             ("ko-KR", "ko"),
         ];
 
-        let embedded_langs: BTreeSet<LanguageIdentifier> = discovered_embedded_locales()
+        let embedded_codes: BTreeSet<String> = discovered_embedded_locales()
             .into_iter()
-            .map(|(_, lang, _)| lang)
+            .map(|(code, _, _)| code)
             .collect();
+        let expected_codes: BTreeSet<String> =
+            WAVE1_LOCALES.iter().map(|&code| code.to_owned()).collect();
+        assert_eq!(
+            embedded_codes, expected_codes,
+            "discovered embedded locales must equal the exact 11 Wave-1 locale set"
+        );
 
         let assert_negotiates = |requested: &str, expected: &str| {
             let req_lang: LanguageIdentifier = requested
@@ -1147,14 +1159,21 @@ mod tests {
         assert_negotiates("en-US", "en");
         assert_negotiates("xx-YY", "en");
 
-        // Verify every regional mapping whose target locale is embedded in `Localizations`.
+        // Verify all 12 regional mappings actively negotiate without skipping any Wave-1 locale.
+        assert_eq!(REGIONAL_CASES.len(), 12);
+        let mut tested = 0_usize;
         for &(requested, expected) in REGIONAL_CASES {
-            let exp_lang: LanguageIdentifier = expected
-                .parse()
-                .unwrap_or_else(|err| panic!("invalid expected tag `{expected}`: {err}"));
-            if embedded_langs.contains(&exp_lang) {
-                assert_negotiates(requested, expected);
-            }
+            assert!(
+                embedded_codes.contains(expected),
+                "expected Wave-1 target locale `{expected}` for `{requested}` must be embedded"
+            );
+            assert_negotiates(requested, expected);
+            tested += 1;
         }
+        assert_eq!(
+            tested,
+            REGIONAL_CASES.len(),
+            "all 12 regional negotiation pairs must be actively tested"
+        );
     }
 }

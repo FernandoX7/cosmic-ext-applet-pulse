@@ -42,7 +42,7 @@ test:
 
 # Audit Fluent (.ftl) i18n catalogs for parity, plural syntax, byte limits, and UI width budgets
 check-i18n:
-    python3 scripts/check-i18n.py
+    python3 scripts/check-i18n.py --require-all
 
 # Run formatting, Clippy (-D warnings), and cargo-deny checks
 lint:
