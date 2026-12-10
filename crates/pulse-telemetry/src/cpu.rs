@@ -258,8 +258,15 @@ impl CpuCollector {
     }
 
     /// Sets the default [`CoretempMode`] for this collector.
+    ///
+    /// Transitioning to [`CoretempMode::PackageOnly`] immediately closes all open per-core
+    /// thermal file descriptors without waiting for the next poll sweep, while preserving
+    /// the Hot-Tier package temperature descriptor.
     pub fn set_coretemp_mode(&mut self, mode: CoretempMode) {
         self.coretemp_mode = mode;
+        if mode == CoretempMode::PackageOnly {
+            self.coretemp.close_core_fds();
+        }
     }
 
     /// Returns the configured [`CoretempMode`].
@@ -1626,6 +1633,69 @@ cpu3 200 0 0 1000 0 0 0 0 0 0
                 .iter()
                 .all(|ch| !ch.input.is_open())
         );
+    }
+
+    #[test]
+    fn set_coretemp_mode_package_only_closes_per_core_fds_immediately_without_polling() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let proc_root = dir.path().join("proc");
+        let sys_root = dir.path().join("sys");
+
+        let hwmon = create_bonobo_coretemp_fixture(&sys_root);
+        let mut collector = CpuCollector::with_roots(&proc_root, &sys_root);
+
+        // Open all sparse per-core FDs via an AllCores poll.
+        collector.set_coretemp_mode(CoretempMode::AllCores);
+        let all_snap = collector.poll(false, false, CoretempMode::AllCores);
+        assert_eq!(all_snap.coretemp.core_temps.len(), 11);
+        assert!(collector.coretemp.core_fds_open);
+        assert!(
+            collector
+                .coretemp
+                .core_channels
+                .as_ref()
+                .expect("core channels")
+                .iter()
+                .all(|ch| ch.input.is_open())
+        );
+        assert!(
+            collector
+                .coretemp
+                .package
+                .as_ref()
+                .is_some_and(|p| p.input.is_open())
+        );
+
+        // Switching to PackageOnly MUST immediately close every per-core FD without calling poll(),
+        // while keeping the Hot-Tier package FD open.
+        collector.set_coretemp_mode(CoretempMode::PackageOnly);
+        assert_eq!(collector.coretemp_mode(), CoretempMode::PackageOnly);
+        assert!(!collector.coretemp.core_fds_open);
+        assert!(
+            collector
+                .coretemp
+                .core_channels
+                .as_ref()
+                .expect("core channels")
+                .iter()
+                .all(|ch| !ch.input.is_open()),
+            "every per-core FD must close immediately on set_coretemp_mode(PackageOnly)"
+        );
+        assert!(
+            collector
+                .coretemp
+                .package
+                .as_ref()
+                .is_some_and(|p| p.input.is_open()),
+            "Hot-Tier package FD must remain open in PackageOnly mode"
+        );
+
+        // Re-entering AllCores later seamlessly reopens per-core FDs and reads fresh values.
+        write_file(&hwmon.join("temp46_input"), "64000\n");
+        collector.set_coretemp_mode(CoretempMode::AllCores);
+        let reopened = collector.poll(false, false, CoretempMode::AllCores);
+        assert!(collector.coretemp.core_fds_open);
+        assert!((reopened.coretemp.core_temps.last().expect("last").celsius - 64.0).abs() < 0.01);
     }
 
     #[test]
