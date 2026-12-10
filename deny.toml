@@ -24,7 +24,6 @@ allow = [
     "MPL-2.0",
     "GPL-3.0-only",
     "Unicode-3.0",
-    "BSL-1.0",
 ]
 
 # Narrow exceptions for public-domain (FSF Free/Libre, GPL-3.0/MPL-2.0 compatible)
@@ -44,6 +43,22 @@ crate = "hexf-parse"
 [[licenses.exceptions]]
 allow = ["CC0-1.0"]
 crate = "notify"
+
+# Upstream crates that omit `package.license` in Cargo.toml while carrying a verified
+# license file in the crate root (apply -> License.md, libcosmic -> LICENSE).
+[[licenses.clarify]]
+crate = "apply"
+expression = "Unlicense"
+license-files = [
+    { path = "License.md", hash = 0xfce0fba2 },
+]
+
+[[licenses.clarify]]
+crate = "libcosmic"
+expression = "MPL-2.0"
+license-files = [
+    { path = "LICENSE", hash = 0x3b6981e6 },
+]
 
 # Upstream workspace subcrates in pinned git repos omit `package.license` in their
 # member Cargo.toml while inheriting the repository root LICENSE file.
@@ -88,6 +103,10 @@ expression = "MIT"
 license-files = []
 
 [bans]
+# Keep `multiple-versions = "warn"` so new duplicates introduced by Pulse crates stay visible.
+# Remaining duplicate warnings come strictly from pinned upstream libcosmic/iced transitive
+# dependencies (e.g., cosmic-panel-config referencing a second libcosmic git rev, accesskit_unix
+# pinning zbus 5 alongside libcosmic/Pulse zbus 6, and resvg/iced_tiny_skia/image minor skew).
 multiple-versions = "warn"
 wildcards = "allow"
 highlight = "all"
