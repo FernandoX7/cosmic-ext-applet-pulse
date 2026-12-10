@@ -25,7 +25,7 @@ Use this runbook whenever updating metadata, `.desktop` files, icons, dependenci
 - `crates/cosmic-ext-applet-pulse`: `license = "GPL-3.0-only"` (root `LICENSE-GPL-3.0`).
 - `crates/pulse-telemetry` and `crates/pulse-config`: `license = "MPL-2.0"` (root `LICENSE-MPL-2.0`).
 - Every `.rs` source file must carry matching `// SPDX-License-Identifier:` and `// Copyright (C) 2026 Fernando Ramirez` headers.
-- Run `cargo deny check` to enforce the GPL-3.0/MPL-2.0 compatible license allowlist in `deny.toml` (`MIT`, `Apache-2.0`, `BSD-2-Clause`, `BSD-3-Clause`, `ISC`, `Zlib`, `MPL-2.0`, `GPL-3.0-only`, `Unicode-3.0`, `BSL-1.0`).
+- Run `cargo deny check` to enforce the GPL-3.0/MPL-2.0 compatible license allowlist in `deny.toml` (`MIT`, `Apache-2.0`, `BSD-2-Clause`, `BSD-3-Clause`, `ISC`, `Zlib`, `MPL-2.0`, `GPL-3.0-only`, `Unicode-3.0`).
 
 ## 3. Desktop Entry, AppStream, Packaging & Install Verification
 

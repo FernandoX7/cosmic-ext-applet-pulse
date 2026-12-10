@@ -37,9 +37,9 @@ Preserve all of these battle-tested hardware workarounds when modifying collecto
   - `/proc/stat` on 24+ core hosts exceeds 4096 B (~6 KiB due to trailing-zero `intr` columns); always read with `PersistentFile::read_all_into` into a reused `Vec<u8>` and parse only the first `intr` counter token.
   - Intel hybrid `coretemp` (e.g. Core Ultra 9 275HX) uses **sparse, non-contiguous** indices (`temp1`, `temp2`, `temp6`, `temp10..46`); sort numerically and NEVER open per-core FDs in `CoretempMode::PackageOnly`. Note `coretemp` caches MSR reads for 1 kernel jiffy (~4 ms at `HZ=250`), so cold MSR IPI reads cost ~90–140 µs vs ~5 µs warm.
   - Parse `/proc/<pid>/stat` `comm` from the first `(` to the **last** `)` to preserve spaces and nested parentheses; guard against PID reuse via `starttime`.
-- **Memory, Swap & ZRAM (`mem_zram.rs`)**:
+- **Memory, Swap, ZRAM & Zswap (`mem_zram.rs`)**:
   - `/proc/swaps` labels `/dev/zram0` as `partition`; classify `/dev/zram*` paths explicitly as `SwapDeviceKind::Zram`.
-  - `/proc/meminfo` emits `KReclaimable` before `SReclaimable` and `WritebackTmp` after `Writeback`; use exact key matching.
+  - `/proc/meminfo` emits `KReclaimable` before `SReclaimable` and `WritebackTmp` after `Writeback`; use exact key matching (including `Zswap` / `Zswapped`).
   - `zram*/mm_stat` can have `mem_used_total > orig_data_size` at low utilization (`savings_bytes()` saturates at `0`) and `compr_data_size == 0` (`compression_ratio()` returns `None`).
   - Avoid `/proc/<pid>/smaps_rollup` (~25 ms `mmap_lock` page-table stall); use `/proc/<pid>/statm` × `rustix::param::page_size()`.
 - **Hwmon & Fans (`hwmon.rs`)**:
@@ -53,11 +53,11 @@ Preserve all of these battle-tested hardware workarounds when modifying collecto
   - Do NOT use `InitFlags::NO_ATTACH` (breaks `device_count()` / `device_by_pci_bus_id()` on driver `595.104.02`); use `Nvml::init()` behind the RTD3 gate.
   - Never call `nvmlDeviceGetPcieThroughput` (blocks ~47.6 ms/poll inside NVML). Gate non-blocking `field_values_for(NVML_FI_DEV_PCIE_COUNT_*)` (~0.8–3.7 ms GSP RPC) behind `PollMask::GPU_NVML_PCIE` (`poll_with_pcie`, decoupled from `HWMON_SLOW`) so `TabId::Gpu` gets live PCIe TX/RX without waking slow `SMBus` `spd5118` sensors and closed-panel Hot Tier stays ~13–20 µs.
   - ADR 0003 idle backoff (`rtd3_sleep_guard`, wired via `TelemetryEngine::set_rtd3_sleep_guard` / `set_gpu_tab_active`): after `3` consecutive `0%` GPU util samples on an awake GPU, throttle NVML RPCs to `IDLE_BACKOFF_INTERVAL` (`15s`), serving the cached active snapshot while still reading sysfs `power/runtime_status` every sweep so `SuspendedD3`/`Transitioning` bypasses NVML immediately; resume normal cadence immediately on util `> 0%`, `TabId::Gpu` active, or `rtd3_sleep_guard == false`.
-  - Filter implausible post-wake power spikes (`!finite`, `< 0.0`, `> 1000.0 W`, or `> power_limit_watts` when positive) to `None`. Note `nvml-wrapper 0.13`'s `device.memory_info()` already calls `nvmlDeviceGetMemoryInfo_v2` internally.
+  - Filter implausible post-wake power spikes (`!finite`, `< 0.0`, `> 1000.0 W`, or `> 115%` of positive `power_limit_watts` via `POWER_LIMIT_HEADROOM_FACTOR`) to `None`, and latch `lib_missing` on `LibloadingError` to avoid repeated `dlopen` retries every 30 s. Note `nvml-wrapper 0.13`'s `device.memory_info()` already calls `nvmlDeviceGetMemoryInfo_v2` internally.
   - Safe Drop / reset: NEVER invoke `nvmlShutdown()` when all detected NVIDIA GPUs are in `SuspendedD3` (check sysfs `runtime_status` / last known D3 state and `std::mem::forget(nvml)` so exit/teardown never wakes a sleeping dGPU).
   - Fall back from `power_management_limit()` (`NotSupported` on RTX 5090 Laptop) to `enforced_power_limit()`, and skip `fan_speed(0)` when `num_fans() == Ok(0)`.
 - **DRM Multi-GPU (`gpu_drm.rs`)**:
-  - Skip proprietary `nvidia`/`nvidia-drm` cards and connector/renderD symlinks; gate on `device/power/runtime_status` before opening GPU sysfs files; cache static card topology and use `PersistentFile` (`read_single_into`) for live `i915` frequencies.
+  - Skip proprietary `nvidia`/`nvidia-drm` cards and connector/renderD symlinks; classify integrated vs discrete GPUs and software/virtual displays (`simpledrm`, `virtio_gpu`, `vmwgfx`, etc.); gate on `device/power/runtime_status` before opening GPU sysfs files; cache static card topology and use `PersistentFile` (`read_single_into`) for live `i915` frequencies.
   - Intel Arrow/Meteor Lake `i915` can report `gt_act_freq_mhz == 0` while `gt/gt0/rps_act_freq_mhz` is active; compute `max(top_act, gt_act_peak)`.
   - Tier-2 `/proc/<pid>/fdinfo` is strictly opt-in (`include_fdinfo`), scans same-UID processes only (`fs::metadata("/proc/self").uid()`), deduplicates multi-FD clients by `(driver, pdev, drm-client-id)`, and checks `drm-engine-capacity-*` BEFORE `drm-engine-*`.
 - **Storage & `UDisks2` (`storage_udisks.rs`)**:
@@ -68,8 +68,8 @@ Preserve all of these battle-tested hardware workarounds when modifying collecto
   - `/proc/net/wireless` is header-only on modern `iwlwifi`; query `org.freedesktop.NetworkManager` `ActiveAccessPoint` unprivileged. Sum aggregate throughput across `!is_virtual` physical interfaces only to avoid VPN double-counting.
 - **Power & Profiles (`power.rs`)**:
   - Reading `/sys/class/power_supply/AC/online` executes synchronous ACPI EC `_PSR` AML (~160 µs); `poll_fast(false)` throttles `AC/online` to 5s while refreshing immediately on any `BAT*` status transition.
-  - Laptop batteries like Bonobo WS `BAT0` expose only `charge_*`/`current_now`/`voltage_now` (no `energy_*`/`power_now`); compute `voltage * |current|` and `charge * voltage` fallbacks (`voltage_now` -> `voltage_min_design`). Exclude `type == "USB"` and `scope == "Device"` entries (`ucsi-source-psy-*`, HID peripherals).
-  - `com.system76.PowerDaemon.GetChargeThresholds` has D-Bus signature `yy` and errors on firmware without threshold support (`None`); fall back to `org.freedesktop.UPower.PowerProfiles` (`ActiveProfile`).
+  - Laptop batteries like Bonobo WS `BAT0` expose only `charge_*`/`current_now`/`voltage_now` (no `energy_*`/`power_now`); compute `voltage_now * |current|` for instantaneous watts and `charge * voltage` for Wh preferring nominal `voltage_min_design` before `voltage_now` (matching UPower to avoid ~25% Wh drift). Exclude `type == "USB"`, `scope == "Device"`, and `hidpp_battery_*` peripheral entries.
+  - `com.system76.PowerDaemon.GetChargeThresholds` has D-Bus signature `yy` and errors on firmware without threshold support (`None`); fall back to and watch `org.freedesktop.UPower.PowerProfiles` (`ActiveProfile` signals alongside `system76-power`).
 
 ## 4. Verification
 

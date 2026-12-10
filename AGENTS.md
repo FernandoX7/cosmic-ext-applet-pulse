@@ -34,7 +34,7 @@ Pulse is a strictly read-only hardware telemetry & sensor monitor applet for the
    - User-clicked System Monitor launch (`system_monitor_command`, default `cosmic-monitor`, or `flatpak-spawn --host` under `FLATPAK_ID`) uses popover-gated `activation_token_subscription` + `pidfd_open`/`AsyncFd` zero-zombie reaping.
 7. **Strict Crate Boundaries & Bus-Aware 3-Tier Telemetry**
    - `crates/pulse-telemetry`: **ZERO** GUI/`libcosmic`/`iced`/`sysinfo`/`regex` deps. `TelemetryEngine` + `PollMask` (`Hot` `OwnedFd`+`pread` / `Warm` open-on-demand incl. `GPU_NVML_PCIE` decoupled from `HWMON_SLOW` / `ColdPush` D-Bus + 60s SMART `TtlCache` w/ manual refresh) & 60s/300s `RingBuffer`s; no persistent FDs on slow I2C/NVMe/EC `hwmon` buses.
-   - `crates/pulse-config`: **ZERO** GUI/`libcosmic`/`iced` deps; **ONLY** `cosmic-config` (`macro`), `serde`, `ron`, `pulse-telemetry`. v1 RON schema (`#[serde(default)]`, per-pill `enabled`, `system_monitor_command`, `hidden_nics`/`show_virtual_nics`/`show_vpn_nics`), 3-tier RGBA/WCAG 2.1 theming (13 palettes + RON/JSON bundles), and `src/budget.rs` space-budget & poll planner (`TopBarFitPlan`, `fit_top_bar_to_budget`, `estimate_slot_width_px`, `required_poll_mask_for_fit`/`required_poll_plan` w/ shed-pill & active-tab gating).
+   - `crates/pulse-config`: **ZERO** GUI/`libcosmic`/`iced` deps; **ONLY** `cosmic-config` (`macro`), `serde`, `ron`, `pulse-telemetry`. v1 RON schema (`#[serde(default)]`, per-pill `enabled`, `system_monitor_command`, NIC filters), 3-tier RGBA/WCAG theming (13 palettes + RON/JSON), `capabilities.rs` (`DeviceCapabilities`), & `budget.rs` space-budget/poll planner (`TopBarFitPlan`, `fit_top_bar_to_budget_with_visibility`, shed-pill/active-tab gating).
    - `crates/cosmic-ext-applet-pulse`: Modular COSMIC applet (`src/applet/{mod,update/*}` domain reducers + open-popup width guard, `pulse-poller` OS thread, `src/model/*` `PanelRenderKey` dirty-gate, `src/top_bar.rs` zero-wobble bar, `440 px` Frosted-Glass Bento `src/views/{header,footer,overview/*}`, 7 tabs `src/views/tabs/{mod,tab_*}`, Settings & Space-Budget Studio `src/views/settings/{mod,top_bar/*,colors,sensors,alerts,general}`, `src/widgets/{primitives,charts/*,color_studio}`, `src/alerts.rs`, `src/sandbox.rs`, `src/localize.rs`, `a11y`).
 8. **Clean-Room Originality, Licensing & Trademark (`TRADEMARK.md` §5)**
    - Clean-room original code/assets only; **NEVER** copy System76 repos or GNOME extensions.
@@ -53,7 +53,7 @@ Pulse is a strictly read-only hardware telemetry & sensor monitor applet for the
 ├── justfile                    # Dev, packaging & CI runner (prefix/PREFIX)
 ├── NOTICE / LICENSE-{GPL-3.0,MPL-2.0}
 ├── opencode.jsonc              # Generated OpenCode config (DeepSeek V4 Pro / Flash)
-├── i18n/                       # 11 Fluent locales (14,036 keys; 1,276/locale)
+├── i18n/                       # 11 Fluent locales (14,289 keys; 1,299/locale)
 ├── crates/
 │   ├── pulse-telemetry/        # MPL-2.0 3-tier telemetry (8 domains + examples/dump.rs)
 │   ├── pulse-config/           # MPL-2.0 v1 schema, RGBA/WCAG theming & budget/poll planner
