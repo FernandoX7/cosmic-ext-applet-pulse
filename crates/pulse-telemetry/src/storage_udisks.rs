@@ -147,6 +147,12 @@ impl StorageCollector {
         self.smart_cache.set(smart);
     }
 
+    /// Invalidates the cached `UDisks2` SMART health entries so the next refresh queries D-Bus
+    /// immediately without waiting for the TTL window to elapse.
+    pub fn invalidate_smart_cache(&mut self) {
+        self.smart_cache.invalidate();
+    }
+
     /// Polls Hot-Tier `/proc/diskstats` and optional Warm-Tier `/proc/mounts` + `statvfs`,
     /// attaching the most recently cached `UDisks2` SMART health entries.
     pub fn poll(&mut self, include_mounts: bool) -> StorageSnapshot {
@@ -2045,6 +2051,24 @@ tmpfs /run tmpfs rw 0 0
                 .await
                 .expect("cached SMART read");
             assert_eq!(second, first_owned.as_slice());
+
+            collector.invalidate_smart_cache();
+            assert!(collector.is_smart_cache_expired());
         }
+    }
+
+    #[test]
+    fn invalidate_smart_cache_marks_entry_expired() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut collector = StorageCollector::with_roots(dir.path(), dir.path());
+        assert!(collector.is_smart_cache_expired());
+        collector.set_cached_smart(vec![SmartHealthSnapshot {
+            device_name: String::from("nvme0n1"),
+            healthy: Some(true),
+            ..Default::default()
+        }]);
+        assert!(!collector.is_smart_cache_expired());
+        collector.invalidate_smart_cache();
+        assert!(collector.is_smart_cache_expired());
     }
 }

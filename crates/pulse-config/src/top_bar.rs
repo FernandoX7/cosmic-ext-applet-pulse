@@ -960,7 +960,10 @@ fn accumulate_tab_poll_plan(plan: &mut PollPlan, active_tab: Option<TabId>) {
             plan.coretemp_mode = CoretempMode::AllCores;
         }
         Some(TabId::Gpu) => {
-            plan.mask |= PollMask::GPU_NVML | PollMask::GPU_DRM | PollMask::POWER_PROFILES;
+            plan.mask |= PollMask::GPU_NVML
+                | PollMask::GPU_NVML_PCIE
+                | PollMask::GPU_DRM
+                | PollMask::POWER_PROFILES;
         }
         Some(TabId::Memory) => {
             plan.mask |= PollMask::MEMORY | PollMask::TOP_PROCS | PollMask::POWER_PROFILES;

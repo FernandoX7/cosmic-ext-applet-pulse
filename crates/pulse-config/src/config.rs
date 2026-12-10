@@ -516,6 +516,14 @@ impl PulseConfig {
         plan
     }
 
+    /// Computes the minimal [`PollPlan`] (`PollMask` + `CoretempMode`) for the active
+    /// top-bar layout, popover state, opt-in GPU `fdinfo`, and enabled desktop alert rules.
+    ///
+    /// Delegates to [`Self::required_poll_mask`].
+    pub fn required_poll_plan(&self, popover_open: bool, active_tab: Option<TabId>) -> PollPlan {
+        self.required_poll_mask(popover_open, active_tab)
+    }
+
     /// Resolves a user-configured alias for `sensor_key`, falling back to `fallback_label`
     /// if no non-empty alias exists.
     pub fn resolve_sensor_label<'a>(

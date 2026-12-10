@@ -1537,8 +1537,9 @@ fn required_poll_mask_overview_and_header_power_profile_on_all_open_tabs() {
     let gpu_tab = empty_bar.required_poll_mask(true, Some(TabId::Gpu));
     assert_eq!(
         gpu_tab.mask,
-        PollMask::GPU_NVML | PollMask::GPU_DRM | PollMask::POWER_PROFILES
+        PollMask::GPU_NVML | PollMask::GPU_NVML_PCIE | PollMask::GPU_DRM | PollMask::POWER_PROFILES
     );
+    assert!(!gpu_tab.mask.contains(PollMask::HWMON_SLOW));
 
     let mem_tab = empty_bar.required_poll_mask(true, Some(TabId::Memory));
     assert_eq!(
@@ -1573,6 +1574,86 @@ fn required_poll_mask_overview_and_header_power_profile_on_all_open_tabs() {
         power_tab.mask,
         PollMask::POWER_BATTERY | PollMask::POWER_PROFILES
     );
+}
+
+#[test]
+fn required_poll_plan_decouples_gpu_nvml_pcie_and_gates_coretemp_and_tier2() {
+    let empty_bar = TopBarConfig {
+        items: Vec::new(),
+        ..TopBarConfig::default()
+    };
+
+    // GPU tab gets PCIe TX/RX without waking slow SMBus/hwmon buses.
+    let gpu_tab = empty_bar.required_poll_mask(true, Some(TabId::Gpu));
+    assert!(gpu_tab.mask.contains(PollMask::GPU_NVML_PCIE));
+    assert!(!gpu_tab.mask.contains(PollMask::HWMON_SLOW));
+    assert_eq!(gpu_tab.coretemp_mode, CoretempMode::PackageOnly);
+
+    // GPU_NVML_PCIE MUST NOT leak into non-GPU specific tabs.
+    for non_gpu_tab in [
+        TabId::Overview,
+        TabId::Cpu,
+        TabId::Memory,
+        TabId::Sensors,
+        TabId::Storage,
+        TabId::Network,
+        TabId::Power,
+        TabId::Settings,
+    ] {
+        let plan = empty_bar.required_poll_mask(true, Some(non_gpu_tab));
+        assert!(
+            !plan.mask.contains(PollMask::GPU_NVML_PCIE),
+            "tab {non_gpu_tab:?} must not set PollMask::GPU_NVML_PCIE"
+        );
+    }
+
+    // CoretempMode::AllCores is ONLY set on Cpu, Sensors, or None (when open), never other tabs.
+    for pkg_only_tab in [
+        TabId::Overview,
+        TabId::Gpu,
+        TabId::Memory,
+        TabId::Storage,
+        TabId::Network,
+        TabId::Power,
+        TabId::Settings,
+    ] {
+        assert_eq!(
+            empty_bar
+                .required_poll_mask(true, Some(pkg_only_tab))
+                .coretemp_mode,
+            CoretempMode::PackageOnly,
+            "tab {pkg_only_tab:?} must keep CoretempMode::PackageOnly"
+        );
+    }
+
+    // PulseConfig::required_poll_plan delegates identically to required_poll_mask, and closing
+    // the popover stops ALL Tier-2 polling (GPU_DRM_FDINFO, GPU_NVML_PCIE, TOP_PROCS, etc.).
+    let fdinfo_cfg = PulseConfig {
+        enable_gpu_fdinfo: true,
+        ..PulseConfig::default()
+    };
+    let open_gpu_plan = fdinfo_cfg.required_poll_plan(true, Some(TabId::Gpu));
+    assert_eq!(
+        open_gpu_plan,
+        fdinfo_cfg.required_poll_mask(true, Some(TabId::Gpu))
+    );
+    assert!(open_gpu_plan.mask.contains(PollMask::GPU_NVML_PCIE));
+    assert!(open_gpu_plan.mask.contains(PollMask::GPU_DRM_FDINFO));
+    assert!(!open_gpu_plan.mask.contains(PollMask::HWMON_SLOW));
+
+    let closed_plan = fdinfo_cfg.required_poll_plan(false, Some(TabId::Gpu));
+    assert_eq!(
+        closed_plan,
+        fdinfo_cfg.required_poll_mask(false, Some(TabId::Gpu))
+    );
+    assert!(!closed_plan.mask.contains(PollMask::GPU_DRM_FDINFO));
+    assert!(!closed_plan.mask.contains(PollMask::GPU_NVML_PCIE));
+    assert!(!closed_plan.mask.contains(PollMask::HWMON_SLOW));
+    assert!(!closed_plan.mask.contains(PollMask::TOP_PROCS));
+    assert!(!closed_plan.mask.contains(PollMask::STORAGE_MOUNTS));
+    assert!(!closed_plan.mask.contains(PollMask::STORAGE_SMART));
+    assert!(!closed_plan.mask.contains(PollMask::POWER_PROFILES));
+    assert_eq!(closed_plan.coretemp_mode, CoretempMode::PackageOnly);
 }
 
 #[test]

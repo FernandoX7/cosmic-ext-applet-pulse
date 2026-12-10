@@ -32,6 +32,16 @@ const PCI_CLASS_DISPLAY: u64 = 0x03;
 /// Cooldown after a failed `Nvml::init()` before retrying dynamic library load.
 const INIT_RETRY_COOLDOWN: Duration = Duration::from_secs(30);
 
+/// Number of consecutive 0% GPU utilization samples before ADR 0003 idle backoff activates.
+pub const IDLE_BACKOFF_THRESHOLD: u8 = 3;
+
+/// Reduced NVML query cadence while an active GPU remains idle at 0% utilization with
+/// `rtd3_sleep_guard` enabled and the GPU tab inactive (allows kernel runtime PM to enter D3cold).
+pub const IDLE_BACKOFF_INTERVAL: Duration = Duration::from_secs(15);
+
+/// Maximum plausible single-GPU board power draw in Watts before discarding a post-wake spike.
+const MAX_PLAUSIBLE_POWER_WATTS: f32 = 1000.0;
+
 /// Minimum interval between uncached GSP `PCIe` byte-counter RPCs (`NVML_FI_DEV_PCIE_COUNT_*`).
 ///
 /// Querying `PCIe` byte counters triggers a synchronous ~1–3 ms GSP/RM RPC (unlike core NVML
@@ -124,6 +134,36 @@ struct PciNvidiaDevice {
     pci_bus_id: String,
     /// Exact directory name under `<sys_root>/bus/pci/devices/`.
     sysfs_dir_name: String,
+}
+
+/// Per-GPU ADR 0003 idle backoff tracking state.
+#[derive(Debug, Clone, Default)]
+struct GpuIdleBackoffState {
+    consecutive_zero_samples: u8,
+    last_nvml_query_at: Option<Instant>,
+    cached_snapshot: Option<NvidiaGpuSnapshot>,
+}
+
+/// Filters implausible post-wake NVML board power readings.
+///
+/// Discards (`None`) values that are non-finite, negative, above `1000.0 W`, or exceed
+/// the GPU's positive `power_limit_watts`.
+fn sanitize_power_draw_watts(
+    power_draw_watts: Option<f32>,
+    power_limit_watts: Option<f32>,
+) -> Option<f32> {
+    let watts = power_draw_watts?;
+    if !watts.is_finite() || watts < 0.0 || watts > MAX_PLAUSIBLE_POWER_WATTS {
+        return None;
+    }
+    if let Some(limit) = power_limit_watts
+        && limit.is_finite()
+        && limit > 0.0
+        && watts > limit
+    {
+        return None;
+    }
+    Some(watts)
 }
 
 /// Identity metadata cached across D3 runtime suspensions so suspended GPUs keep stable display info.
@@ -266,7 +306,16 @@ trait NvmlBackend: fmt::Debug + Send + Sync {
     fn clear_device_state(&mut self, _pci_bus_id: &str) {}
 
     /// Drops the active NVML session so a later active poll can re-initialize cleanly.
-    fn reset(&mut self);
+    ///
+    /// When `allow_shutdown` is `false` (all detected NVIDIA GPUs are suspended in D3cold),
+    /// implementations MUST NOT invoke `nvmlShutdown()` so sleeping GPUs are never woken.
+    fn reset(&mut self, allow_shutdown: bool);
+
+    /// Tears down the active NVML session during [`Drop`].
+    ///
+    /// When `allow_shutdown` is `false`, implementations MUST skip `nvmlShutdown()` (e.g.
+    /// via `std::mem::forget`) so process exit never wakes a D3cold-suspended discrete GPU.
+    fn shutdown_on_drop(&mut self, allow_shutdown: bool);
 }
 
 /// Cached static per-device NVML identity fields (immutable until driver reload / reset).
@@ -298,6 +347,22 @@ impl RealNvmlBackend {
             static_cache: BTreeMap::new(),
             last_pcie_sample: BTreeMap::new(),
         }
+    }
+
+    fn release_nvml(&mut self, allow_shutdown: bool) {
+        if let Some(nvml) = self.nvml.take() {
+            if allow_shutdown {
+                drop(nvml);
+            } else {
+                // Intentionally skip `nvmlShutdown()` when all detected NVIDIA GPUs are
+                // suspended in D3cold so teardown/exit never wakes a sleeping dGPU.
+                std::mem::forget(nvml);
+            }
+        }
+        self.driver_version = None;
+        self.last_init_failure = None;
+        self.static_cache.clear();
+        self.last_pcie_sample.clear();
     }
 }
 
@@ -363,6 +428,8 @@ impl NvmlBackend for RealNvmlBackend {
         let (gpu_util_percent, memory_util_percent) =
             tolerate_metric(device.utilization_rates(), &mut session_invalid)
                 .map_or((None, None), |u| (Some(u.gpu), Some(u.memory)));
+        // `nvml-wrapper` 0.13's `Device::memory_info()` already calls `nvmlDeviceGetMemoryInfo_v2`
+        // (`nvmlMemory_v2_t` with `NVML_STRUCT_VERSION(Memory, 2)`) internally.
         let (vram_used_bytes, vram_total_bytes, vram_free_bytes) =
             tolerate_metric(device.memory_info(), &mut session_invalid)
                 .map_or((None, None, None), |m| {
@@ -458,12 +525,12 @@ impl NvmlBackend for RealNvmlBackend {
         self.last_pcie_sample.remove(pci_bus_id);
     }
 
-    fn reset(&mut self) {
-        self.nvml = None;
-        self.driver_version = None;
-        self.last_init_failure = None;
-        self.static_cache.clear();
-        self.last_pcie_sample.clear();
+    fn reset(&mut self, allow_shutdown: bool) {
+        self.release_nvml(allow_shutdown);
+    }
+
+    fn shutdown_on_drop(&mut self, allow_shutdown: bool) {
+        self.release_nvml(allow_shutdown);
     }
 }
 
@@ -656,6 +723,7 @@ const fn performance_state_to_u8(state: PerformanceState) -> Option<u8> {
 /// [`GpuPowerState::SuspendedD3`] without touching NVML. If all detected NVIDIA PCI GPUs
 /// are suspended before initial `Nvml::init()`, NVML initialization itself is deferred so
 /// Pulse never wakes a sleeping discrete GPU out of D3cold.
+#[allow(clippy::struct_excessive_bools)]
 pub struct NvmlGpuCollector {
     sys_root: PathBuf,
     backend: Box<dyn NvmlBackend>,
@@ -663,6 +731,19 @@ pub struct NvmlGpuCollector {
     pci_devices: Vec<PciNvidiaDevice>,
     cached_identities: BTreeMap<String, CachedGpuIdentity>,
     pcie_baselines: BTreeMap<String, PcieCounterBaseline>,
+    rtd3_sleep_guard: bool,
+    gpu_tab_active: bool,
+    idle_backoff: BTreeMap<String, GpuIdleBackoffState>,
+    last_all_suspended_d3: bool,
+}
+
+impl Drop for NvmlGpuCollector {
+    fn drop(&mut self) {
+        if self.backend.is_initialized() {
+            let allow_shutdown = !self.all_detected_gpus_suspended_d3();
+            self.backend.shutdown_on_drop(allow_shutdown);
+        }
+    }
 }
 
 impl fmt::Debug for NvmlGpuCollector {
@@ -674,6 +755,10 @@ impl fmt::Debug for NvmlGpuCollector {
             .field("pci_device_count", &self.pci_devices.len())
             .field("cached_identities_count", &self.cached_identities.len())
             .field("pcie_baselines_count", &self.pcie_baselines.len())
+            .field("rtd3_sleep_guard", &self.rtd3_sleep_guard)
+            .field("gpu_tab_active", &self.gpu_tab_active)
+            .field("idle_backoff_count", &self.idle_backoff.len())
+            .field("last_all_suspended_d3", &self.last_all_suspended_d3)
             .finish_non_exhaustive()
     }
 }
@@ -705,6 +790,10 @@ impl NvmlGpuCollector {
             pci_devices: Vec::new(),
             cached_identities: BTreeMap::new(),
             pcie_baselines: BTreeMap::new(),
+            rtd3_sleep_guard: true,
+            gpu_tab_active: false,
+            idle_backoff: BTreeMap::new(),
+            last_all_suspended_d3: false,
         }
     }
 
@@ -713,11 +802,60 @@ impl NvmlGpuCollector {
         self.pci_scanned = false;
     }
 
+    /// Returns whether the ADR 0003 RTD3 sleep guard (15s idle backoff) is enabled.
+    pub const fn rtd3_sleep_guard(&self) -> bool {
+        self.rtd3_sleep_guard
+    }
+
+    /// Enables or disables the ADR 0003 RTD3 sleep guard (15s idle backoff).
+    pub fn set_rtd3_sleep_guard(&mut self, enabled: bool) {
+        self.rtd3_sleep_guard = enabled;
+        if !enabled {
+            self.idle_backoff.clear();
+        }
+    }
+
+    /// Returns whether the interactive GPU detail tab is currently active.
+    pub const fn gpu_tab_active(&self) -> bool {
+        self.gpu_tab_active
+    }
+
+    /// Updates whether the interactive GPU detail tab is currently active.
+    ///
+    /// Setting `active = true` immediately exits idle backoff so the GPU tab receives live
+    /// NVML samples on the very next sweep.
+    pub fn set_gpu_tab_active(&mut self, active: bool) {
+        self.gpu_tab_active = active;
+        if active {
+            self.idle_backoff.clear();
+        }
+    }
+
+    /// Returns `true` when at least one NVIDIA GPU is tracked and EVERY detected NVIDIA GPU
+    /// is currently suspended/suspending in PCI D3 (checked live in sysfs, falling back to the
+    /// last known D3 state if sysfs is momentarily gone).
+    fn all_detected_gpus_suspended_d3(&self) -> bool {
+        if self.pci_devices.is_empty() {
+            return self.last_all_suspended_d3;
+        }
+        let mut saw_any = false;
+        for dev in &self.pci_devices {
+            match read_pci_runtime_status(&self.sys_root, &dev.sysfs_dir_name) {
+                Ok(Rtd3Gate::SkipNvml(GpuPowerState::SuspendedD3)) => {
+                    saw_any = true;
+                }
+                Ok(_) => return false,
+                Err(DeviceGone) => return self.last_all_suspended_d3,
+            }
+        }
+        saw_any
+    }
+
     /// Polls all detected NVIDIA GPUs while strictly respecting PCI D3 runtime suspension.
     ///
     /// Skips uncached GSP `PCIe` byte-counter RPCs (`field_values_for`) so Hot-Tier closed-panel
     /// sweeps stay sub-100 µs even at 1 Hz. Call [`Self::poll_with_pcie`] with `true` when the
-    /// popup is open to include live `PCIe` TX/RX KiB/s throughput.
+    /// GPU detail tab is open to include live `PCIe` TX/RX KiB/s throughput.
     pub fn poll(&mut self) -> Vec<NvidiaGpuSnapshot> {
         self.poll_with_pcie(false)
     }
@@ -726,12 +864,20 @@ impl NvmlGpuCollector {
     /// querying non-blocking `PCIe` byte-counter deltas (`NVML_FI_DEV_PCIE_COUNT_{TX,RX}_BYTES`)
     /// when `include_pcie` is `true`.
     pub fn poll_with_pcie(&mut self, include_pcie: bool) -> Vec<NvidiaGpuSnapshot> {
+        self.poll_at(include_pcie, Instant::now())
+    }
+
+    /// Deterministic internal polling entry point parameterized by monotonic `now` for zero-sleep
+    /// unit tests of ADR 0003 15-second idle backoff.
+    pub(crate) fn poll_at(&mut self, include_pcie: bool, now: Instant) -> Vec<NvidiaGpuSnapshot> {
         if !self.pci_scanned {
             self.pci_devices = scan_pci_nvidia_gpus(&self.sys_root);
             self.pci_scanned = true;
         }
 
         if self.pci_devices.is_empty() {
+            self.last_all_suspended_d3 = false;
+            self.idle_backoff.clear();
             return Vec::new();
         }
 
@@ -741,10 +887,16 @@ impl NvmlGpuCollector {
             &self.sys_root,
             &mut self.pci_devices,
             &mut self.pcie_baselines,
+            &mut self.idle_backoff,
         );
         if self.pci_devices.is_empty() {
+            self.last_all_suspended_d3 = false;
             return Vec::new();
         }
+
+        self.last_all_suspended_d3 = gates
+            .iter()
+            .all(|gate| matches!(gate, Rtd3Gate::SkipNvml(GpuPowerState::SuspendedD3)));
 
         let any_active = gates
             .iter()
@@ -753,26 +905,30 @@ impl NvmlGpuCollector {
         // Pre-init RTD3 sleep guard: if EVERY detected NVIDIA GPU is suspended/transitioning,
         // emit SuspendedD3/Transitioning snapshots immediately WITHOUT calling `Nvml::init()`.
         if !any_active {
-            for dev in &self.pci_devices {
-                self.backend.clear_device_state(&dev.pci_bus_id);
-            }
-            self.pcie_baselines.clear();
-            return self
-                .pci_devices
-                .iter()
-                .zip(gates)
-                .enumerate()
-                .map(|(pci_idx, (dev, gate))| {
-                    let state = match gate {
-                        Rtd3Gate::SkipNvml(state) | Rtd3Gate::AllowQuery(state) => state,
-                    };
-                    build_skipped_snapshot(&self.cached_identities, pci_idx, &dev.pci_bus_id, state)
-                })
-                .collect();
+            return self.handle_all_suspended(&gates);
         }
 
-        // At least one GPU is active/unsupported: lazily initialize NVML now.
-        if !self.backend.ensure_init() {
+        let backoff_enabled = self.rtd3_sleep_guard && !self.gpu_tab_active;
+        if !backoff_enabled {
+            self.idle_backoff.clear();
+        }
+
+        let needs_nvml_query = self
+            .pci_devices
+            .iter()
+            .zip(gates.iter())
+            .any(|(dev, gate)| {
+                matches!(gate, Rtd3Gate::AllowQuery(_))
+                    && !should_serve_idle_cached(
+                        &self.idle_backoff,
+                        &dev.pci_bus_id,
+                        backoff_enabled,
+                        now,
+                    )
+            });
+
+        // Lazily initialize NVML only when at least one active GPU actually needs a live query.
+        if needs_nvml_query && !self.backend.ensure_init() {
             return Vec::new();
         }
 
@@ -780,47 +936,35 @@ impl NvmlGpuCollector {
             self.pcie_baselines.clear();
         }
 
-        // Phase 2: Query NVML ONLY for GPUs whose RTD3 gate allowed queries; skip suspended GPUs.
+        // Phase 2: Query NVML ONLY for active GPUs not currently in ADR 0003 idle backoff.
         let mut snapshots = Vec::with_capacity(self.pci_devices.len());
         let mut session_invalidated = false;
 
-        for (pci_idx, (dev, gate)) in self.pci_devices.iter().zip(gates).enumerate() {
+        for (pci_idx, gate) in gates.into_iter().enumerate() {
+            let pci_bus_id = self.pci_devices[pci_idx].pci_bus_id.clone();
             match gate {
                 Rtd3Gate::SkipNvml(state) => {
-                    // Drop any PCIe byte-counter baseline across D3 power transitions so wake-up
-                    // does not compute a bogus delta across reset hardware counters.
-                    self.backend.clear_device_state(&dev.pci_bus_id);
-                    self.pcie_baselines.remove(&dev.pci_bus_id);
+                    self.backend.clear_device_state(&pci_bus_id);
+                    self.pcie_baselines.remove(&pci_bus_id);
+                    self.idle_backoff.remove(&pci_bus_id);
                     snapshots.push(build_skipped_snapshot(
                         &self.cached_identities,
                         pci_idx,
-                        &dev.pci_bus_id,
+                        &pci_bus_id,
                         state,
                     ));
                 }
                 Rtd3Gate::AllowQuery(power_state) => {
-                    if session_invalidated {
-                        continue;
-                    }
-                    match self.backend.query_device(&dev.pci_bus_id, include_pcie) {
-                        Ok(sample) => {
-                            let snap = merge_active_sample(
-                                &mut self.cached_identities,
-                                &mut self.pcie_baselines,
-                                pci_idx,
-                                &dev.pci_bus_id,
-                                power_state,
-                                include_pcie,
-                                sample,
-                            );
-                            snapshots.push(snap);
-                        }
-                        Err(BackendQueryError::SessionInvalid) => {
-                            self.backend.reset();
-                            self.pcie_baselines.clear();
-                            session_invalidated = true;
-                        }
-                        Err(BackendQueryError::DeviceUnavailable) => {}
+                    if let Some(snap) = self.poll_active_device(
+                        pci_idx,
+                        &pci_bus_id,
+                        power_state,
+                        include_pcie,
+                        backoff_enabled,
+                        now,
+                        &mut session_invalidated,
+                    ) {
+                        snapshots.push(snap);
                     }
                 }
             }
@@ -832,6 +976,138 @@ impl NvmlGpuCollector {
 
         snapshots
     }
+
+    #[allow(clippy::too_many_arguments)]
+    fn poll_active_device(
+        &mut self,
+        pci_idx: usize,
+        pci_bus_id: &str,
+        power_state: GpuPowerState,
+        include_pcie: bool,
+        backoff_enabled: bool,
+        now: Instant,
+        session_invalidated: &mut bool,
+    ) -> Option<NvidiaGpuSnapshot> {
+        if let Some(cached) =
+            self.cached_idle_snapshot(pci_bus_id, power_state, include_pcie, backoff_enabled, now)
+        {
+            return Some(cached);
+        }
+
+        if *session_invalidated {
+            return None;
+        }
+        match self.backend.query_device(pci_bus_id, include_pcie) {
+            Ok(sample) => {
+                let snap = merge_active_sample(
+                    &mut self.cached_identities,
+                    &mut self.pcie_baselines,
+                    pci_idx,
+                    pci_bus_id,
+                    power_state,
+                    include_pcie,
+                    sample,
+                );
+                if backoff_enabled {
+                    record_idle_backoff_sample(&mut self.idle_backoff, pci_bus_id, &snap, now);
+                }
+                Some(snap)
+            }
+            Err(BackendQueryError::SessionInvalid) => {
+                let allow_shutdown = !self.all_detected_gpus_suspended_d3();
+                self.backend.reset(allow_shutdown);
+                self.pcie_baselines.clear();
+                self.idle_backoff.clear();
+                *session_invalidated = true;
+                None
+            }
+            Err(BackendQueryError::DeviceUnavailable) => {
+                self.idle_backoff.remove(pci_bus_id);
+                None
+            }
+        }
+    }
+
+    fn handle_all_suspended(&mut self, gates: &[Rtd3Gate]) -> Vec<NvidiaGpuSnapshot> {
+        for dev in &self.pci_devices {
+            self.backend.clear_device_state(&dev.pci_bus_id);
+        }
+        self.pcie_baselines.clear();
+        self.idle_backoff.clear();
+        self.pci_devices
+            .iter()
+            .zip(gates.iter().copied())
+            .enumerate()
+            .map(|(pci_idx, (dev, gate))| {
+                let state = match gate {
+                    Rtd3Gate::SkipNvml(state) | Rtd3Gate::AllowQuery(state) => state,
+                };
+                build_skipped_snapshot(&self.cached_identities, pci_idx, &dev.pci_bus_id, state)
+            })
+            .collect()
+    }
+
+    fn cached_idle_snapshot(
+        &self,
+        pci_bus_id: &str,
+        power_state: GpuPowerState,
+        include_pcie: bool,
+        backoff_enabled: bool,
+        now: Instant,
+    ) -> Option<NvidiaGpuSnapshot> {
+        if !should_serve_idle_cached(&self.idle_backoff, pci_bus_id, backoff_enabled, now) {
+            return None;
+        }
+        let mut cached = self.idle_backoff.get(pci_bus_id)?.cached_snapshot.clone()?;
+        cached.power_state = power_state;
+        if !include_pcie {
+            cached.pcie_tx_kib_per_sec = None;
+            cached.pcie_rx_kib_per_sec = None;
+        }
+        Some(cached)
+    }
+}
+
+fn record_idle_backoff_sample(
+    idle_backoff: &mut BTreeMap<String, GpuIdleBackoffState>,
+    pci_bus_id: &str,
+    snap: &NvidiaGpuSnapshot,
+    now: Instant,
+) {
+    let state = idle_backoff.entry(pci_bus_id.to_owned()).or_default();
+    if snap.gpu_util_percent == Some(0) {
+        state.consecutive_zero_samples = state
+            .consecutive_zero_samples
+            .saturating_add(1)
+            .min(IDLE_BACKOFF_THRESHOLD);
+        state.last_nvml_query_at = Some(now);
+        state.cached_snapshot = Some(snap.clone());
+    } else {
+        state.consecutive_zero_samples = 0;
+        state.last_nvml_query_at = Some(now);
+        state.cached_snapshot = None;
+    }
+}
+
+/// Returns `true` when `pci_bus_id` is in ADR 0003 idle backoff and can serve its cached active
+/// snapshot without issuing an NVML RPC at `now`.
+fn should_serve_idle_cached(
+    idle_backoff: &BTreeMap<String, GpuIdleBackoffState>,
+    pci_bus_id: &str,
+    backoff_enabled: bool,
+    now: Instant,
+) -> bool {
+    if !backoff_enabled {
+        return false;
+    }
+    let Some(state) = idle_backoff.get(pci_bus_id) else {
+        return false;
+    };
+    state.consecutive_zero_samples >= IDLE_BACKOFF_THRESHOLD
+        && state.cached_snapshot.is_some()
+        && state
+            .last_nvml_query_at
+            .is_some_and(|last| now.saturating_duration_since(last) < IDLE_BACKOFF_INTERVAL)
 }
 
 /// Evaluates PCI `power/runtime_status` for all cached NVIDIA GPUs, rescanning PCI topology
@@ -840,6 +1116,7 @@ fn collect_rtd3_gates(
     sys_root: &Path,
     pci_devices: &mut Vec<PciNvidiaDevice>,
     pcie_baselines: &mut BTreeMap<String, PcieCounterBaseline>,
+    idle_backoff: &mut BTreeMap<String, GpuIdleBackoffState>,
 ) -> Vec<Rtd3Gate> {
     let mut gates = Vec::with_capacity(pci_devices.len());
     let mut needs_rescan = false;
@@ -856,6 +1133,7 @@ fn collect_rtd3_gates(
     if needs_rescan {
         *pci_devices = scan_pci_nvidia_gpus(sys_root);
         pcie_baselines.clear();
+        idle_backoff.clear();
         gates.clear();
         for dev in pci_devices.iter() {
             let gate = read_pci_runtime_status(sys_root, &dev.sysfs_dir_name)
@@ -964,7 +1242,10 @@ fn merge_active_sample(
         vram_free_bytes: sample.vram_free_bytes,
         temperature_celsius: sample.temperature_celsius,
         hotspot_temp_celsius: sample.hotspot_temp_celsius,
-        power_draw_watts: sample.power_draw_watts,
+        power_draw_watts: sanitize_power_draw_watts(
+            sample.power_draw_watts,
+            sample.power_limit_watts,
+        ),
         power_limit_watts: sample.power_limit_watts,
         graphics_clock_mhz: sample.graphics_clock_mhz,
         memory_clock_mhz: sample.memory_clock_mhz,
@@ -1123,6 +1404,8 @@ mod tests {
         query_calls: AtomicUsize,
         pcie_query_calls: AtomicUsize,
         reset_calls: AtomicUsize,
+        nvml_shutdown_calls: AtomicUsize,
+        safe_forget_calls: AtomicUsize,
         fail_init: AtomicBool,
         fail_session_once: AtomicBool,
     }
@@ -1211,8 +1494,34 @@ mod tests {
             Ok(sample)
         }
 
-        fn reset(&mut self) {
+        fn reset(&mut self, allow_shutdown: bool) {
             self.counters.reset_calls.fetch_add(1, Ordering::SeqCst);
+            if self.initialized {
+                if allow_shutdown {
+                    self.counters
+                        .nvml_shutdown_calls
+                        .fetch_add(1, Ordering::SeqCst);
+                } else {
+                    self.counters
+                        .safe_forget_calls
+                        .fetch_add(1, Ordering::SeqCst);
+                }
+            }
+            self.initialized = false;
+        }
+
+        fn shutdown_on_drop(&mut self, allow_shutdown: bool) {
+            if self.initialized {
+                if allow_shutdown {
+                    self.counters
+                        .nvml_shutdown_calls
+                        .fetch_add(1, Ordering::SeqCst);
+                } else {
+                    self.counters
+                        .safe_forget_calls
+                        .fetch_add(1, Ordering::SeqCst);
+                }
+            }
             self.initialized = false;
         }
     }
@@ -1776,6 +2085,330 @@ mod tests {
         assert_eq!(performance_state_to_u8(PerformanceState::Eight), Some(8));
         assert_eq!(performance_state_to_u8(PerformanceState::Fifteen), Some(15));
         assert_eq!(performance_state_to_u8(PerformanceState::Unknown), None);
+    }
+
+    #[test]
+    fn adr_0003_idle_backoff_throttles_after_three_zero_samples_and_resumes_immediately() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_mock_pci_device(
+            dir.path(),
+            "0000:02:00.0",
+            "0x10de\n",
+            "0x030000\n",
+            Some("active\n"),
+        );
+
+        let mk_util = |util: u32, temp: f32| NvmlDeviceSample {
+            index: Some(0),
+            raw_pci_bus_id: Some("00000000:02:00.0".to_owned()),
+            name: Some("NVIDIA GeForce RTX 5090 Laptop GPU".to_owned()),
+            gpu_util_percent: Some(util),
+            temperature_celsius: Some(temp),
+            power_draw_watts: Some(12.0),
+            power_limit_watts: Some(150.0),
+            ..NvmlDeviceSample::default()
+        };
+
+        let counters = Arc::new(MockCounters::default());
+        let backend = MockNvmlBackend::new(Arc::clone(&counters)).with_sample_sequence(
+            "0000:02:00.0",
+            vec![
+                mk_util(0, 41.0),  // #1 (t=0s): 1st zero sample
+                mk_util(0, 40.0),  // #2 (t=1s): 2nd zero sample
+                mk_util(0, 39.0),  // #3 (t=2s): 3rd zero sample -> enters 15s backoff
+                mk_util(0, 38.0),  // #4 (t=17s): after 15s backoff, still 0%
+                mk_util(24, 46.0), // #5 (t=32s): load > 0% -> exits backoff
+                mk_util(15, 48.0), // #6 (t=33s): normal cadence resumed immediately!
+                mk_util(0, 42.0),  // #7 (t=34s): 1st zero sample
+                mk_util(0, 41.0),  // #8 (t=35s): 2nd zero sample
+                mk_util(0, 40.0),  // #9 (t=36s): 3rd zero sample -> re-enters backoff
+                mk_util(0, 39.5),  // #10 (t=37s): gpu_tab_active = true bypasses backoff
+                mk_util(0, 39.0),  // #11 (t=38s): still active on GPU tab
+                mk_util(0, 38.5),  // #12 (t=39s): gpu_tab_active = false, 1st zero
+                mk_util(0, 38.0),  // #13 (t=40s): 2nd zero
+                mk_util(0, 37.5),  // #14 (t=41s): 3rd zero -> back into backoff
+                mk_util(0, 37.0),  // #15 (t=42s): rtd3_sleep_guard = false bypasses backoff
+            ],
+        );
+        let mut collector = NvmlGpuCollector::with_backend(dir.path(), Box::new(backend));
+        assert!(collector.rtd3_sleep_guard());
+        assert!(!collector.gpu_tab_active());
+
+        let t0 = Instant::now();
+        let s1 = collector.poll_at(false, t0);
+        assert_eq!(s1[0].temperature_celsius, Some(41.0));
+        let s2 = collector.poll_at(false, t0 + Duration::from_secs(1));
+        assert_eq!(s2[0].temperature_celsius, Some(40.0));
+        let s3 = collector.poll_at(false, t0 + Duration::from_secs(2));
+        assert_eq!(s3[0].temperature_celsius, Some(39.0));
+        assert_eq!(counters.query_calls.load(Ordering::SeqCst), 3);
+
+        // During the 15s backoff window (t=3s and t=16s), zero NVML queries occur and the
+        // cached active snapshot (39.0 °C) is served.
+        let s_cached_1 = collector.poll_at(false, t0 + Duration::from_secs(3));
+        assert_eq!(counters.query_calls.load(Ordering::SeqCst), 3);
+        assert_eq!(s_cached_1[0].power_state, GpuPowerState::Active);
+        assert_eq!(s_cached_1[0].temperature_celsius, Some(39.0));
+
+        let s_cached_2 = collector.poll_at(false, t0 + Duration::from_secs(16));
+        assert_eq!(counters.query_calls.load(Ordering::SeqCst), 3);
+        assert_eq!(s_cached_2[0].temperature_celsius, Some(39.0));
+
+        // At t=17s (15s after t=2s): backoff expires -> queries NVML (#4), still 0% -> re-backs off.
+        let s4 = collector.poll_at(false, t0 + Duration::from_secs(17));
+        assert_eq!(counters.query_calls.load(Ordering::SeqCst), 4);
+        assert_eq!(s4[0].temperature_celsius, Some(38.0));
+
+        let s_cached_3 = collector.poll_at(false, t0 + Duration::from_secs(31));
+        assert_eq!(counters.query_calls.load(Ordering::SeqCst), 4);
+        assert_eq!(s_cached_3[0].temperature_celsius, Some(38.0));
+
+        // At t=32s: NVML reports 24% load (#5) -> exits backoff immediately; t=33s queries (#6)!
+        let s5 = collector.poll_at(false, t0 + Duration::from_secs(32));
+        assert_eq!(counters.query_calls.load(Ordering::SeqCst), 5);
+        assert_eq!(s5[0].gpu_util_percent, Some(24));
+
+        let s6 = collector.poll_at(false, t0 + Duration::from_secs(33));
+        assert_eq!(counters.query_calls.load(Ordering::SeqCst), 6);
+        assert_eq!(s6[0].gpu_util_percent, Some(15));
+
+        // Re-enter backoff after 3 consecutive 0% samples (#7, #8, #9).
+        let _ = collector.poll_at(false, t0 + Duration::from_secs(34));
+        let _ = collector.poll_at(false, t0 + Duration::from_secs(35));
+        let _ = collector.poll_at(false, t0 + Duration::from_secs(36));
+        assert_eq!(counters.query_calls.load(Ordering::SeqCst), 9);
+
+        // Activating the GPU tab immediately returns to normal cadence (#10, #11).
+        collector.set_gpu_tab_active(true);
+        let s10 = collector.poll_at(false, t0 + Duration::from_secs(37));
+        assert_eq!(counters.query_calls.load(Ordering::SeqCst), 10);
+        assert_eq!(s10[0].temperature_celsius, Some(39.5));
+        let _ = collector.poll_at(false, t0 + Duration::from_secs(38));
+        assert_eq!(counters.query_calls.load(Ordering::SeqCst), 11);
+
+        // Leaving GPU tab re-enables backoff after 3 zero samples (#12, #13, #14).
+        collector.set_gpu_tab_active(false);
+        let _ = collector.poll_at(false, t0 + Duration::from_secs(39));
+        let _ = collector.poll_at(false, t0 + Duration::from_secs(40));
+        let _ = collector.poll_at(false, t0 + Duration::from_secs(41));
+        assert_eq!(counters.query_calls.load(Ordering::SeqCst), 14);
+
+        // Disabling `rtd3_sleep_guard` immediately bypasses backoff (#15).
+        collector.set_rtd3_sleep_guard(false);
+        let s15 = collector.poll_at(false, t0 + Duration::from_secs(42));
+        assert_eq!(counters.query_calls.load(Ordering::SeqCst), 15);
+        assert_eq!(s15[0].temperature_celsius, Some(37.0));
+    }
+
+    #[test]
+    fn adr_0003_idle_backoff_still_detects_sysfs_d3_transitions_immediately() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_mock_pci_device(
+            dir.path(),
+            "0000:02:00.0",
+            "0x10de\n",
+            "0x030000\n",
+            Some("active\n"),
+        );
+
+        let idle_sample = NvmlDeviceSample {
+            index: Some(0),
+            raw_pci_bus_id: Some("00000000:02:00.0".to_owned()),
+            name: Some("RTX 5090 Laptop".to_owned()),
+            gpu_util_percent: Some(0),
+            temperature_celsius: Some(40.0),
+            ..NvmlDeviceSample::default()
+        };
+        let counters = Arc::new(MockCounters::default());
+        let backend =
+            MockNvmlBackend::new(Arc::clone(&counters)).with_sample("0000:02:00.0", idle_sample);
+        let mut collector = NvmlGpuCollector::with_backend(dir.path(), Box::new(backend));
+
+        let t0 = Instant::now();
+        for sec in 0..3 {
+            let _ = collector.poll_at(false, t0 + Duration::from_secs(sec));
+        }
+        assert_eq!(counters.query_calls.load(Ordering::SeqCst), 3);
+
+        // While backed off, kernel suspends GPU to D3cold -> sysfs check detects immediately!
+        set_mock_runtime_status(dir.path(), "0000:02:00.0", "suspended\n");
+        let susp = collector.poll_at(false, t0 + Duration::from_secs(4));
+        assert_eq!(susp[0].power_state, GpuPowerState::SuspendedD3);
+        assert!(susp[0].temperature_celsius.is_none());
+        assert_eq!(counters.query_calls.load(Ordering::SeqCst), 3);
+
+        // Transitioning ("resuming") also bypasses NVML immediately.
+        set_mock_runtime_status(dir.path(), "0000:02:00.0", "resuming\n");
+        let resuming = collector.poll_at(false, t0 + Duration::from_secs(5));
+        assert_eq!(resuming[0].power_state, GpuPowerState::Transitioning);
+        assert_eq!(counters.query_calls.load(Ordering::SeqCst), 3);
+
+        // Once active again after D3 wake, fresh NVML query runs immediately (cache was cleared).
+        set_mock_runtime_status(dir.path(), "0000:02:00.0", "active\n");
+        let awake = collector.poll_at(false, t0 + Duration::from_secs(6));
+        assert_eq!(awake[0].power_state, GpuPowerState::Active);
+        assert_eq!(awake[0].temperature_celsius, Some(40.0));
+        assert_eq!(counters.query_calls.load(Ordering::SeqCst), 4);
+    }
+
+    #[test]
+    fn power_spike_filter_discards_implausible_post_wake_readings() {
+        assert_eq!(sanitize_power_draw_watts(None, Some(150.0)), None);
+        assert_eq!(sanitize_power_draw_watts(Some(f32::NAN), Some(150.0)), None);
+        assert_eq!(
+            sanitize_power_draw_watts(Some(f32::INFINITY), Some(150.0)),
+            None
+        );
+        assert_eq!(sanitize_power_draw_watts(Some(-0.1), Some(150.0)), None);
+        assert_eq!(sanitize_power_draw_watts(Some(1000.1), None), None);
+        assert_eq!(sanitize_power_draw_watts(Some(1000.0), None), Some(1000.0));
+        assert_eq!(sanitize_power_draw_watts(Some(0.0), Some(150.0)), Some(0.0));
+        assert_eq!(
+            sanitize_power_draw_watts(Some(150.0), Some(150.0)),
+            Some(150.0)
+        );
+        assert_eq!(sanitize_power_draw_watts(Some(150.1), Some(150.0)), None);
+        // Zero/negative/NaN power limits are ignored (do not discard valid power draw).
+        assert_eq!(sanitize_power_draw_watts(Some(42.5), Some(0.0)), Some(42.5));
+        assert_eq!(
+            sanitize_power_draw_watts(Some(42.5), Some(-10.0)),
+            Some(42.5)
+        );
+        assert_eq!(
+            sanitize_power_draw_watts(Some(42.5), Some(f32::NAN)),
+            Some(42.5)
+        );
+
+        // End-to-end check via NvmlGpuCollector::poll().
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_mock_pci_device(
+            dir.path(),
+            "0000:02:00.0",
+            "0x10de\n",
+            "0x030000\n",
+            Some("active\n"),
+        );
+        let mut spike_sample = sample_rtx_5090_laptop();
+        spike_sample.power_draw_watts = Some(890.0); // exceeds 150.0 W limit
+        spike_sample.power_limit_watts = Some(150.0);
+        let counters = Arc::new(MockCounters::default());
+        let backend =
+            MockNvmlBackend::new(Arc::clone(&counters)).with_sample("0000:02:00.0", spike_sample);
+        let mut collector = NvmlGpuCollector::with_backend(dir.path(), Box::new(backend));
+
+        let gpus = collector.poll();
+        assert_eq!(gpus.len(), 1);
+        assert_eq!(gpus[0].power_draw_watts, None);
+        assert_eq!(gpus[0].power_limit_watts, Some(150.0));
+    }
+
+    #[test]
+    fn safe_drop_never_invokes_nvml_shutdown_when_all_gpus_suspended_d3() {
+        // Case 1: Active GPU dropped while active -> normal `nvmlShutdown()`.
+        let dir_active = tempfile::tempdir().expect("tempdir");
+        write_mock_pci_device(
+            dir_active.path(),
+            "0000:02:00.0",
+            "0x10de\n",
+            "0x030000\n",
+            Some("active\n"),
+        );
+        let counters_active = Arc::new(MockCounters::default());
+        {
+            let backend = MockNvmlBackend::new(Arc::clone(&counters_active))
+                .with_sample("0000:02:00.0", sample_rtx_5090_laptop());
+            let mut collector =
+                NvmlGpuCollector::with_backend(dir_active.path(), Box::new(backend));
+            let _ = collector.poll();
+        }
+        assert_eq!(
+            counters_active.nvml_shutdown_calls.load(Ordering::SeqCst),
+            1
+        );
+        assert_eq!(counters_active.safe_forget_calls.load(Ordering::SeqCst), 0);
+
+        // Case 2: Active GPU transitions to D3cold in sysfs before Drop (even without re-polling)
+        // -> MUST skip `nvmlShutdown()` via safe forget so sleeping dGPU is never woken on exit!
+        let dir_d3 = tempfile::tempdir().expect("tempdir");
+        write_mock_pci_device(
+            dir_d3.path(),
+            "0000:02:00.0",
+            "0x10de\n",
+            "0x030000\n",
+            Some("active\n"),
+        );
+        let counters_d3 = Arc::new(MockCounters::default());
+        {
+            let backend = MockNvmlBackend::new(Arc::clone(&counters_d3))
+                .with_sample("0000:02:00.0", sample_rtx_5090_laptop());
+            let mut collector = NvmlGpuCollector::with_backend(dir_d3.path(), Box::new(backend));
+            let _ = collector.poll();
+            set_mock_runtime_status(dir_d3.path(), "0000:02:00.0", "suspended\n");
+        }
+        assert_eq!(counters_d3.nvml_shutdown_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(counters_d3.safe_forget_calls.load(Ordering::SeqCst), 1);
+
+        // Case 3: Multi-GPU: one active + one suspended -> shutdown allowed; BOTH suspended -> forget!
+        let dir_multi = tempfile::tempdir().expect("tempdir");
+        write_mock_pci_device(
+            dir_multi.path(),
+            "0000:01:00.0",
+            "0x10de\n",
+            "0x030000\n",
+            Some("active\n"),
+        );
+        write_mock_pci_device(
+            dir_multi.path(),
+            "0000:02:00.0",
+            "0x10de\n",
+            "0x030200\n",
+            Some("suspended\n"),
+        );
+        let counters_partial = Arc::new(MockCounters::default());
+        {
+            let mut s0 = sample_rtx_5090_laptop();
+            s0.raw_pci_bus_id = Some("00000000:01:00.0".to_owned());
+            let backend =
+                MockNvmlBackend::new(Arc::clone(&counters_partial)).with_sample("0000:01:00.0", s0);
+            let mut collector = NvmlGpuCollector::with_backend(dir_multi.path(), Box::new(backend));
+            let _ = collector.poll();
+        }
+        assert_eq!(
+            counters_partial.nvml_shutdown_calls.load(Ordering::SeqCst),
+            1
+        );
+        assert_eq!(counters_partial.safe_forget_calls.load(Ordering::SeqCst), 0);
+
+        let counters_both_d3 = Arc::new(MockCounters::default());
+        {
+            let mut s0 = sample_rtx_5090_laptop();
+            s0.raw_pci_bus_id = Some("00000000:01:00.0".to_owned());
+            let backend =
+                MockNvmlBackend::new(Arc::clone(&counters_both_d3)).with_sample("0000:01:00.0", s0);
+            let mut collector = NvmlGpuCollector::with_backend(dir_multi.path(), Box::new(backend));
+            let _ = collector.poll();
+            set_mock_runtime_status(dir_multi.path(), "0000:01:00.0", "suspended\n");
+            let _ = collector.poll();
+        }
+        assert_eq!(
+            counters_both_d3.nvml_shutdown_calls.load(Ordering::SeqCst),
+            0
+        );
+        assert_eq!(counters_both_d3.safe_forget_calls.load(Ordering::SeqCst), 1);
+
+        // Case 4: Uninitialized collector (suspended from startup) invokes neither shutdown nor forget.
+        let counters_uninit = Arc::new(MockCounters::default());
+        {
+            let backend = MockNvmlBackend::new(Arc::clone(&counters_uninit));
+            let mut collector = NvmlGpuCollector::with_backend(dir_d3.path(), Box::new(backend));
+            let _ = collector.poll();
+        }
+        assert_eq!(counters_uninit.init_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            counters_uninit.nvml_shutdown_calls.load(Ordering::SeqCst),
+            0
+        );
+        assert_eq!(counters_uninit.safe_forget_calls.load(Ordering::SeqCst), 0);
     }
 
     #[test]

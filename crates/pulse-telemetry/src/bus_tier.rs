@@ -81,9 +81,14 @@ impl PollMask {
     pub const NETWORK_WIFI: Self = Self(1 << 13);
     /// Cold/Push Tier: `system76-power` / `UPower.PowerProfiles` active profile & graphics mode.
     pub const POWER_PROFILES: Self = Self(1 << 14);
+    /// Warm Tier (D3-gated): non-blocking NVML `PCIe` byte-counter RPCs (`field_values_for`).
+    ///
+    /// Decoupled from [`Self::HWMON_SLOW`] so the GPU detail tab gets live `PCIe` TX/RX
+    /// throughput without waking slow `SMBus` (`spd5118`) or `NVMe`/`ACPI` `hwmon` buses.
+    pub const GPU_NVML_PCIE: Self = Self(1 << 15);
 
     /// All defined bits mask.
-    const ALL_BITS: u32 = (1 << 15) - 1;
+    const ALL_BITS: u32 = (1 << 16) - 1;
 
     /// Returns an empty mask with no collectors enabled.
     pub const fn empty() -> Self {
@@ -119,7 +124,8 @@ impl PollMask {
                 | Self::STORAGE_MOUNTS.0
                 | Self::STORAGE_SMART.0
                 | Self::NETWORK_WIFI.0
-                | Self::POWER_PROFILES.0,
+                | Self::POWER_PROFILES.0
+                | Self::GPU_NVML_PCIE.0,
         )
     }
 
@@ -220,6 +226,7 @@ impl fmt::Debug for PollMask {
             (PollMask::STORAGE_SMART, "STORAGE_SMART"),
             (PollMask::NETWORK_WIFI, "NETWORK_WIFI"),
             (PollMask::POWER_PROFILES, "POWER_PROFILES"),
+            (PollMask::GPU_NVML_PCIE, "GPU_NVML_PCIE"),
         ];
 
         f.write_str("PollMask(")?;
@@ -388,6 +395,29 @@ impl TelemetryEngine {
         self.cpu.set_coretemp_mode(mode);
     }
 
+    /// Returns whether the RTD3 sleep guard (ADR 0003 idle backoff) is enabled for NVIDIA GPUs.
+    pub const fn rtd3_sleep_guard(&self) -> bool {
+        self.nvidia_gpu.rtd3_sleep_guard()
+    }
+
+    /// Enables or disables the RTD3 sleep guard (ADR 0003 15s idle backoff) for NVIDIA GPUs.
+    pub fn set_rtd3_sleep_guard(&mut self, enabled: bool) {
+        self.nvidia_gpu.set_rtd3_sleep_guard(enabled);
+    }
+
+    /// Returns whether the interactive GPU detail tab is currently active.
+    pub const fn gpu_tab_active(&self) -> bool {
+        self.nvidia_gpu.gpu_tab_active()
+    }
+
+    /// Informs the NVIDIA GPU collector whether the interactive GPU tab is currently active.
+    ///
+    /// When `active` is `true`, ADR 0003 idle backoff pauses so the user sees live metrics
+    /// immediately; when `false`, idle backoff resumes when `rtd3_sleep_guard` is enabled.
+    pub fn set_gpu_tab_active(&mut self, active: bool) {
+        self.nvidia_gpu.set_gpu_tab_active(active);
+    }
+
     /// Executes a synchronous Hot + Warm Tier telemetry sweep filtered by `mask`,
     /// records microsecond [`SweepTimings`], pushes a zero-alloc [`HistoryPoint`] into
     /// both 60s and 300s ring buffers, and returns the updated [`SystemSnapshot`].
@@ -441,13 +471,14 @@ impl TelemetryEngine {
             add_tier_timing(&mut timings, us, true);
         }
 
-        // Domain 4: NVIDIA GPU via NVML (D3cold gated; PCIe counter RPCs gated to popup/Warm)
+        // Domain 4: NVIDIA GPU via NVML (D3cold gated; PCIe counter RPCs gated to GPU_NVML_PCIE)
         if mask.contains(PollMask::GPU_NVML) {
             let t0 = Instant::now();
-            self.latest.nvidia_gpus = self.nvidia_gpu.poll_with_pcie(include_slow_hwmon);
+            let include_pcie = mask.contains(PollMask::GPU_NVML_PCIE);
+            self.latest.nvidia_gpus = self.nvidia_gpu.poll_with_pcie(include_pcie);
             let us = elapsed_us(t0);
             timings.nvidia_gpu_us = us;
-            add_tier_timing(&mut timings, us, include_slow_hwmon);
+            add_tier_timing(&mut timings, us, include_pcie);
         }
 
         // Domain 5: DRM Multi-GPU AMD/Intel (+ optional Tier-2 fdinfo)
@@ -567,6 +598,11 @@ impl TelemetryEngine {
         &mut self.hwmon
     }
 
+    /// Mutable access to the NVIDIA NVML GPU collector.
+    pub const fn nvidia_gpu_mut(&mut self) -> &mut NvmlGpuCollector {
+        &mut self.nvidia_gpu
+    }
+
     /// Mutable access to the storage collector (e.g. SMART cache TTL or test injection).
     pub const fn storage_mut(&mut self) -> &mut StorageCollector {
         &mut self.storage
@@ -645,6 +681,7 @@ mod tests {
         assert!(!closed.contains(PollMask::TOP_PROCS));
         assert!(!closed.contains(PollMask::STORAGE_MOUNTS));
         assert!(!closed.contains(PollMask::GPU_DRM_FDINFO));
+        assert!(!closed.contains(PollMask::GPU_NVML_PCIE));
 
         let open = PollMask::popup_open();
         assert!(open.contains(closed));
@@ -654,18 +691,29 @@ mod tests {
         assert!(open.contains(PollMask::STORAGE_SMART));
         assert!(open.contains(PollMask::NETWORK_WIFI));
         assert!(open.contains(PollMask::POWER_PROFILES));
+        assert!(open.contains(PollMask::GPU_NVML_PCIE));
         // Expensive Tier-2 fdinfo stays opt-in even when popup is open.
         assert!(!open.contains(PollMask::GPU_DRM_FDINFO));
 
         let full = PollMask::full();
         assert!(full.contains(open));
         assert!(full.contains(PollMask::GPU_DRM_FDINFO));
+        assert!(full.contains(PollMask::GPU_NVML_PCIE));
 
-        let custom = PollMask::CPU | PollMask::MEMORY;
+        let custom = PollMask::CPU | PollMask::MEMORY | PollMask::GPU_NVML_PCIE;
         assert!(custom.contains(PollMask::CPU));
+        assert!(custom.contains(PollMask::GPU_NVML_PCIE));
         assert!(!custom.contains(PollMask::DISK_IO));
-        assert_eq!(custom.difference(PollMask::CPU), PollMask::MEMORY);
-        assert!(format!("{custom:?}").contains("CPU | MEMORY"));
+        assert_eq!(
+            custom.difference(PollMask::CPU | PollMask::GPU_NVML_PCIE),
+            PollMask::MEMORY
+        );
+        assert!(format!("{custom:?}").contains("CPU | MEMORY | GPU_NVML_PCIE"));
+        assert_eq!(
+            PollMask::from_bits_truncate(u32::MAX),
+            PollMask::full(),
+            "ALL_BITS must match PollMask::full()"
+        );
     }
 
     #[test]
@@ -706,5 +754,26 @@ mod tests {
         let _ = engine.sweep_popup_open();
         assert_eq!(engine.history_60s().len(), 2);
         assert_eq!(engine.history_300s().len(), 2);
+    }
+
+    #[test]
+    fn telemetry_engine_forwards_rtd3_flags_and_decouples_gpu_nvml_pcie_from_hwmon_slow() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut engine = TelemetryEngine::with_roots(dir.path(), dir.path());
+
+        assert!(engine.rtd3_sleep_guard());
+        assert!(!engine.gpu_tab_active());
+
+        engine.set_rtd3_sleep_guard(false);
+        engine.set_gpu_tab_active(true);
+        assert!(!engine.rtd3_sleep_guard());
+        assert!(engine.gpu_tab_active());
+        assert!(!engine.nvidia_gpu_mut().rtd3_sleep_guard());
+        assert!(engine.nvidia_gpu_mut().gpu_tab_active());
+
+        // Sweeping with GPU_NVML | GPU_NVML_PCIE must NOT execute HWMON_SLOW.
+        let snap = engine.sweep(PollMask::GPU_NVML | PollMask::GPU_NVML_PCIE);
+        assert_eq!(snap.timings.hwmon_us, 0);
+        assert_eq!(snap.hwmon.chips.len(), 0);
     }
 }
