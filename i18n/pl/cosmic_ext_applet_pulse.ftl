@@ -54,7 +54,7 @@ item-category-separator = Separator
 ### Top-Bar Layout Presets
 preset-minimalist = Minimalistyczny
 preset-performance-pro = Wydajność Pro
-preset-thermal-watcher = Strażnik temperatur
+preset-thermal-watcher = Kontrola temp.
 preset-power-bar = Pasek zasilania
 preset-micro-rings-only = Tylko mikropierścienie
 
@@ -269,7 +269,7 @@ overview-memory-swapfile = Plik wymiany
 overview-memory-swap-partition = Partycja wym.
 overview-memory-disk-swap = Wymiana na dysku
 overview-memory-legend-active = Aktywna
-overview-memory-legend-cache = Podręczna
+overview-memory-legend-cache = Cache
 overview-memory-legend-free = Wolna
 overview-memory-status-off = Wył.
 overview-memory-status-idle = Bezczynny
@@ -329,7 +329,7 @@ overview-storage-a11y-critical = Aktywny krytyczny alert pamięci masowej.
 overview-storage-a11y-open-tab = Otwórz kartę Dyski.
 
 ## Overview: Fans & Thermals Card
-overview-fans-title = Wentylatory i temperatury
+overview-fans-title = Went. i temp.
 overview-fans-badge-crit = Kryt.
 overview-fans-badge-warn = Uwaga
 overview-fans-unit-rpm = obr./min

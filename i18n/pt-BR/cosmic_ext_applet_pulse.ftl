@@ -98,9 +98,9 @@ header-close-name = Fechar Pulse
 header-close-desc = Fechar painel flutuante do Pulse
 header-close-tooltip = Fechar painel flutuante
 
-footer-customize-top-bar = Personalizar barra
+footer-customize-top-bar = Ajustar barra
 footer-customize-top-bar-desc = Abrir as configurações do Pulse para personalizar indicadores e predefinições da barra superior
-footer-system-monitor = Monitor do sistema
+footer-system-monitor = Monitor sist.
 footer-system-monitor-desc = Abrir o Monitor do sistema do COSMIC
 
 ### Top Bar & Panel Accessibility
@@ -325,7 +325,7 @@ overview-storage-a11y-critical = Alerta crítico de armazenamento ativo.
 overview-storage-a11y-open-tab = Abrir aba de Discos.
 
 ## Overview: Fans & Thermals Card
-overview-fans-title = Ventoinhas e temperaturas
+overview-fans-title = Vent. e temp.
 overview-fans-badge-crit = Crít.
 overview-fans-badge-warn = Aviso
 overview-fans-unit-rpm = RPM

@@ -260,7 +260,7 @@ overview-gpu-a11y-memory = { $label } { $usage }
 overview-gpu-a11y-open-tab = { $summary }. GPU-Reiter öffnen.
 
 ## Overview: Memory Card
-overview-memory-title = Arbeitsspeicher
+overview-memory-title = Speicher
 overview-memory-zram = ZRAM
 overview-memory-swap = Swap
 overview-memory-swapfile = Swap-Datei
@@ -321,7 +321,7 @@ overview-storage-a11y-critical = Kritische Datenträgerwarnung aktiv.
 overview-storage-a11y-open-tab = Laufw.-Reiter öffnen.
 
 ## Overview: Fans & Thermals Card
-overview-fans-title = Lüfter & Temperaturen
+overview-fans-title = Lüfter & Temp.
 overview-fans-badge-crit = Krit.
 overview-fans-badge-warn = Warn.
 overview-fans-unit-rpm = RPM

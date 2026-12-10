@@ -100,7 +100,7 @@ header-close-tooltip = Fermer la fenêtre
 
 footer-customize-top-bar = Régler la barre
 footer-customize-top-bar-desc = Ouvrir les paramètres de Pulse pour personnaliser les pastilles et préréglages de la barre supérieure
-footer-system-monitor = Moniteur système
+footer-system-monitor = Moniteur sys.
 footer-system-monitor-desc = Lancer le Moniteur système COSMIC
 
 ### Top Bar & Panel Accessibility
@@ -321,7 +321,7 @@ overview-storage-a11y-critical = Alerte de stockage critique active.
 overview-storage-a11y-open-tab = Ouvrir l’onglet Stockage.
 
 ## Overview: Fans & Thermals Card
-overview-fans-title = Ventilateurs et températures
+overview-fans-title = Ventil. & temp.
 overview-fans-badge-crit = Crit.
 overview-fans-badge-warn = Avert.
 overview-fans-unit-rpm = RPM

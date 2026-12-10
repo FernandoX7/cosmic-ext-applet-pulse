@@ -53,8 +53,8 @@ item-category-separator = Разделитель
 
 ### Top-Bar Layout Presets
 preset-minimalist = Минимализм
-preset-performance-pro = Производительность Pro
-preset-thermal-watcher = Контроль температуры
+preset-performance-pro = Произв. Pro
+preset-thermal-watcher = Термоконтроль
 preset-power-bar = Энергопанель
 preset-micro-rings-only = Только микрокольца
 
@@ -100,7 +100,7 @@ header-close-tooltip = Закрыть всплывающее окно
 
 footer-customize-top-bar = Настроить панель
 footer-customize-top-bar-desc = Открыть настройки Pulse для настройки индикаторов верхней панели и готовых раскладок
-footer-system-monitor = Системный монитор
+footer-system-monitor = Сис. монитор
 footer-system-monitor-desc = Запустить Системный монитор COSMIC
 
 ### Top Bar & Panel Accessibility
@@ -270,7 +270,7 @@ overview-memory-swap-partition = Раздел подк.
 overview-memory-disk-swap = Подкачка на диске
 overview-memory-legend-active = Активно
 overview-memory-legend-cache = Кэш
-overview-memory-legend-free = Свободно
+overview-memory-legend-free = Своб.
 overview-memory-status-off = Выкл.
 overview-memory-status-idle = Простой
 overview-memory-status-no-swap = Нет подкачки
@@ -329,7 +329,7 @@ overview-storage-a11y-critical = Активно критическое опов�
 overview-storage-a11y-open-tab = Открыть вкладку «Диски».
 
 ## Overview: Fans & Thermals Card
-overview-fans-title = Вентиляторы и температуры
+overview-fans-title = Охлаждение
 overview-fans-badge-crit = Крит.
 overview-fans-badge-warn = Вним.
 overview-fans-unit-rpm = об/мин

@@ -54,7 +54,7 @@ item-category-separator = Separatore
 ### Top-Bar Layout Presets
 preset-minimalist = Minimalista
 preset-performance-pro = Prestazioni Pro
-preset-thermal-watcher = Monitoraggio termico
+preset-thermal-watcher = Monitor termico
 preset-power-bar = Barra energia
 preset-micro-rings-only = Solo micro-anelli
 
@@ -98,9 +98,9 @@ header-close-name = Chiudi Pulse
 header-close-desc = Chiudi il riquadro di Pulse
 header-close-tooltip = Chiudi riquadro
 
-footer-customize-top-bar = Personalizza barra
+footer-customize-top-bar = Configura barra
 footer-customize-top-bar-desc = Apri le impostazioni di Pulse per personalizzare gli indicatori della barra superiore e i profili di layout
-footer-system-monitor = Monitor di sistema
+footer-system-monitor = Monitor sist.
 footer-system-monitor-desc = Avvia il Monitor di sistema COSMIC
 
 ### Top Bar & Panel Accessibility
@@ -321,7 +321,7 @@ overview-storage-a11y-critical = Avviso critico archiviazione attivo.
 overview-storage-a11y-open-tab = Apri scheda Dischi.
 
 ## Overview: Fans & Thermals Card
-overview-fans-title = Ventole e temperature
+overview-fans-title = Ventole e temp.
 overview-fans-badge-crit = Crit.
 overview-fans-badge-warn = Avv.
 overview-fans-unit-rpm = RPM
