@@ -3,6 +3,7 @@
 
 //! Alert threshold & desktop notification settings sub-tab (`SettingsTab::Alerts`).
 
+use cosmic::iced::alignment::Horizontal;
 use cosmic::iced::widget::text::Wrapping;
 use cosmic::iced::{Alignment, Background, Border, Color, Length, Padding};
 use cosmic::{Element, font, theme, widget};
@@ -15,7 +16,7 @@ use super::{AlertRuleTarget, SettingsContext, SettingsMessage};
 use crate::fl;
 use crate::icons::PulseIcon;
 use crate::views::tabs::truncate_ellipsis;
-use crate::widgets::{bento_card, muted_caption, rgba8_to_color, status_badge, tinted_icon};
+use crate::widgets::{bento_card, bento_card_header, muted_caption, rgba8_to_color, status_badge};
 
 /// Minimum cooldown slider value in seconds.
 const COOLDOWN_SLIDER_MIN_SECS: u64 = 10;
@@ -295,7 +296,7 @@ fn render_master_alerts_card<'a>(
     ctx: &SettingsContext<'a>,
     colors: AlertsColors,
 ) -> Element<'a, SettingsMessage> {
-    let header = card_header(
+    let header = bento_card_header(
         PulseIcon::Thermal,
         colors.accent,
         fl!("settings-alerts-desktop-title"),
@@ -382,12 +383,13 @@ fn render_cooldown_controls<'a>(
     #[allow(clippy::cast_possible_truncation)]
     let slider_cooldown =
         eff_cooldown.clamp(COOLDOWN_SLIDER_MIN_SECS, COOLDOWN_SLIDER_MAX_SECS) as u32;
+    let cooldown_label = fl!("settings-alerts-cooldown");
 
-    let cooldown_header = widget::row::with_capacity(2)
+    let cooldown_header = widget::row::with_capacity(3)
         .align_y(Alignment::Center)
         .width(Length::Fill)
         .push(
-            widget::text::caption(fl!("settings-alerts-cooldown"))
+            widget::text::caption(cooldown_label.clone())
                 .size(11.5)
                 .class(theme::Text::Color(rgba8_to_color(colors.primary_text))),
         )
@@ -407,6 +409,7 @@ fn render_cooldown_controls<'a>(
         |v| SettingsMessage::SetAlertCooldownSecs(u64::from(v)),
     )
     .step(COOLDOWN_SLIDER_STEP_SECS as u32)
+    .name(cooldown_label)
     .width(Length::Fill);
 
     widget::column::with_capacity(2)
@@ -421,7 +424,7 @@ fn render_builtin_rules_card<'a>(
     ctx: &SettingsContext<'a>,
     colors: AlertsColors,
 ) -> Element<'a, SettingsMessage> {
-    let header = card_header(
+    let header = bento_card_header(
         PulseIcon::Cpu,
         colors.accent,
         fl!("settings-alerts-builtin-title"),
@@ -501,7 +504,7 @@ fn render_custom_sensor_alerts_card<'a>(
     ctx: &SettingsContext<'a>,
     colors: AlertsColors,
 ) -> Element<'a, SettingsMessage> {
-    let header = card_header(
+    let header = bento_card_header(
         PulseIcon::Storage,
         colors.accent,
         fl!("settings-alerts-custom-title"),
@@ -706,6 +709,7 @@ fn render_threshold_rule_editor<'a>(
     ));
 
     let warn_row = render_threshold_bound_row(
+        title,
         fl!("settings-alerts-bound-warn"),
         colors.warn,
         true,
@@ -716,6 +720,7 @@ fn render_threshold_rule_editor<'a>(
         colors.primary_text,
     );
     let crit_row = render_threshold_bound_row(
+        title,
         fl!("settings-alerts-bound-crit"),
         colors.critical,
         false,
@@ -737,6 +742,7 @@ fn render_threshold_rule_editor<'a>(
 
 #[allow(clippy::too_many_arguments)]
 fn render_threshold_bound_row<'a>(
+    rule_title: &str,
     label: String,
     label_color: Rgba8,
     is_warn: bool,
@@ -770,9 +776,11 @@ fn render_threshold_bound_row<'a>(
     let dec_msg = make_msg((val_disp - step_disp).clamp(min_disp, max_disp));
     let inc_msg = make_msg((val_disp + step_disp).clamp(min_disp, max_disp));
     let formatted_val = format_rule_value(kind, temp_unit, val_disp);
+    let slider_a11y_name = format!("{rule_title} — {label}");
 
     render_threshold_slider_row(
         label,
+        slider_a11y_name,
         label_color,
         val_disp,
         min_disp,
@@ -789,6 +797,7 @@ fn render_threshold_bound_row<'a>(
 #[allow(clippy::too_many_arguments)]
 fn render_threshold_slider_row<'a>(
     label: String,
+    slider_a11y_name: String,
     label_color: Rgba8,
     value_disp: f32,
     min_disp: f32,
@@ -821,6 +830,7 @@ fn render_threshold_slider_row<'a>(
         .push(
             widget::slider(min_disp..=max_disp, value_disp, on_slide)
                 .step(step_disp)
+                .name(slider_a11y_name)
                 .width(Length::Fill),
         )
         .push(pill_button(
@@ -830,12 +840,15 @@ fn render_threshold_slider_row<'a>(
             on_inc(),
         ))
         .push(
-            widget::text::caption(formatted_val)
-                .size(11.0)
-                .font(font::mono())
-                .width(Length::Fixed(52.0))
-                .wrapping(Wrapping::None)
-                .class(theme::Text::Color(rgba8_to_color(value_color))),
+            widget::container(
+                widget::text::caption(formatted_val)
+                    .size(11.0)
+                    .font(font::mono())
+                    .wrapping(Wrapping::None)
+                    .class(theme::Text::Color(rgba8_to_color(value_color))),
+            )
+            .width(Length::Fixed(60.0))
+            .align_x(Horizontal::Right),
         )
         .into()
 }
@@ -882,44 +895,20 @@ fn inline_status_banner<'a>(message: &str, color: Rgba8) -> Element<'a, Settings
     .padding(Padding::from([5, 7]))
     .width(Length::Fill)
     .class(theme::Container::custom(move |theme| {
+        let cosmic = theme.cosmic();
         let tint = rgba8_to_color(color);
         cosmic::iced::widget::container::Style {
             background: Some(Background::Color(tint.scale_alpha(0.12))),
             border: Border {
-                color: tint.scale_alpha(0.45),
+                color: tint.scale_alpha(if cosmic.is_high_contrast { 0.90 } else { 0.45 }),
                 width: 1.0,
-                radius: theme.cosmic().corner_radii.radius_xs.into(),
+                radius: cosmic.corner_radii.radius_xs.into(),
             },
             snap: true,
             ..Default::default()
         }
     }))
     .into()
-}
-
-fn card_header(
-    icon: PulseIcon,
-    icon_color: Rgba8,
-    title: impl Into<String>,
-    right: Option<Element<'_, SettingsMessage>>,
-) -> Element<'_, SettingsMessage> {
-    let mut row = widget::row::with_capacity(4)
-        .align_y(Alignment::Center)
-        .spacing(6)
-        .width(Length::Fill)
-        .push(tinted_icon(icon, icon_color, 14.0))
-        .push(
-            widget::text::caption(title.into())
-                .size(12.5)
-                .font(font::semibold())
-                .wrapping(Wrapping::None),
-        )
-        .push(widget::space::horizontal().width(Length::Fill));
-
-    if let Some(badge) = right {
-        row = row.push(badge);
-    }
-    row.into()
 }
 
 fn pill_button<'a>(
@@ -948,60 +937,87 @@ fn pill_button<'a>(
     .into()
 }
 
-fn pill_button_class(active: bool) -> theme::Button {
-    let make_style = move |focused: bool, theme: &cosmic::Theme, hovered: bool, pressed: bool| {
-        let cosmic = theme.cosmic();
-        let bg_layer = cosmic.background(theme.transparent);
-        let comp = &bg_layer.component;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PointerState {
+    Idle,
+    Hovered,
+    Pressed,
+}
 
-        let mut s = widget::button::Style::new();
-        s.border_radius = cosmic.corner_radii.radius_xs.into();
+fn pill_button_style(
+    active: bool,
+    focused: bool,
+    theme: &cosmic::Theme,
+    pointer: PointerState,
+) -> widget::button::Style {
+    let cosmic = theme.cosmic();
+    let bg_layer = cosmic.background(theme.transparent);
+    let comp = &bg_layer.component;
 
-        if active {
-            s.background = Some(Background::Color(cosmic.accent.base.into()));
-            s.text_color = Some(cosmic.accent.on.into());
-            s.icon_color = Some(cosmic.accent.on.into());
-            s.border_width = if focused { 1.5 } else { 1.0 };
-            s.border_color = if focused {
-                Color::from(cosmic.accent.on)
-            } else {
-                Color::from(cosmic.accent.base)
-            };
+    let mut s = widget::button::Style::new();
+    s.border_radius = cosmic.corner_radii.radius_xs.into();
+
+    if active {
+        s.background = Some(Background::Color(cosmic.accent.base.into()));
+        s.text_color = Some(cosmic.accent.on.into());
+        s.icon_color = Some(cosmic.accent.on.into());
+        s.border_width = if focused { 1.5 } else { 1.0 };
+        s.border_color = if focused {
+            Color::from(cosmic.accent.on)
+        } else if cosmic.is_high_contrast {
+            Color::from(bg_layer.divider)
         } else {
-            let fill = if pressed {
-                Color::from(comp.pressed)
-            } else if hovered {
-                Color::from(comp.hover)
-            } else if theme.transparent {
+            Color::from(cosmic.accent.base)
+        };
+    } else {
+        let fill = match pointer {
+            PointerState::Pressed => Color::from(comp.pressed),
+            PointerState::Hovered => Color::from(comp.hover),
+            PointerState::Idle if cosmic.is_high_contrast => Color::from(comp.base),
+            PointerState::Idle if theme.transparent => {
                 let base = Color::from(comp.base);
                 Color {
                     a: base.a.min(0.48),
                     ..base
                 }
+            }
+            PointerState::Idle => Color::from(comp.base).scale_alpha(0.75),
+        };
+        let border = if focused {
+            Color::from(cosmic.accent.base)
+        } else if cosmic.is_high_contrast {
+            Color::from(bg_layer.divider)
+        } else {
+            let alpha = if pointer == PointerState::Idle {
+                0.45
             } else {
-                Color::from(comp.base).scale_alpha(0.75)
+                0.80
             };
-            let border = if focused {
-                Color::from(cosmic.accent.base)
-            } else if cosmic.is_high_contrast {
-                Color::from(bg_layer.divider)
-            } else {
-                Color::from(bg_layer.divider).scale_alpha(if hovered { 0.80 } else { 0.45 })
-            };
-            s.background = Some(Background::Color(fill));
-            s.text_color = Some(comp.on.into());
-            s.icon_color = Some(comp.on.into());
-            s.border_width = if focused { 1.5 } else { 1.0 };
-            s.border_color = border;
-        }
-        s
-    };
+            Color::from(bg_layer.divider).scale_alpha(alpha)
+        };
+        s.background = Some(Background::Color(fill));
+        s.text_color = Some(comp.on.into());
+        s.icon_color = Some(comp.on.into());
+        s.border_width = if focused { 1.5 } else { 1.0 };
+        s.border_color = border;
+    }
+    s
+}
 
+fn pill_button_class(active: bool) -> theme::Button {
     theme::Button::Custom {
-        active: Box::new(move |focused, theme| make_style(focused, theme, false, false)),
-        disabled: Box::new(move |theme| make_style(false, theme, false, false)),
-        hovered: Box::new(move |focused, theme| make_style(focused, theme, true, false)),
-        pressed: Box::new(move |focused, theme| make_style(focused, theme, true, true)),
+        active: Box::new(move |focused, theme| {
+            pill_button_style(active, focused, theme, PointerState::Idle)
+        }),
+        disabled: Box::new(move |theme| {
+            pill_button_style(active, false, theme, PointerState::Idle)
+        }),
+        hovered: Box::new(move |focused, theme| {
+            pill_button_style(active, focused, theme, PointerState::Hovered)
+        }),
+        pressed: Box::new(move |focused, theme| {
+            pill_button_style(active, focused, theme, PointerState::Pressed)
+        }),
     }
 }
 
@@ -1173,5 +1189,23 @@ mod tests {
             in_flatpak: false,
         };
         let _el = view(&ctx);
+    }
+
+    #[test]
+    fn threshold_slider_value_slot_fits_max_fan_rpm_within_416px_popover() {
+        let worst = format_rule_value(RuleKind::FanRpmHigh, TempUnit::Celsius, 10_000.0);
+        assert_eq!(worst, "10000 RPM");
+        // At 11.0 px monospace (~6.4 px/char), 9 chars = 57.6 px <= 60.0 px reserved slot.
+        #[allow(clippy::cast_precision_loss)]
+        let est_px = (worst.chars().count() as f32) * 6.4;
+        assert!(
+            est_px <= 60.0,
+            "worst value {worst:?} ({est_px:.1}px) > 60px"
+        );
+
+        // 32px label + 4 + 22px '-' + 4 + slider + 4 + 22px '+' + 4 + 60px value = 152px fixed <= 392px.
+        let fixed_chrome = 32.0 + 4.0 + 22.0 + 4.0 + 4.0 + 22.0 + 4.0 + 60.0;
+        let card_inner_w = 416.0 - 4.0 - 20.0;
+        assert!(card_inner_w - fixed_chrome >= 200.0);
     }
 }

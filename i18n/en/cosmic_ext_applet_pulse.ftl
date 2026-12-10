@@ -1004,9 +1004,17 @@ settings-top-bar-px = { $value } px
 settings-top-bar-pills-on = { $enabled }/{ $total } on
 settings-top-bar-preview-title = Live Top-Bar Preview
 settings-top-bar-preview-hint = Inert live preview on your active COSMIC panel theme (scrolls if wide)
+settings-top-bar-budget-title = Panel Space
+settings-top-bar-budget-fits = { $used } / { $budget } px · Fits
+settings-top-bar-budget-shed = { $requested } / { $budget } px · { $count } hidden for space
+settings-top-bar-budget-icon-fallback = Icon fallback
+settings-top-bar-budget-fallback-notice = Available panel space ({ $budget } px) is narrower than the first pill — Pulse shows a compact icon button.
+settings-top-bar-budget-compact-tip = Panel space full — move higher-priority modules to the top, use Compact font, or trim extra metrics.
 settings-top-bar-presets-title = One-Click Layout Presets
 settings-top-bar-preset-apply-desc = Apply { $preset } top-bar preset
 settings-top-bar-modules-title = Ordered Top-Bar Modules
+settings-top-bar-priority-hint = Order sets priority: top items keep panel space first when the panel narrows.
+settings-top-bar-hidden-no-space = Hidden — no space
 settings-top-bar-items-count = { $count ->
     [one] { $count } item
    *[other] { $count } items

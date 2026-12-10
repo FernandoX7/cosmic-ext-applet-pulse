@@ -20,7 +20,8 @@ use crate::format::fmt_temp;
 use crate::icons::PulseIcon;
 use crate::views::tabs::{is_sensor_pinned, truncate_ellipsis};
 use crate::widgets::{
-    bento_card, bento_card_with_accent, muted_caption, rgba8_to_color, status_badge, tinted_icon,
+    bento_card, bento_card_header, bento_card_with_accent, muted_caption, rgba8_to_color,
+    status_badge,
 };
 
 /// Maximum characters preserved for chip group headers inside the `416 px` inner width.
@@ -436,7 +437,8 @@ fn render_search_bar<'a>(
         &ctx.state.sensor_search,
     )
     .on_input(SettingsMessage::SetSensorSearch)
-    .size(12.0)
+    .size(11.5)
+    .padding(Padding::from([5, 8]))
     .width(Length::Fill);
 
     let mut row = widget::row::with_capacity(2)
@@ -478,7 +480,7 @@ fn render_hardware_probes_card<'a>(
     ctx: &SettingsContext<'a>,
     model: &SensorsSettingsModel,
 ) -> Element<'a, SettingsMessage> {
-    let header = card_header(
+    let header = bento_card_header(
         PulseIcon::Gpu,
         model.accent,
         fl!("settings-sensors-probes-title"),
@@ -557,13 +559,18 @@ fn render_hardware_probes_card<'a>(
             .padding(Padding::from([5, 7]))
             .width(Length::Fill)
             .class(theme::Container::custom(move |theme| {
+                let cosmic = theme.cosmic();
                 let warn_c = rgba8_to_color(warn_rgba);
                 cosmic::iced::widget::container::Style {
                     background: Some(Background::Color(warn_c.scale_alpha(0.12))),
                     border: Border {
-                        color: warn_c.scale_alpha(0.45),
+                        color: warn_c.scale_alpha(if cosmic.is_high_contrast {
+                            0.90
+                        } else {
+                            0.45
+                        }),
                         width: 1.0,
-                        radius: theme.cosmic().corner_radii.radius_xs.into(),
+                        radius: cosmic.corner_radii.radius_xs.into(),
                     },
                     snap: true,
                     ..Default::default()
@@ -576,7 +583,7 @@ fn render_hardware_probes_card<'a>(
 }
 
 fn render_rapl_info_card<'a>(model: &SensorsSettingsModel) -> Element<'a, SettingsMessage> {
-    let header = card_header(
+    let header = bento_card_header(
         PulseIcon::Thermal,
         model.secondary_text,
         fl!("settings-sensors-rapl-title"),
@@ -596,22 +603,7 @@ fn render_rapl_info_card<'a>(model: &SensorsSettingsModel) -> Element<'a, Settin
     )
     .padding(Padding::from([5, 7]))
     .width(Length::Fill)
-    .class(theme::Container::custom(|theme| {
-        let cosmic = theme.cosmic();
-        let bg = cosmic.background(theme.transparent);
-        cosmic::iced::widget::container::Style {
-            background: Some(Background::Color(
-                Color::from(bg.component.base).scale_alpha(0.45),
-            )),
-            border: Border {
-                color: Color::from(bg.divider).scale_alpha(0.40),
-                width: 1.0,
-                radius: cosmic.corner_radii.radius_xs.into(),
-            },
-            snap: true,
-            ..Default::default()
-        }
-    }));
+    .class(theme::Container::custom(rapl_snippet_box_style));
 
     let col = widget::column::with_capacity(3)
         .spacing(6)
@@ -623,11 +615,36 @@ fn render_rapl_info_card<'a>(model: &SensorsSettingsModel) -> Element<'a, Settin
     bento_card(col).into()
 }
 
+fn rapl_snippet_box_style(theme: &cosmic::Theme) -> cosmic::iced::widget::container::Style {
+    let cosmic = theme.cosmic();
+    let bg = cosmic.background(theme.transparent);
+    let fill = if cosmic.is_high_contrast {
+        Color::from(bg.component.base)
+    } else {
+        Color::from(bg.component.base).scale_alpha(0.45)
+    };
+    let border = if cosmic.is_high_contrast {
+        Color::from(bg.divider)
+    } else {
+        Color::from(bg.divider).scale_alpha(0.40)
+    };
+    cosmic::iced::widget::container::Style {
+        background: Some(Background::Color(fill)),
+        border: Border {
+            color: border,
+            width: 1.0,
+            radius: cosmic.corner_radii.radius_xs.into(),
+        },
+        snap: true,
+        ..Default::default()
+    }
+}
+
 fn render_nic_visibility_card<'a>(
     ctx: &SettingsContext<'a>,
     model: &SensorsSettingsModel,
 ) -> Element<'a, SettingsMessage> {
-    let header = card_header(
+    let header = bento_card_header(
         PulseIcon::Network,
         model.accent,
         fl!("settings-sensors-nics-title"),
@@ -755,7 +772,7 @@ fn render_hwmon_section<'a>(
         let empty = widget::column::with_capacity(2)
             .spacing(6)
             .width(Length::Fill)
-            .push(card_header(
+            .push(bento_card_header(
                 PulseIcon::Fan,
                 model.accent,
                 fl!("settings-sensors-hwmon-title"),
@@ -777,7 +794,7 @@ fn render_hwmon_section<'a>(
         let empty = widget::column::with_capacity(2)
             .spacing(6)
             .width(Length::Fill)
-            .push(card_header(
+            .push(bento_card_header(
                 PulseIcon::Fan,
                 model.accent,
                 fl!("settings-sensors-hwmon-title"),
@@ -807,7 +824,7 @@ fn render_chip_card<'a>(
         fl!("settings-sensors-channel-count", count = chip.sensors.len()),
         model.secondary_text,
     );
-    let header = card_header(
+    let header = bento_card_header(
         PulseIcon::Fan,
         model.accent,
         chip.title.clone(),
@@ -1013,7 +1030,7 @@ fn render_offline_configured_card<'a>(
     ctx: &SettingsContext<'a>,
     model: &SensorsSettingsModel,
 ) -> Element<'a, SettingsMessage> {
-    let header = card_header(
+    let header = bento_card_header(
         PulseIcon::Thermal,
         model.secondary_text,
         fl!("settings-sensors-offline-title"),
@@ -1076,31 +1093,6 @@ fn render_offline_configured_card<'a>(
     bento_card(col).into()
 }
 
-fn card_header(
-    icon: PulseIcon,
-    icon_color: Rgba8,
-    title: impl Into<String>,
-    right: Option<Element<'_, SettingsMessage>>,
-) -> Element<'_, SettingsMessage> {
-    let mut row = widget::row::with_capacity(4)
-        .align_y(Alignment::Center)
-        .spacing(6)
-        .width(Length::Fill)
-        .push(tinted_icon(icon, icon_color, 14.0))
-        .push(
-            widget::text::caption(title.into())
-                .size(12.5)
-                .font(font::semibold())
-                .wrapping(Wrapping::None),
-        )
-        .push(widget::space::horizontal().width(Length::Fill));
-
-    if let Some(badge) = right {
-        row = row.push(badge);
-    }
-    row.into()
-}
-
 fn pill_button<'a>(
     label: impl Into<String>,
     active: bool,
@@ -1127,60 +1119,87 @@ fn pill_button<'a>(
     .into()
 }
 
-fn pill_button_class(active: bool) -> theme::Button {
-    let make_style = move |focused: bool, theme: &cosmic::Theme, hovered: bool, pressed: bool| {
-        let cosmic = theme.cosmic();
-        let bg_layer = cosmic.background(theme.transparent);
-        let comp = &bg_layer.component;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PointerState {
+    Idle,
+    Hovered,
+    Pressed,
+}
 
-        let mut s = widget::button::Style::new();
-        s.border_radius = cosmic.corner_radii.radius_xs.into();
+fn pill_button_style(
+    active: bool,
+    focused: bool,
+    theme: &cosmic::Theme,
+    pointer: PointerState,
+) -> widget::button::Style {
+    let cosmic = theme.cosmic();
+    let bg_layer = cosmic.background(theme.transparent);
+    let comp = &bg_layer.component;
 
-        if active {
-            s.background = Some(Background::Color(cosmic.accent.base.into()));
-            s.text_color = Some(cosmic.accent.on.into());
-            s.icon_color = Some(cosmic.accent.on.into());
-            s.border_width = if focused { 1.5 } else { 1.0 };
-            s.border_color = if focused {
-                Color::from(cosmic.accent.on)
-            } else {
-                Color::from(cosmic.accent.base)
-            };
+    let mut s = widget::button::Style::new();
+    s.border_radius = cosmic.corner_radii.radius_xs.into();
+
+    if active {
+        s.background = Some(Background::Color(cosmic.accent.base.into()));
+        s.text_color = Some(cosmic.accent.on.into());
+        s.icon_color = Some(cosmic.accent.on.into());
+        s.border_width = if focused { 1.5 } else { 1.0 };
+        s.border_color = if focused {
+            Color::from(cosmic.accent.on)
+        } else if cosmic.is_high_contrast {
+            Color::from(bg_layer.divider)
         } else {
-            let fill = if pressed {
-                Color::from(comp.pressed)
-            } else if hovered {
-                Color::from(comp.hover)
-            } else if theme.transparent {
+            Color::from(cosmic.accent.base)
+        };
+    } else {
+        let fill = match pointer {
+            PointerState::Pressed => Color::from(comp.pressed),
+            PointerState::Hovered => Color::from(comp.hover),
+            PointerState::Idle if cosmic.is_high_contrast => Color::from(comp.base),
+            PointerState::Idle if theme.transparent => {
                 let base = Color::from(comp.base);
                 Color {
                     a: base.a.min(0.48),
                     ..base
                 }
+            }
+            PointerState::Idle => Color::from(comp.base).scale_alpha(0.75),
+        };
+        let border = if focused {
+            Color::from(cosmic.accent.base)
+        } else if cosmic.is_high_contrast {
+            Color::from(bg_layer.divider)
+        } else {
+            let alpha = if pointer == PointerState::Idle {
+                0.45
             } else {
-                Color::from(comp.base).scale_alpha(0.75)
+                0.80
             };
-            let border = if focused {
-                Color::from(cosmic.accent.base)
-            } else if cosmic.is_high_contrast {
-                Color::from(bg_layer.divider)
-            } else {
-                Color::from(bg_layer.divider).scale_alpha(if hovered { 0.80 } else { 0.45 })
-            };
-            s.background = Some(Background::Color(fill));
-            s.text_color = Some(comp.on.into());
-            s.icon_color = Some(comp.on.into());
-            s.border_width = if focused { 1.5 } else { 1.0 };
-            s.border_color = border;
-        }
-        s
-    };
+            Color::from(bg_layer.divider).scale_alpha(alpha)
+        };
+        s.background = Some(Background::Color(fill));
+        s.text_color = Some(comp.on.into());
+        s.icon_color = Some(comp.on.into());
+        s.border_width = if focused { 1.5 } else { 1.0 };
+        s.border_color = border;
+    }
+    s
+}
 
+fn pill_button_class(active: bool) -> theme::Button {
     theme::Button::Custom {
-        active: Box::new(move |focused, theme| make_style(focused, theme, false, false)),
-        disabled: Box::new(move |theme| make_style(false, theme, false, false)),
-        hovered: Box::new(move |focused, theme| make_style(focused, theme, true, false)),
-        pressed: Box::new(move |focused, theme| make_style(focused, theme, true, true)),
+        active: Box::new(move |focused, theme| {
+            pill_button_style(active, focused, theme, PointerState::Idle)
+        }),
+        disabled: Box::new(move |theme| {
+            pill_button_style(active, false, theme, PointerState::Idle)
+        }),
+        hovered: Box::new(move |focused, theme| {
+            pill_button_style(active, focused, theme, PointerState::Hovered)
+        }),
+        pressed: Box::new(move |focused, theme| {
+            pill_button_style(active, focused, theme, PointerState::Pressed)
+        }),
     }
 }
 

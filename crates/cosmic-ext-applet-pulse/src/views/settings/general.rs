@@ -3,6 +3,7 @@
 
 //! Polling intervals, units, external system monitor, and config export sub-tab (`SettingsTab::General`).
 
+use cosmic::iced::alignment::Horizontal;
 use cosmic::iced::widget::scrollable::{Direction, Scrollbar};
 use cosmic::iced::widget::text::Wrapping;
 use cosmic::iced::{Alignment, Background, Border, Color, Length, Padding};
@@ -16,7 +17,7 @@ use super::{SettingsContext, SettingsMessage};
 use crate::fl;
 use crate::icons::PulseIcon;
 use crate::views::tabs::truncate_ellipsis;
-use crate::widgets::{bento_card, muted_caption, rgba8_to_color, status_badge, tinted_icon};
+use crate::widgets::{bento_card, bento_card_header, muted_caption, rgba8_to_color, status_badge};
 
 /// Minimum closed-popover polling interval slider value (ms).
 const CLOSED_POLL_MIN_MS: u64 = 2_000;
@@ -141,7 +142,7 @@ fn render_polling_card<'a>(
     ctx: &SettingsContext<'a>,
     colors: GeneralColors,
 ) -> Element<'a, SettingsMessage> {
-    let header = card_header(
+    let header = bento_card_header(
         PulseIcon::Pulse,
         colors.accent,
         fl!("settings-general-polling-title"),
@@ -151,22 +152,24 @@ fn render_polling_card<'a>(
     let closed_ms = ctx.config.effective_closed_poll_ms();
     #[allow(clippy::cast_possible_truncation)]
     let closed_slider_val = closed_ms.clamp(CLOSED_POLL_MIN_MS, CLOSED_POLL_MAX_MS) as u32;
+    let closed_label = fl!("settings-general-closed-poll");
 
     let open_ms = ctx.config.effective_open_poll_ms();
     #[allow(clippy::cast_possible_truncation)]
     let open_slider_val = open_ms.clamp(OPEN_POLL_MIN_MS, OPEN_POLL_MAX_MS) as u32;
+    let open_label = fl!("settings-general-open-poll");
 
     let smart_secs = ctx.config.effective_smart_cache_secs();
     #[allow(clippy::cast_possible_truncation)]
     let smart_slider_val = smart_secs.clamp(SMART_TTL_MIN_SECS, SMART_TTL_MAX_SECS) as u32;
+    let smart_label = fl!("settings-general-smart-ttl");
 
     #[allow(clippy::cast_possible_truncation)]
-    let col = widget::column::with_capacity(8)
-        .spacing(7)
+    let closed_group = widget::column::with_capacity(2)
+        .spacing(3)
         .width(Length::Fill)
-        .push(header)
         .push(slider_header(
-            fl!("settings-general-closed-poll"),
+            closed_label.clone(),
             format_poll_interval_secs(closed_ms),
             colors.primary_text,
         ))
@@ -177,10 +180,16 @@ fn render_polling_card<'a>(
                 |v| SettingsMessage::SetClosedPollMs(u64::from(v)),
             )
             .step(CLOSED_POLL_STEP_MS as u32)
+            .name(closed_label)
             .width(Length::Fill),
-        )
+        );
+
+    #[allow(clippy::cast_possible_truncation)]
+    let open_group = widget::column::with_capacity(2)
+        .spacing(3)
+        .width(Length::Fill)
         .push(slider_header(
-            fl!("settings-general-open-poll"),
+            open_label.clone(),
             format_poll_interval_secs(open_ms),
             colors.primary_text,
         ))
@@ -191,10 +200,16 @@ fn render_polling_card<'a>(
                 |v| SettingsMessage::SetOpenPollMs(u64::from(v)),
             )
             .step(OPEN_POLL_STEP_MS as u32)
+            .name(open_label)
             .width(Length::Fill),
-        )
+        );
+
+    #[allow(clippy::cast_possible_truncation)]
+    let smart_group = widget::column::with_capacity(2)
+        .spacing(3)
+        .width(Length::Fill)
         .push(slider_header(
-            fl!("settings-general-smart-ttl"),
+            smart_label.clone(),
             format_smart_ttl_secs(smart_secs),
             colors.primary_text,
         ))
@@ -205,8 +220,17 @@ fn render_polling_card<'a>(
                 |v| SettingsMessage::SetSmartCacheSecs(u64::from(v)),
             )
             .step(SMART_TTL_STEP_SECS as u32)
+            .name(smart_label)
             .width(Length::Fill),
-        )
+        );
+
+    let col = widget::column::with_capacity(5)
+        .spacing(8)
+        .width(Length::Fill)
+        .push(header)
+        .push(closed_group)
+        .push(open_group)
+        .push(smart_group)
         .push(muted_caption(
             fl!("settings-general-polling-hint"),
             colors.secondary_text,
@@ -219,7 +243,7 @@ fn render_units_card<'a>(
     ctx: &SettingsContext<'a>,
     colors: GeneralColors,
 ) -> Element<'a, SettingsMessage> {
-    let header = card_header(
+    let header = bento_card_header(
         PulseIcon::Cpu,
         colors.accent,
         fl!("settings-general-units-title"),
@@ -275,19 +299,20 @@ fn render_units_card<'a>(
     let net_pills = widget::row::with_capacity(3)
         .align_y(Alignment::Center)
         .spacing(4)
-        .push(pill_button(
+        .width(Length::Fill)
+        .push(fill_pill_button(
             fl!("settings-general-unit-bytes-per-sec"),
             ctx.config.units.net == NetUnit::BytesPerSec,
             fl!("settings-general-unit-bytes-per-sec-desc"),
             SettingsMessage::SetNetUnit(NetUnit::BytesPerSec),
         ))
-        .push(pill_button(
+        .push(fill_pill_button(
             fl!("settings-general-unit-bits-per-sec"),
             ctx.config.units.net == NetUnit::BitsPerSec,
             fl!("settings-general-unit-bits-per-sec-desc"),
             SettingsMessage::SetNetUnit(NetUnit::BitsPerSec),
         ))
-        .push(pill_button(
+        .push(fill_pill_button(
             fl!("settings-general-unit-compact"),
             ctx.config.units.net == NetUnit::AutoCompact,
             fl!("settings-general-unit-compact-desc"),
@@ -321,7 +346,7 @@ fn render_sysmon_card<'a>(
     ctx: &SettingsContext<'a>,
     colors: GeneralColors,
 ) -> Element<'a, SettingsMessage> {
-    let header = card_header(
+    let header = bento_card_header(
         PulseIcon::Storage,
         colors.accent,
         fl!("settings-general-sysmon-title"),
@@ -337,6 +362,7 @@ fn render_sysmon_card<'a>(
                 .on_input(SettingsMessage::SetSystemMonitorDraft)
                 .on_submit(|_| SettingsMessage::CommitSystemMonitorCommand)
                 .size(11.5)
+                .padding(Padding::from([5, 8]))
                 .width(Length::Fill),
         )
         .push(pill_button(
@@ -380,7 +406,7 @@ fn render_export_reset_card<'a>(
     ctx: &SettingsContext<'a>,
     colors: GeneralColors,
 ) -> Element<'a, SettingsMessage> {
-    let header = card_header(
+    let header = bento_card_header(
         PulseIcon::Memory,
         colors.accent,
         fl!("settings-general-backup-title"),
@@ -501,23 +527,33 @@ fn render_export_preview_box<'a>(
     widget::container(scroller)
         .width(Length::Fill)
         .max_height(EXPORT_SCROLL_MAX_HEIGHT)
-        .class(theme::Container::custom(|theme| {
-            let cosmic = theme.cosmic();
-            let bg = cosmic.background(theme.transparent);
-            cosmic::iced::widget::container::Style {
-                background: Some(Background::Color(
-                    Color::from(bg.component.base).scale_alpha(0.45),
-                )),
-                border: Border {
-                    color: Color::from(bg.divider).scale_alpha(0.45),
-                    width: 1.0,
-                    radius: cosmic.corner_radii.radius_xs.into(),
-                },
-                snap: true,
-                ..Default::default()
-            }
-        }))
+        .class(theme::Container::custom(export_preview_box_style))
         .into()
+}
+
+fn export_preview_box_style(theme: &cosmic::Theme) -> cosmic::iced::widget::container::Style {
+    let cosmic = theme.cosmic();
+    let bg = cosmic.background(theme.transparent);
+    let fill = if cosmic.is_high_contrast {
+        Color::from(bg.component.base)
+    } else {
+        Color::from(bg.component.base).scale_alpha(0.45)
+    };
+    let border = if cosmic.is_high_contrast {
+        Color::from(bg.divider)
+    } else {
+        Color::from(bg.divider).scale_alpha(0.45)
+    };
+    cosmic::iced::widget::container::Style {
+        background: Some(Background::Color(fill)),
+        border: Border {
+            color: border,
+            width: 1.0,
+            radius: cosmic.corner_radii.radius_xs.into(),
+        },
+        snap: true,
+        ..Default::default()
+    }
 }
 
 fn slider_header<'a>(
@@ -525,7 +561,7 @@ fn slider_header<'a>(
     value_text: String,
     primary_text: Rgba8,
 ) -> Element<'a, SettingsMessage> {
-    widget::row::with_capacity(2)
+    widget::row::with_capacity(3)
         .align_y(Alignment::Center)
         .width(Length::Fill)
         .push(
@@ -553,44 +589,20 @@ fn inline_status_banner<'a>(message: &str, color: Rgba8) -> Element<'a, Settings
     .padding(Padding::from([5, 7]))
     .width(Length::Fill)
     .class(theme::Container::custom(move |theme| {
+        let cosmic = theme.cosmic();
         let tint = rgba8_to_color(color);
         cosmic::iced::widget::container::Style {
             background: Some(Background::Color(tint.scale_alpha(0.12))),
             border: Border {
-                color: tint.scale_alpha(0.45),
+                color: tint.scale_alpha(if cosmic.is_high_contrast { 0.90 } else { 0.45 }),
                 width: 1.0,
-                radius: theme.cosmic().corner_radii.radius_xs.into(),
+                radius: cosmic.corner_radii.radius_xs.into(),
             },
             snap: true,
             ..Default::default()
         }
     }))
     .into()
-}
-
-fn card_header(
-    icon: PulseIcon,
-    icon_color: Rgba8,
-    title: impl Into<String>,
-    right: Option<Element<'_, SettingsMessage>>,
-) -> Element<'_, SettingsMessage> {
-    let mut row = widget::row::with_capacity(4)
-        .align_y(Alignment::Center)
-        .spacing(6)
-        .width(Length::Fill)
-        .push(tinted_icon(icon, icon_color, 14.0))
-        .push(
-            widget::text::caption(title.into())
-                .size(12.5)
-                .font(font::semibold())
-                .wrapping(Wrapping::None),
-        )
-        .push(widget::space::horizontal().width(Length::Fill));
-
-    if let Some(badge) = right {
-        row = row.push(badge);
-    }
-    row.into()
 }
 
 fn pill_button<'a>(
@@ -600,6 +612,37 @@ fn pill_button<'a>(
     on_press: SettingsMessage,
 ) -> Element<'a, SettingsMessage> {
     optional_pill_button(label, active, a11y_description, Some(on_press))
+}
+
+fn fill_pill_button<'a>(
+    label: impl Into<String>,
+    active: bool,
+    a11y_description: impl Into<String>,
+    on_press: SettingsMessage,
+) -> Element<'a, SettingsMessage> {
+    let text = label.into();
+    widget::button::custom(
+        widget::container(
+            widget::text::caption(text.clone())
+                .size(10.5)
+                .font(if active {
+                    font::semibold()
+                } else {
+                    font::default()
+                })
+                .wrapping(Wrapping::None),
+        )
+        .width(Length::Fill)
+        .align_x(Horizontal::Center),
+    )
+    .name(text)
+    .description(a11y_description.into())
+    .selected(active)
+    .width(Length::FillPortion(1))
+    .padding(Padding::from([4, 6]))
+    .on_press(on_press)
+    .class(pill_button_class(active))
+    .into()
 }
 
 fn optional_pill_button<'a>(
@@ -645,66 +688,91 @@ fn destructive_pill_button<'a>(
         .into()
 }
 
-fn pill_button_class(active: bool) -> theme::Button {
-    let make_style = move |focused: bool, theme: &cosmic::Theme, hovered: bool, pressed: bool| {
-        let cosmic = theme.cosmic();
-        let bg_layer = cosmic.background(theme.transparent);
-        let comp = &bg_layer.component;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PointerState {
+    Idle,
+    Hovered,
+    Pressed,
+}
 
-        let mut s = widget::button::Style::new();
-        s.border_radius = cosmic.corner_radii.radius_xs.into();
+fn pill_button_style(
+    active: bool,
+    focused: bool,
+    theme: &cosmic::Theme,
+    pointer: PointerState,
+) -> widget::button::Style {
+    let cosmic = theme.cosmic();
+    let bg_layer = cosmic.background(theme.transparent);
+    let comp = &bg_layer.component;
 
-        if active {
-            s.background = Some(Background::Color(cosmic.accent.base.into()));
-            s.text_color = Some(cosmic.accent.on.into());
-            s.icon_color = Some(cosmic.accent.on.into());
-            s.border_width = if focused { 1.5 } else { 1.0 };
-            s.border_color = if focused {
-                Color::from(cosmic.accent.on)
-            } else {
-                Color::from(cosmic.accent.base)
-            };
+    let mut s = widget::button::Style::new();
+    s.border_radius = cosmic.corner_radii.radius_xs.into();
+
+    if active {
+        s.background = Some(Background::Color(cosmic.accent.base.into()));
+        s.text_color = Some(cosmic.accent.on.into());
+        s.icon_color = Some(cosmic.accent.on.into());
+        s.border_width = if focused { 1.5 } else { 1.0 };
+        s.border_color = if focused {
+            Color::from(cosmic.accent.on)
+        } else if cosmic.is_high_contrast {
+            Color::from(bg_layer.divider)
         } else {
-            let fill = if pressed {
-                Color::from(comp.pressed)
-            } else if hovered {
-                Color::from(comp.hover)
-            } else if theme.transparent {
+            Color::from(cosmic.accent.base)
+        };
+    } else {
+        let fill = match pointer {
+            PointerState::Pressed => Color::from(comp.pressed),
+            PointerState::Hovered => Color::from(comp.hover),
+            PointerState::Idle if cosmic.is_high_contrast => Color::from(comp.base),
+            PointerState::Idle if theme.transparent => {
                 let base = Color::from(comp.base);
                 Color {
                     a: base.a.min(0.48),
                     ..base
                 }
+            }
+            PointerState::Idle => Color::from(comp.base).scale_alpha(0.75),
+        };
+        let border = if focused {
+            Color::from(cosmic.accent.base)
+        } else if cosmic.is_high_contrast {
+            Color::from(bg_layer.divider)
+        } else {
+            let alpha = if pointer == PointerState::Idle {
+                0.45
             } else {
-                Color::from(comp.base).scale_alpha(0.75)
+                0.80
             };
-            let border = if focused {
-                Color::from(cosmic.accent.base)
-            } else if cosmic.is_high_contrast {
-                Color::from(bg_layer.divider)
-            } else {
-                Color::from(bg_layer.divider).scale_alpha(if hovered { 0.80 } else { 0.45 })
-            };
-            s.background = Some(Background::Color(fill));
-            s.text_color = Some(comp.on.into());
-            s.icon_color = Some(comp.on.into());
-            s.border_width = if focused { 1.5 } else { 1.0 };
-            s.border_color = border;
-        }
-        s
-    };
+            Color::from(bg_layer.divider).scale_alpha(alpha)
+        };
+        s.background = Some(Background::Color(fill));
+        s.text_color = Some(comp.on.into());
+        s.icon_color = Some(comp.on.into());
+        s.border_width = if focused { 1.5 } else { 1.0 };
+        s.border_color = border;
+    }
+    s
+}
 
+fn pill_button_class(active: bool) -> theme::Button {
     theme::Button::Custom {
-        active: Box::new(move |focused, theme| make_style(focused, theme, false, false)),
+        active: Box::new(move |focused, theme| {
+            pill_button_style(active, focused, theme, PointerState::Idle)
+        }),
         disabled: Box::new(move |theme| {
-            let mut style = make_style(false, theme, false, false);
+            let mut style = pill_button_style(active, false, theme, PointerState::Idle);
             if let Some(c) = style.text_color {
                 style.text_color = Some(c.scale_alpha(0.45));
             }
             style
         }),
-        hovered: Box::new(move |focused, theme| make_style(focused, theme, true, false)),
-        pressed: Box::new(move |focused, theme| make_style(focused, theme, true, true)),
+        hovered: Box::new(move |focused, theme| {
+            pill_button_style(active, focused, theme, PointerState::Hovered)
+        }),
+        pressed: Box::new(move |focused, theme| {
+            pill_button_style(active, focused, theme, PointerState::Pressed)
+        }),
     }
 }
 

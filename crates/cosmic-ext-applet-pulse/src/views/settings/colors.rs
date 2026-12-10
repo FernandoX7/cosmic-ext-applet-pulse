@@ -12,7 +12,7 @@
 
 use cosmic::iced::alignment::Horizontal;
 use cosmic::iced::widget::text::Wrapping;
-use cosmic::iced::{Alignment, Background, Color, Length, Padding};
+use cosmic::iced::{Alignment, Background, Border, Color, Length, Padding};
 use cosmic::{Element, font, theme, widget};
 use pulse_config::{
     ColorResolver, ColorSpec, ModuleId, PaletteId, PresetSwatch, Rgba8, ThemeBundleFormat,
@@ -32,11 +32,11 @@ use crate::widgets::{bento_card, bento_card_header, rgba8_to_color, status_badge
 
 /// Renders the Color & Hex Studio settings section inside `<= 416 px` inner width.
 pub(crate) fn view<'a>(ctx: &SettingsContext<'a>) -> Element<'a, SettingsMessage> {
-    let resolver = ColorResolver::from_theme_config(ctx.panel_theme_ctx, &ctx.config.theme);
-    let accent_color = resolver.resolve(&ColorSpec::Preset(PresetSwatch::Accent), None);
-    let secondary_color = resolver.resolve(&ColorSpec::Preset(PresetSwatch::SecondaryText), None);
-    let ok_color = resolver.resolve(&ColorSpec::Preset(PresetSwatch::Ok), None);
-    let crit_color = resolver.resolve(&ColorSpec::Preset(PresetSwatch::Critical), None);
+    let resolver = ColorResolver::from_theme_config(ctx.popup_theme_ctx, &ctx.config.theme);
+    let accent_color = resolve_popup_swatch(&resolver, ctx.config, PresetSwatch::Accent);
+    let secondary_color = resolve_popup_swatch(&resolver, ctx.config, PresetSwatch::SecondaryText);
+    let ok_color = resolve_popup_swatch(&resolver, ctx.config, PresetSwatch::Ok);
+    let crit_color = resolve_popup_swatch(&resolver, ctx.config, PresetSwatch::Critical);
 
     widget::column::with_capacity(6)
         .spacing(8)
@@ -58,6 +58,24 @@ pub(crate) fn view<'a>(ctx: &SettingsContext<'a>) -> Element<'a, SettingsMessage
             crit_color,
         ))
         .into()
+}
+
+fn resolve_popup_swatch(
+    resolver: &ColorResolver,
+    config: &pulse_config::PulseConfig,
+    swatch: PresetSwatch,
+) -> Rgba8 {
+    let spec = ColorSpec::Preset(swatch);
+    if config.theme.contrast_guard_enabled {
+        resolver.resolve_with_contrast_guard(
+            &spec,
+            None,
+            resolver.theme().bg_base,
+            f64::from(config.theme.effective_min_contrast_ratio()),
+        )
+    } else {
+        resolver.resolve(&spec, None)
+    }
 }
 
 /// Returns 4 representative preview swatches (`cpu`, `gpu`, `thermal`, `accent`) for `palette`.
@@ -417,8 +435,9 @@ fn render_module_accordion<'a>(
                         .push(render_element_grid(ctx, Some(mod_id), secondary_color))
                         .push(render_scope_controls(ctx, Some(mod_id), secondary_color)),
                 )
-                .padding(Padding::from([4, 4]))
-                .width(Length::Fill),
+                .padding(Padding::from([6, 6]))
+                .width(Length::Fill)
+                .class(theme::Container::custom(expanded_accordion_body_style)),
             );
         }
     }
@@ -623,12 +642,17 @@ fn render_scope_controls<'a>(
                 )
                 .push(widget::space::horizontal().width(Length::Fill))
                 .push(
-                    widget::text::caption(fl!(
-                        "color-studio-percent-value",
-                        value = format!("{alpha_pct:.0}")
-                    ))
-                    .size(10.5)
-                    .font(font::mono()),
+                    widget::container(
+                        widget::text::caption(fl!(
+                            "color-studio-percent-value",
+                            value = format!("{alpha_pct:.0}")
+                        ))
+                        .size(10.5)
+                        .font(font::mono())
+                        .wrapping(Wrapping::None),
+                    )
+                    .width(Length::Fixed(34.0))
+                    .align_x(Horizontal::Right),
                 ),
         )
         .push(
@@ -772,11 +796,7 @@ fn render_theme_bundle_card<'a>(
             Ok(ok) => (ok.as_str(), ok_color),
             Err(err) => (err.as_str(), crit_color),
         };
-        col = col.push(
-            widget::text::caption(msg)
-                .size(10.5)
-                .class(theme::Text::Color(rgba8_to_color(color))),
-        );
+        col = col.push(bundle_status_banner(msg, color));
     } else {
         col = col.push(
             widget::text::caption(fl!("settings-colors-bundle-hint"))
@@ -786,6 +806,62 @@ fn render_theme_bundle_card<'a>(
     }
 
     bento_card(col).into()
+}
+
+fn bundle_status_banner<'a>(message: &str, color: Rgba8) -> Element<'a, SettingsMessage> {
+    let tint = rgba8_to_color(color);
+    widget::container(
+        widget::text::caption(message.to_owned())
+            .size(10.5)
+            .class(theme::Text::Color(tint)),
+    )
+    .padding(Padding::from([5, 7]))
+    .width(Length::Fill)
+    .class(theme::Container::custom(move |theme| {
+        let cosmic = theme.cosmic();
+        cosmic::iced::widget::container::Style {
+            background: Some(Background::Color(tint.scale_alpha(0.12))),
+            border: Border {
+                color: tint.scale_alpha(if cosmic.is_high_contrast { 0.90 } else { 0.45 }),
+                width: 1.0,
+                radius: cosmic.corner_radii.radius_xs.into(),
+            },
+            snap: true,
+            ..Default::default()
+        }
+    }))
+    .into()
+}
+
+fn expanded_accordion_body_style(theme: &cosmic::Theme) -> cosmic::iced::widget::container::Style {
+    let cosmic = theme.cosmic();
+    let bg_layer = cosmic.background(theme.transparent);
+    let base = Color::from(bg_layer.component.base);
+    let fill = if cosmic.is_high_contrast {
+        base
+    } else if theme.transparent {
+        Color {
+            a: base.a.min(0.28),
+            ..base
+        }
+    } else {
+        base.scale_alpha(0.45)
+    };
+    let border = if cosmic.is_high_contrast {
+        Color::from(bg_layer.divider)
+    } else {
+        Color::from(bg_layer.divider).scale_alpha(0.36)
+    };
+    cosmic::iced::widget::container::Style {
+        background: Some(Background::Color(fill)),
+        border: Border {
+            color: border,
+            width: 1.0,
+            radius: cosmic.corner_radii.radius_xs.into(),
+        },
+        snap: true,
+        ..Default::default()
+    }
 }
 
 fn format_pill<'a>(
@@ -837,51 +913,77 @@ fn expand_action_button<'a>(
     .into()
 }
 
-fn selectable_card_button_class(selected: bool) -> theme::Button {
-    let make_style = move |focused: bool, theme: &cosmic::Theme, hovered: bool, pressed: bool| {
-        let cosmic = theme.cosmic();
-        let bg_layer = cosmic.background(theme.transparent);
-        let comp = &bg_layer.component;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PointerState {
+    Idle,
+    Hovered,
+    Pressed,
+}
 
-        let fill = if pressed {
-            Color::from(comp.pressed)
-        } else if hovered {
-            Color::from(comp.hover)
-        } else if selected {
+fn selectable_card_button_style(
+    selected: bool,
+    focused: bool,
+    theme: &cosmic::Theme,
+    pointer: PointerState,
+) -> widget::button::Style {
+    let cosmic = theme.cosmic();
+    let bg_layer = cosmic.background(theme.transparent);
+    let comp = &bg_layer.component;
+
+    let fill = match pointer {
+        PointerState::Pressed => Color::from(comp.pressed),
+        PointerState::Hovered => Color::from(comp.hover),
+        PointerState::Idle if selected => {
             Color::from(cosmic.accent.base).scale_alpha(if theme.transparent { 0.18 } else { 0.14 })
-        } else if theme.transparent {
+        }
+        PointerState::Idle if cosmic.is_high_contrast => Color::from(comp.base),
+        PointerState::Idle if theme.transparent => {
             let base = Color::from(comp.base);
             Color {
                 a: base.a.min(0.42),
                 ..base
             }
-        } else {
-            Color::from(comp.base).scale_alpha(0.68)
-        };
-
-        let border_color = if focused || selected {
-            Color::from(cosmic.accent.base)
-        } else if cosmic.is_high_contrast {
-            Color::from(bg_layer.divider)
-        } else {
-            Color::from(bg_layer.divider).scale_alpha(if hovered { 0.78 } else { 0.40 })
-        };
-
-        let mut s = widget::button::Style::new();
-        s.background = Some(Background::Color(fill));
-        s.text_color = Some(comp.on.into());
-        s.icon_color = Some(comp.on.into());
-        s.border_radius = cosmic.corner_radii.radius_xs.into();
-        s.border_width = if focused || selected { 1.5 } else { 1.0 };
-        s.border_color = border_color;
-        s
+        }
+        PointerState::Idle => Color::from(comp.base).scale_alpha(0.68),
     };
 
+    let border_color = if focused || selected {
+        Color::from(cosmic.accent.base)
+    } else if cosmic.is_high_contrast {
+        Color::from(bg_layer.divider)
+    } else {
+        let alpha = if pointer == PointerState::Idle {
+            0.40
+        } else {
+            0.78
+        };
+        Color::from(bg_layer.divider).scale_alpha(alpha)
+    };
+
+    let mut s = widget::button::Style::new();
+    s.background = Some(Background::Color(fill));
+    s.text_color = Some(comp.on.into());
+    s.icon_color = Some(comp.on.into());
+    s.border_radius = cosmic.corner_radii.radius_xs.into();
+    s.border_width = if focused || selected { 1.5 } else { 1.0 };
+    s.border_color = border_color;
+    s
+}
+
+fn selectable_card_button_class(selected: bool) -> theme::Button {
     theme::Button::Custom {
-        active: Box::new(move |focused, theme| make_style(focused, theme, false, false)),
-        disabled: Box::new(move |theme| make_style(false, theme, false, false)),
-        hovered: Box::new(move |focused, theme| make_style(focused, theme, true, false)),
-        pressed: Box::new(move |focused, theme| make_style(focused, theme, true, true)),
+        active: Box::new(move |focused, theme| {
+            selectable_card_button_style(selected, focused, theme, PointerState::Idle)
+        }),
+        disabled: Box::new(move |theme| {
+            selectable_card_button_style(selected, false, theme, PointerState::Idle)
+        }),
+        hovered: Box::new(move |focused, theme| {
+            selectable_card_button_style(selected, focused, theme, PointerState::Hovered)
+        }),
+        pressed: Box::new(move |focused, theme| {
+            selectable_card_button_style(selected, focused, theme, PointerState::Pressed)
+        }),
     }
 }
 
@@ -951,5 +1053,29 @@ mod tests {
             max_el_px <= chip_inner_w,
             "element chip {max_el_px:.1}px > {chip_inner_w:.1}px"
         );
+    }
+
+    #[test]
+    fn popup_chrome_swatches_meet_wcag_contrast_on_both_dark_and_light_popups() {
+        let cfg = pulse_config::PulseConfig::default();
+        let min_ratio = f64::from(cfg.theme.effective_min_contrast_ratio());
+
+        for popup_ctx in [ThemeContext::cosmic_dark(), ThemeContext::cosmic_light()] {
+            let resolver = ColorResolver::from_theme_config(popup_ctx, &cfg.theme);
+            for swatch in [
+                PresetSwatch::Accent,
+                PresetSwatch::SecondaryText,
+                PresetSwatch::Ok,
+                PresetSwatch::Critical,
+            ] {
+                let swatch_rgba = resolve_popup_swatch(&resolver, &cfg, swatch);
+                let ratio = pulse_config::contrast_ratio(swatch_rgba, popup_ctx.bg_base);
+                assert!(
+                    ratio >= min_ratio - 0.05,
+                    "swatch {swatch:?} contrast {ratio:.2} < {min_ratio:.2} on is_dark={}",
+                    popup_ctx.is_dark
+                );
+            }
+        }
     }
 }
