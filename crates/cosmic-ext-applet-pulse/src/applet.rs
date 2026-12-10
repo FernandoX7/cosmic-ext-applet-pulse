@@ -1148,7 +1148,8 @@ impl PulseApplet {
                             Some(Ok(fl!("applet-exported-theme-bundle")));
                     }
                     Err(err) => {
-                        self.settings_ui.color_studio.bundle_status = Some(Err(err.to_string()));
+                        self.settings_ui.color_studio.bundle_status =
+                            Some(Err(crate::localize::theme_bundle_error_message(&err)));
                     }
                 }
                 Task::none()
@@ -1175,7 +1176,7 @@ impl PulseApplet {
                         Ok(text) => self.settings_ui.color_studio.bundle_io_text = text,
                         Err(err) => {
                             self.settings_ui.color_studio.bundle_status =
-                                Some(Err(err.to_string()));
+                                Some(Err(crate::localize::theme_bundle_error_message(&err)));
                             return Task::none();
                         }
                     }
@@ -1207,7 +1208,8 @@ impl PulseApplet {
                         task
                     }
                     Err(err) => {
-                        self.settings_ui.color_studio.bundle_status = Some(Err(err.to_string()));
+                        self.settings_ui.color_studio.bundle_status =
+                            Some(Err(crate::localize::theme_bundle_error_message(&err)));
                         Task::none()
                     }
                 }

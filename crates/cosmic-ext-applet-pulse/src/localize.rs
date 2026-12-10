@@ -8,7 +8,10 @@ use std::sync::{LazyLock, OnceLock};
 
 use i18n_embed::fluent::{FluentLanguageLoader, fluent_language_loader};
 use i18n_embed::{DefaultLocalizer, DesktopLanguageRequester, LanguageLoader, Localizer};
-use pulse_config::{ContrastRating, LayoutPreset, PaletteId, TopBarItem};
+use pulse_config::{
+    ContrastRating, LayoutPreset, PaletteId, THEME_BUNDLE_SCHEMA_VERSION, ThemeBundleError,
+    TopBarItem,
+};
 use rust_embed::RustEmbed;
 
 /// Embedded Fluent `.ftl` translation catalogs from `<repo-root>/i18n`.
@@ -113,6 +116,54 @@ pub fn layout_preset_display_name(preset: LayoutPreset) -> String {
         LayoutPreset::ThermalWatcher => fl!("preset-thermal-watcher"),
         LayoutPreset::PowerBar => fl!("preset-power-bar"),
         LayoutPreset::MicroRingsOnly => fl!("preset-micro-rings-only"),
+    }
+}
+
+/// Localized user-facing message for a [`ThemeBundleError`].
+pub fn theme_bundle_error_message(err: &ThemeBundleError) -> String {
+    match err {
+        ThemeBundleError::InputTooLarge { bytes, max } => fl!(
+            "applet-theme-bundle-err-too-large",
+            bytes = format!("{bytes}"),
+            max = format!("{max}")
+        ),
+        ThemeBundleError::UnsupportedSchemaVersion(version) => fl!(
+            "applet-theme-bundle-err-schema",
+            version = format!("{version}"),
+            supported = format!("{THEME_BUNDLE_SCHEMA_VERSION}")
+        ),
+        ThemeBundleError::InvalidName(reason) => {
+            let reason_str: &str = reason;
+            fl!("applet-theme-bundle-err-invalid-name", reason = reason_str)
+        }
+        ThemeBundleError::InvalidAuthor(reason) => {
+            let reason_str: &str = reason;
+            fl!(
+                "applet-theme-bundle-err-invalid-author",
+                reason = reason_str
+            )
+        }
+        ThemeBundleError::InvalidContrastRatio(value) => fl!(
+            "applet-theme-bundle-err-invalid-contrast",
+            value = format!("{value}")
+        ),
+        ThemeBundleError::InvalidAlpha { field, value } => fl!(
+            "applet-theme-bundle-err-invalid-alpha",
+            field = field.as_str(),
+            value = format!("{value}")
+        ),
+        ThemeBundleError::RonEncode(msg) => {
+            fl!("applet-theme-bundle-err-ron-encode", error = msg.as_str())
+        }
+        ThemeBundleError::RonDecode(msg) => {
+            fl!("applet-theme-bundle-err-ron-decode", error = msg.as_str())
+        }
+        ThemeBundleError::JsonEncode(msg) => {
+            fl!("applet-theme-bundle-err-json-encode", error = msg.as_str())
+        }
+        ThemeBundleError::JsonDecode(msg) => {
+            fl!("applet-theme-bundle-err-json-decode", error = msg.as_str())
+        }
     }
 }
 
@@ -407,6 +458,33 @@ mod tests {
         for item in &all_items {
             let label = top_bar_item_display_name(item);
             assert_clean_rendered_message("top-bar-item", &label);
+        }
+
+        let bundle_errors = [
+            ThemeBundleError::InputTooLarge {
+                bytes: 70_000,
+                max: 65_536,
+            },
+            ThemeBundleError::UnsupportedSchemaVersion(99),
+            ThemeBundleError::InvalidName("empty"),
+            ThemeBundleError::InvalidAuthor("too long"),
+            ThemeBundleError::InvalidContrastRatio(0.5),
+            ThemeBundleError::InvalidAlpha {
+                field: "default_graph_fill_alpha".to_owned(),
+                value: 1.5,
+            },
+            ThemeBundleError::RonEncode("encode err".to_owned()),
+            ThemeBundleError::RonDecode("decode err".to_owned()),
+            ThemeBundleError::JsonEncode("json encode err".to_owned()),
+            ThemeBundleError::JsonDecode("json decode err".to_owned()),
+        ];
+        for err in &bundle_errors {
+            let rendered = theme_bundle_error_message(err);
+            assert_clean_rendered_message("theme-bundle-error", &rendered);
+            assert!(
+                !rendered.contains('{') && !rendered.contains('}'),
+                "theme bundle error leaked unresolved placeholder: {rendered:?}"
+            );
         }
     }
 }
