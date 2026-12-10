@@ -49,7 +49,7 @@ It pairs a zero-wobble, composable top-bar monitor with a **440 px Frosted-Glass
 - **Flatpak Sandbox Awareness & Safe System Monitor Launch:**
   - Cached once via `OnceLock`, displays a Frosted-Glass-safe inline notice inside sandbox-restricted views (host PIDs / host mounts), and launches `cosmic-monitor` (or a user-configured command via `flatpak-spawn --host` under Flatpak) with Wayland XDG activation tokens and zero-zombie `pidfd_open` + `AsyncFd` reaping.
 - **Localization Ready (`i18n/`):**
-  - Powered by [Project Fluent](https://projectfluent.org/) (`i18n-embed` / `rust-embed`) with a complete 1,258-key English catalog in `i18n/en/cosmic_ext_applet_pulse.ftl`.
+  - Powered by [Project Fluent](https://projectfluent.org/) (`i18n-embed` / `rust-embed`) with a complete 1,268-key English catalog in `i18n/en/cosmic_ext_applet_pulse.ftl`.
 
 ---
 
@@ -59,7 +59,7 @@ All figures below were measured live inside Pop!_OS 26.04 LTS `cosmic-panel 1.12
 
 | Metric | Target Budget | Live Measured Result | Notes |
 | :--- | :--- | :--- | :--- |
-| **Release Binary Size** | Compact, zero GPU libs | **`20.07 MiB`** (`21,047,520` B) | Fat LTO, stripped; `ldd` links only `libxkbcommon`, `libgcc_s`, `libm`, `libc` (zero Vulkan/EGL/hard-linked NVML) |
+| **Release Binary Size** | Compact, zero GPU libs | **`20.46 MiB`** (`21,453,792` B) | Fat LTO, stripped (incl. 1,268-key Fluent catalog); `ldd` links only `libxkbcommon`, `libgcc_s`, `libm`, `libc` (zero Vulkan/EGL/hard-linked NVML) |
 | **Closed Idle Threads (non-GPU / RTD3)** | `<= 8` threads | **`8` threads** (`8` min / `8` max) | `TOKIO_WORKER_THREADS=1`, single `pulse-poller` OS thread; `0` NVIDIA/CUDA libs mapped |
 | **Closed Idle Threads (active-D0 NVML)** | Document exact delta | **`9` threads** | `+1` `cuda0000b00002d` NVIDIA driver thread when dGPU is held in active PCI D0 |
 | **Closed Idle RSS (non-GPU / RTD3)** | `< 30 MiB` | **`27.38 MiB`** VmRSS (`23.10 MiB` PSS) | `5.22 MiB` Anon, `376 kB` Shmem, `55` FDs; glibc `M_ARENA_MAX=2` |

@@ -48,4 +48,4 @@ Use this runbook whenever updating metadata, `.desktop` files, icons, dependenci
 4. `just check-metainfo` (`desktop-file-validate` + `appstreamcli validate --pedantic --no-net`).
 5. `just build-release` (verifies `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = "symbols"`, `opt-level = 3`).
 6. `just deb` and inspect archive via `dpkg-deb -c target/debian/cosmic-ext-applet-pulse_*.deb`.
-7. Smoke-test `just install prefix=/tmp/pulse-stage` and inspect staged file layout (`bin/`, `share/applications/`, `share/icons/hicolor/scalable/apps/`, `share/metainfo/`).
+7. Smoke-test `just prefix=/tmp/pulse-stage install` (or `PREFIX=/tmp/pulse-stage just install`) and inspect staged file layout (`bin/`, `share/applications/`, `share/icons/hicolor/scalable/apps/`, `share/metainfo/`).

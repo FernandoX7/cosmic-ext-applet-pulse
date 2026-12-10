@@ -5,7 +5,7 @@ All notable changes to **Pulse** (`cosmic-ext-applet-pulse`) will be documented 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.1.0] - 2026-12-10
+## [0.1.0] - 2026-12-09
 
 Initial public release of **Pulse** — a strictly read-only hardware telemetry and sensor monitor applet built natively for the Pop!_OS COSMIC™ 26.04+ desktop.
 
@@ -37,7 +37,7 @@ Initial public release of **Pulse** — a strictly read-only hardware telemetry 
 - **Zero-Permission Desktop Alerts:** Threshold alert evaluator with severity escalation & cooldown hysteresis dispatching over XDG Desktop Portal (`org.freedesktop.portal.Notification`) with graceful `org.freedesktop.Notifications` fallback.
 - **Flatpak Sandbox Awareness & Safe System Monitor Launch:** Cached `OnceLock` sandbox detection with contextual inline notice banners and one-click `cosmic-monitor` / `flatpak-spawn --host` launch using XDG activation tokens and zero-zombie `pidfd_open` + `AsyncFd` reaping.
 - **Runtime Efficiency:** `TOKIO_WORKER_THREADS=1`, glibc `M_ARENA_MAX=2`, popover-close `malloc_trim(0)` heap trimming, transient cache clearing on close, and zero `wgpu` runtime initialization.
-- **Localization (`i18n/`):** Project Fluent localization (`i18n-embed` / `rust-embed`) with a complete 1,258-key English catalog (`i18n/en/cosmic_ext_applet_pulse.ftl`).
+- **Localization (`i18n/`):** Project Fluent localization (`i18n-embed` / `rust-embed`) with a complete 1,268-key English catalog (`i18n/en/cosmic_ext_applet_pulse.ftl`).
 
 #### Artwork, Packaging & Documentation
 - Clean-room 128×128 full-color COSMIC-styled application icon (`io.github.fernandox7.CosmicExtAppletPulse.svg`) alongside the monochrome symbolic panel icon (`io.github.fernandox7.CosmicExtAppletPulse-symbolic.svg`).

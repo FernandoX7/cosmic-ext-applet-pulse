@@ -53,7 +53,7 @@ Pulse is a strictly read-only hardware telemetry & sensor monitor applet for the
 ├── justfile                    # Dev, packaging & CI runner (prefix/PREFIX)
 ├── NOTICE / LICENSE-{GPL-3.0,MPL-2.0}
 ├── opencode.jsonc              # Generated OpenCode config (DeepSeek V4 Pro / Flash)
-├── i18n/en/cosmic_ext_applet_pulse.ftl # Fluent i18n catalog (1,258 keys)
+├── i18n/en/cosmic_ext_applet_pulse.ftl # Fluent i18n catalog (1,268 keys)
 ├── crates/
 │   ├── pulse-telemetry/        # MPL-2.0 3-tier telemetry (8 domains + examples/dump.rs)
 │   ├── pulse-config/           # MPL-2.0 v1 schema, RGBA/WCAG theming & top-bar model

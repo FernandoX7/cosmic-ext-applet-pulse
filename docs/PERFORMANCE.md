@@ -29,11 +29,13 @@ Built with workspace `[profile.release]`: `opt-level = 3`, `lto = "fat"`, `codeg
 
 | Metric | Measured Value |
 | :--- | :--- |
-| **On-disk size** | `21,047,520` bytes (`20.07 MiB` / `21M`) |
-| **ELF sections (`size`)** | `text = 20,487,788`, `data = 555,696`, `bss = 7,620`, `dec = 21,051,104` (`0x14136e0`) |
+| **On-disk size (final v0.1.0 w/ 1,268-key Fluent i18n)** | `21,453,792` bytes (`20.46 MiB` / `21M`; `+397 KiB` over pre-i18n `20.07 MiB` audit baseline) |
+| **ELF sections (`size`)** | `text = 20,894,010`, `data = 555,736`, `bss = 11,108`, `dec = 21,460,854` (`0x1477776`) |
 | **Binary format (`file`)** | `ELF 64-bit LSB pie executable, x86-64, dynamically linked, stripped` |
-| **SHA-256** | `87aaf71626817453cb023bb140b5f1f18309d33009f982a4d155e01aa4412037` |
+| **SHA-256** | `c99e130b03f96638a2eaf6e7dc1a5d59cc5686d90b01f4ed680467bbe653a9a3` |
 | **Dynamic shared libraries (`ldd`)** | `libxkbcommon.so.0`, `libgcc_s.so.1`, `libm.so.6`, `libc.so.6` (**zero** `libvulkan`, **zero** `libEGL`/`libGL`, **zero** hard-linked `libnvidia-ml` — NVML is loaded strictly via RTD3-gated `dlopen`) |
+
+> **Audit baseline note:** The live 120-second idle, `strace`, 20× open/close leak proof, and stress measurements in Sections 2–8 were recorded immediately before merging the embedded Fluent i18n catalog (`21,047,520` B / `20.07 MiB`, SHA-256 `87aaf71626817453cb023bb140b5f1f18309d33009f982a4d155e01aa4412037`), which adds zero runtime threads, zero extra shared libraries, and zero polling timers.
 
 ---
 
