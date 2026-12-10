@@ -37,6 +37,7 @@ Use this runbook when designing or auditing Pulse's visual interface and assets.
   - Reuse unified `ChartProgram` primitives: `area_sparkline` (with zero-heap downsampling & flat-run simplification), `semicircle_gauge` (with dome-centered value/RPM text + `spacing(3)` clearance above fan labels), `segmented_donut`, batched `per_core_bar_grid` (handles 24-core `2 × 12` P/E grids cleanly), and `thin_progress_bar`.
   - Pair Overview canvases with quantized `OverviewChartCaches` (`invalidate_for_update()` only when `TabId::Overview` is active) and detail-tab canvases with selective `TabChartCaches` (`invalidate_for_active_tab()` clearing only mutated slots of the active tab, plus full clear on theme/tab switches and popup close).
 - Provide clear fallback states (`sampling…`, `D3cold`, `Passive / No fans`, `UDisks2` sandbox fallback) instead of blank rows or flickering layouts.
+- **Multi-Locale 440 px Fit (`i18n/`):** All 11 Wave-1 Fluent locales (`en`, `de`, `es`, `fr`, `pt-BR`, `ru`, `zh-Hans`, `pl`, `it`, `ja`, `ko`) must keep panel prefixes `<= 32` UTF-8 bytes (`PanelStr`), a11y strings `<= 64` bytes (`A11yStr`), and header tabs / settings sub-tabs / tooltips within `440 px` visual width budgets enforced by `just check-i18n`.
 
 ## 3. Clean-Room Symbolic Assets
 

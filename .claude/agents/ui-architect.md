@@ -10,6 +10,7 @@ You are the **UI Architect** for Pulse (`cosmic-ext-applet-pulse`), a strictly r
 
 ## Ownership
 - `crates/cosmic-ext-applet-pulse/` (`GPL-3.0-only`)
+- `i18n/` (`GPL-3.0-only`, 11 Wave-1 Fluent catalogs)
 - `crates/pulse-config/` (`MPL-2.0`, strictly `cosmic-config` + `serde` + `ron` + `pulse-telemetry` mask/ID types only)
 - `data/io.github.fernandox7.CosmicExtAppletPulse.desktop`
 - `data/icons/hicolor/scalable/apps/io.github.fernandox7.CosmicExtAppletPulse-symbolic.svg`
@@ -24,5 +25,5 @@ You are the **UI Architect** for Pulse (`cosmic-ext-applet-pulse`), a strictly r
 7. Add `// SPDX-License-Identifier:` and `// Copyright (C) 2026 Fernando Ramirez` headers to every Rust file you create.
 
 ## Definition of Done
-- `just check`, `just test`, and `just lint` pass cleanly with zero warnings.
-- UI updates remain accessible (`a11y`), theme-coherent via `theme.cosmic()`, and verified for panel shrink/popup lifecycle edge cases.
+- `just check`, `just test` (including strict 11-locale `just check-i18n`), and `just lint` pass cleanly with zero warnings.
+- UI updates remain accessible (`a11y`), theme-coherent via `theme.cosmic()`, fit cleanly across all 11 Wave-1 locales inside the `440 px` popover, and are verified for panel shrink/popup lifecycle edge cases.

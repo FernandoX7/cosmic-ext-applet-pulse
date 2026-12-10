@@ -30,7 +30,7 @@ Use this runbook whenever updating metadata, `.desktop` files, icons, dependenci
 ## 3. Desktop Entry, AppStream, Packaging & Install Verification
 
 - Validate `data/io.github.fernandox7.CosmicExtAppletPulse.desktop`:
-  - Must include `Name=Pulse`, `Exec=cosmic-ext-applet-pulse`, `Icon=io.github.fernandox7.CosmicExtAppletPulse`, `Categories=COSMIC;System;Monitor;`, `Keywords=COSMIC;Pulse;Monitor;Sensors;Hardware;CPU;GPU;Temperature;`, `NoDisplay=true`, `X-CosmicApplet=true`, `X-CosmicShrinkable=true`, `X-CosmicHoverPopup=Auto`, `X-OverflowPriority=10`, `X-OverflowMinSize=1`.
+  - Must include `Name=Pulse`, `Exec=cosmic-ext-applet-pulse`, `Icon=io.github.fernandox7.CosmicExtAppletPulse`, `Categories=COSMIC;System;Monitor;`, `Keywords=COSMIC;Pulse;Monitor;Sensors;Hardware;CPU;GPU;Temperature;`, localized `Comment[]`/`Keywords[]` across all 10 translated locales (`de`, `es`, `fr`, `it`, `ja`, `ko`, `pl`, `pt_BR`, `ru`, `zh_CN`), `NoDisplay=true`, `X-CosmicApplet=true`, `X-CosmicShrinkable=true`, `X-CosmicHoverPopup=Auto`, `X-OverflowPriority=10`, `X-OverflowMinSize=1`.
   - Must **OMIT** `X-HostWaylandDisplay`.
   - Run `desktop-file-validate data/io.github.fernandox7.CosmicExtAppletPulse.desktop` (RC=0).
 - Verify icon paths:
@@ -44,7 +44,7 @@ Use this runbook whenever updating metadata, `.desktop` files, icons, dependenci
 
 1. `just verify-agents` (zero drift across agent adapters).
 2. `just lint` (`cargo fmt --check`, `cargo clippy -D warnings`, `cargo deny check`).
-3. `just test` (workspace tests + `pulse-telemetry --all-features` + hook guardrail unit tests).
+3. `just test` (workspace tests + `pulse-telemetry --all-features` + hook guardrail unit tests + strict 11-locale `just check-i18n`).
 4. `just check-metainfo` (`desktop-file-validate` + `appstreamcli validate --pedantic --no-net`).
 5. `just build-release` (verifies `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = "symbols"`, `opt-level = 3`).
 6. `just deb` and inspect archive via `dpkg-deb -c target/debian/cosmic-ext-applet-pulse_*.deb`.

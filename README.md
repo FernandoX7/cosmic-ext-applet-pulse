@@ -48,8 +48,8 @@ It pairs a zero-wobble, composable top-bar monitor with a **440 px Frosted-Glass
   - Hysteresis + cooldown alert evaluator dispatching over XDG Desktop Portal (`org.freedesktop.portal.Notification`) with graceful fallback to `org.freedesktop.Notifications` — zero `notify-rust` dependency and zero extra Flatpak D-Bus holes.
 - **Flatpak Sandbox Awareness & Safe System Monitor Launch:**
   - Cached once via `OnceLock`, displays a Frosted-Glass-safe inline notice inside sandbox-restricted views (host PIDs / host mounts), and launches `cosmic-monitor` (or a user-configured command via `flatpak-spawn --host` under Flatpak) with Wayland XDG activation tokens and zero-zombie `pidfd_open` + `AsyncFd` reaping.
-- **Localization Ready (`i18n/`):**
-  - Powered by [Project Fluent](https://projectfluent.org/) (`i18n-embed` / `rust-embed`) with a complete 1,276-key English catalog in `i18n/en/cosmic_ext_applet_pulse.ftl`.
+- **11-Language Localization (`i18n/`):**
+  - Powered by [Project Fluent](https://projectfluent.org/) (`i18n-embed` / `rust-embed`) with 11 complete LTR locales (`14,036` total keys; `1,276` keys per locale), automatic COSMIC desktop locale negotiation, Slavic CLDR 4-form plurals, and localized `.desktop` metadata.
 
 ---
 
@@ -59,7 +59,7 @@ All figures below were measured live inside Pop!_OS 26.04 LTS `cosmic-panel 1.12
 
 | Metric | Target Budget | Live Measured Result | Notes |
 | :--- | :--- | :--- | :--- |
-| **Release Binary Size** | Compact, zero GPU libs | **`20.50 MiB`** (`21,491,552` B) | Fat LTO, stripped (incl. 1,276-key Fluent catalog; `.deb` `6.07 MiB`); `ldd` links only `libxkbcommon`, `libgcc_s`, `libm`, `libc` (zero Vulkan/EGL/hard-linked NVML) |
+| **Release Binary Size** | Compact, zero GPU libs | **`21.26 MiB`** (`22,297,312` B) | Fat LTO, stripped (incl. 11 Fluent locales / 14,036 keys, `+3.75%` vs. 1-locale baseline; `.deb` `6.19 MiB`); `ldd` links only `libxkbcommon`, `libgcc_s`, `libm`, `libc` (zero Vulkan/EGL/hard-linked NVML) |
 | **Closed Idle Threads (non-GPU / RTD3)** | `<= 8` threads | **`8` threads** (`8` min / `8` max) | `TOKIO_WORKER_THREADS=1`, single `pulse-poller` OS thread; `0` NVIDIA/CUDA libs mapped |
 | **Closed Idle Threads (active-D0 NVML)** | Document exact delta | **`9` threads** | `+1` `cuda0000b00002d` NVIDIA driver thread when dGPU is held in active PCI D0 |
 | **Space-Shed GPU Zero-NVML** | Shed GPU skips NVML | **`0 kB` NVML / `8` threads** | Trailing enabled GPU pill shed for panel space maps `0` NVIDIA/CUDA `.so` files (`28.44 MiB` RSS / `24.12 MiB` PSS) |
@@ -164,6 +164,29 @@ Open the **Settings** gear in Pulse's popover header and switch to **Colors** to
 - **Tier 2 — Per-Module & Per-Element Overrides:** Fine-tune colors and fill opacity independently across all 8 hardware domains (CPU, GPU, Memory, Sensors, Storage, Network, Power, Alerts).
 - **Tier 3 — Popover-Native RGBA / HSVA / Hex Studio & WCAG 2.1 Contrast Guard:** Adjust RGBA/HSVA sliders, paste `#RRGGBB` / `#RRGGBBAA` hex codes, configure threshold color ramps (Normal → Warning → Critical), and enable automatic **WCAG 2.1 AA / AAA** contrast adjustment against the active COSMIC panel and popover surfaces.
 - **Shareable Theme Bundles:** Export and import deterministic **RON** or compact **JSON** theme bundles (validated and size-capped at 64 KiB) directly inside the Colors tab.
+
+---
+
+## Supported Languages
+
+Pulse ships with **11 complete LTR locales** (`14,036` total Fluent keys; `1,276` keys per locale) embedded via [`i18n-embed`](https://crates.io/crates/i18n-embed) and [Project Fluent](https://projectfluent.org/), alongside localized `.desktop` `Comment[]` and `Keywords[]` entries:
+
+| Locale | Language | Catalog |
+| :--- | :--- | :--- |
+| `en` | English *(canonical fallback)* | `i18n/en/cosmic_ext_applet_pulse.ftl` |
+| `de` | German (*Deutsch*) | `i18n/de/cosmic_ext_applet_pulse.ftl` |
+| `es` | Spanish (*Español*) | `i18n/es/cosmic_ext_applet_pulse.ftl` |
+| `fr` | French (*Français*) | `i18n/fr/cosmic_ext_applet_pulse.ftl` |
+| `pt-BR` | Portuguese — Brazil (*Português (Brasil)*) | `i18n/pt-BR/cosmic_ext_applet_pulse.ftl` |
+| `ru` | Russian (*Русский*) | `i18n/ru/cosmic_ext_applet_pulse.ftl` |
+| `zh-Hans` | Simplified Chinese (*简体中文*) | `i18n/zh-Hans/cosmic_ext_applet_pulse.ftl` |
+| `pl` | Polish (*Polski*) | `i18n/pl/cosmic_ext_applet_pulse.ftl` |
+| `it` | Italian (*Italiano*) | `i18n/it/cosmic_ext_applet_pulse.ftl` |
+| `ja` | Japanese (*日本語*) | `i18n/ja/cosmic_ext_applet_pulse.ftl` |
+| `ko` | Korean (*한국어*) | `i18n/ko/cosmic_ext_applet_pulse.ftl` |
+
+- **Automatic COSMIC Desktop Locale Negotiation:** Pulse automatically matches your COSMIC desktop language at startup (`i18n-embed` / Fluent), mapping regional desktop tags cleanly (`zh_CN` / `zh_SG` → `zh-Hans`, `es-ES` / `es-MX` → `es`, `de-DE` → `de`, `fr-FR` → `fr`, `pt-BR`, `ru-RU` → `ru`, `pl-PL` → `pl`, `it-IT` → `it`, `ja-JP` → `ja`, `ko-KR` → `ko`) and loading only the active locale plus English fallback in memory.
+- **Trademark-Safe Native Terminology & CI Validation:** Every catalog preserves brand/trademark terms verbatim (`Pulse`, `COSMIC™`, `Pop!_OS`, `Flatpak`, `UDisks2`, `NVIDIA`, `AMD`, `Intel`, `NVML`, `System76`) and is strictly verified by `just check-i18n` (`scripts/check-i18n.py --require-all`) for 100% key/variable parity, Slavic 4-form CLDR plurals (`ru`, `pl`), `PanelStr`/`A11yStr` UTF-8 byte limits, and 440 px popover width budgets.
 
 ---
 

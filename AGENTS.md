@@ -53,7 +53,7 @@ Pulse is a strictly read-only hardware telemetry & sensor monitor applet for the
 ├── justfile                    # Dev, packaging & CI runner (prefix/PREFIX)
 ├── NOTICE / LICENSE-{GPL-3.0,MPL-2.0}
 ├── opencode.jsonc              # Generated OpenCode config (DeepSeek V4 Pro / Flash)
-├── i18n/en/cosmic_ext_applet_pulse.ftl # Fluent i18n catalog (1,276 keys)
+├── i18n/                       # 11 Fluent locales (14,036 keys; 1,276/locale)
 ├── crates/
 │   ├── pulse-telemetry/        # MPL-2.0 3-tier telemetry (8 domains + examples/dump.rs)
 │   ├── pulse-config/           # MPL-2.0 v1 schema, RGBA/WCAG theming & budget/poll planner
@@ -63,7 +63,7 @@ Pulse is a strictly read-only hardware telemetry & sensor monitor applet for the
 ├── docs/                       # PERFORMANCE.md, PUBLISHING.md
 ├── .agents/                    # Canonical source: skills/ (5), agents/ (4), hooks/
 ├── .{claude,codex,opencode}/   # Generated harness adapters
-└── scripts/sync-agents.sh      # Syncs .agents/ -> .claude/, .codex/, .opencode/, opencode.jsonc
+└── scripts/                    # check-i18n.py, sync-agents.sh, test-guard.py
 ```
 
 > **Grok hook rule:** Never create `.grok/hooks/`; Grok loads `.claude/settings.json` natively, so duplicating hooks causes double execution.
@@ -75,7 +75,8 @@ Pulse is a strictly read-only hardware telemetry & sensor monitor applet for the
 | Command | Purpose |
 | :--- | :--- |
 | `just check` | `cargo check --workspace --all-targets` |
-| `just test` | `cargo test --workspace` & `.agents/hooks/guard.py` unit tests |
+| `just test` | Workspace tests, `pulse-telemetry --all-features`, `guard.py` tests & `check-i18n` |
+| `just check-i18n` | Strict 11-locale Fluent audit (`scripts/check-i18n.py --require-all`) |
 | `just lint` | `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo deny check` |
 | `just build` | Debug workspace binary |
 | `just build-release` | Fat-LTO stripped release binary |
@@ -94,6 +95,7 @@ Pulse is a strictly read-only hardware telemetry & sensor monitor applet for the
 Measured live on Bonobo WS (`5e87307`/`86c0533`, `M_ARENA_MAX=2` + `malloc_trim(0)`, `TOKIO_WORKER_THREADS=1`):
 - **Closed Idle (120s):** Non-GPU/RTD3 `8` thr / `29.16 MiB` RSS (`24.91 MiB` PSS) / `0.083%` core; Active-D0 RTX 5090 `9` thr (`+1` `cuda*`) / `49.24 MiB` RSS / `0.108%` core; Space-Shed GPU `0 kB` NVML / `8` thr; `0` telemetry `execve`, `0` `timerfd_settime`, `2` NVML `ioctl`s/30s.
 - **20× Leak Proof, P0 Torture & Open Popover (200% HiDPI):** `20/20` cycles hit `0` leaks (`9↔10` thr, `464↔10,976 kB` SHM, instant `114→83` FDs `<= 0.3 s` on `86c0533`, `~12.2 MiB` trim); P0 overflow/orientation torture PASS (`0` panel errors); Overview `1 Hz` `2.53%` (Paused `1.00%`), tabs `0.58–3.00%`, Settings `0.60%`.
+- **11-Locale Release Footprint (`176def4`):** Binary `21.26 MiB` (`22,297,312` B, `+3.75%`), `.deb` `6.19 MiB` (`6,488,088` B, `+1.85%`); `de_DE.UTF-8` Active-D0 idle `51.07 MiB` RSS / `46.68 MiB` PSS (`+844 kB` Anon, `0 kB` SHM delta, `9` thr, `74` FDs).
 
 ---
 

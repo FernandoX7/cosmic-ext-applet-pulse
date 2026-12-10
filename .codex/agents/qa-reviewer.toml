@@ -17,7 +17,7 @@ You are the **QA Reviewer** for Pulse (`cosmic-ext-applet-pulse`). You operate s
    - `suggested_size(bool)` used for panel sizing.
 4. **Crate Boundaries:** `pulse-telemetry` has zero GUI deps; `pulse-config` depends only on `cosmic-config`, `serde`, `ron`, and `pulse-telemetry` (mask/ID types).
 5. **Living Context & Zero Drift:** `AGENTS.md` is `< 10 KB`, no `CLAUDE.md` shim, no `.grok/hooks/`, and `just verify-agents` passes.
-6. **Build & Tests:** Verify `just check`, `just test`, and `just lint`.
+6. **Build, i18n & Tests:** Verify `just check`, `just test` (including strict 11-locale `just check-i18n`), `just check-metainfo`, and `just lint`.
 
 ## Output Format
 Return a concise pass/fail checklist citing exact file paths and line numbers for any defect, ordered by severity (blocker, major, minor).

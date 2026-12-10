@@ -41,10 +41,11 @@ Use this runbook whenever editing `crates/cosmic-ext-applet-pulse` or `crates/pu
 - Clamp untrusted persisted values (`effective_closed_poll_ms`, `effective_open_poll_ms`, `effective_smart_cache_secs`, `effective_pill_radius`, `effective_min_contrast_ratio`) before scheduling timers or rendering.
 - Resolve panel/popup colors through `ColorResolver` (3-tier palette -> global override -> per-module override + WCAG 2.1 `auto_adjust_contrast`), reserve fixed horizontal slot widths with `estimate_slot_width_px` (zero-wobble), and compute fit-aware minimal sweeps with `required_poll_plan_for_fit` / `required_poll_mask_for_fit` so space-shed pills never wake `GPU_NVML`, `GPU_DRM`, or slow `hwmon` buses when closed (`GPU_NVML_PCIE` on `TabId::Gpu` without `HWMON_SLOW`; `GPU_DRM_FDINFO` opt-in on `TabId::Gpu`; `TOP_PROCS` on `Cpu`/`Memory`; `CoretempMode::AllCores` on `Cpu`/`Sensors` unless pinned `MaxCore`; all Tier-2 stopped when closed).
 - Dispatch threshold alerts in `src/alerts.rs` via lazy Tokio-only `zbus 6` (`org.freedesktop.portal.Notification` with `org.freedesktop.Notifications` fallback, zero `notify-rust`) and per-key cooldown hysteresis.
+- **11-Locale Fluent i18n (`src/localize.rs`, `i18n/`):** Keep all 11 Wave-1 locales (`en`, `de`, `es`, `fr`, `pt-BR`, `ru`, `zh-Hans`, `pl`, `it`, `ja`, `ko`; `14,036` keys) at 100% key/variable parity, preserving `PanelStr` (`<= 32` B), `A11yStr` (`<= 64` B), Slavic 4-form CLDR plurals (`ru`, `pl`), and 440 px UI width budgets verified by `just check-i18n` (`scripts/check-i18n.py --require-all`).
 
 ## 4. Verification Checklist
 
-1. Run `just check` and `just test`.
+1. Run `just check` and `just test` (includes `pulse-telemetry --all-features`, `guard.py` unit tests, and strict 11-locale `just check-i18n`).
 2. Run `just lint` (`rustfmt`, `clippy --all-targets -D warnings`, `cargo deny check`).
 3. Verify `cargo tree -p pulse-config` and `cargo tree -p pulse-telemetry` contain zero `libcosmic` or `wgpu` crates.
 4. Confirm every new `.rs` file starts with the exact `// SPDX-License-Identifier:` and copyright header.

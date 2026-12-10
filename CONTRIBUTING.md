@@ -80,14 +80,14 @@ Pull requests that violate any of these invariants will be rejected:
 
 ## Localization Contributions (`i18n/`)
 
-Pulse uses [Project Fluent](https://projectfluent.org/) via `i18n-embed` and `rust-embed` with translation catalogs stored in `i18n/<lang>/cosmic_ext_applet_pulse.ftl` (starting from `i18n/en/cosmic_ext_applet_pulse.ftl`).
+Pulse uses [Project Fluent](https://projectfluent.org/) via `i18n-embed` and `rust-embed` with 11 Wave-1 LTR translation catalogs stored in `i18n/<lang>/cosmic_ext_applet_pulse.ftl` (`en`, `de`, `es`, `fr`, `pt-BR`, `ru`, `zh-Hans`, `pl`, `it`, `ja`, `ko`; `14,036` total keys).
 
 To add or improve a translation:
 
-1. Copy `i18n/en/cosmic_ext_applet_pulse.ftl` to `i18n/<bcp47-locale>/cosmic_ext_applet_pulse.ftl` (for example, `i18n/es/cosmic_ext_applet_pulse.ftl` or `i18n/fr/cosmic_ext_applet_pulse.ftl`).
-2. Translate the message values while preserving Fluent message keys and `{ $variable }` placeholders verbatim.
-3. Keep short panel labels, tab titles, and badge labels concise so they fit cleanly within the `440 px` popover without wrapping awkwardly.
-4. Run `just test` to verify all FTL catalogs parse cleanly with zero errors.
+1. Copy `i18n/en/cosmic_ext_applet_pulse.ftl` to `i18n/<bcp47-locale>/cosmic_ext_applet_pulse.ftl` (or edit an existing catalog under `i18n/`).
+2. Translate the message values while preserving Fluent message keys, `{ $variable }` placeholders, and trademark/brand tokens (`Pulse`, `COSMIC™`, `Pop!_OS`, `Flatpak`, `UDisks2`, `NVIDIA`, `AMD`, `Intel`, `NVML`, `System76`) verbatim.
+3. Keep short panel labels, tab titles, and badge labels concise so they satisfy `PanelStr` (`<= 32` B), `A11yStr` (`<= 64` B), and `440 px` popover width budgets.
+4. Run `just check-i18n` and `just test` to verify all FTL catalogs parse cleanly with 100% key/variable parity and zero formatting errors.
 
 When adding new user-facing UI strings in `crates/cosmic-ext-applet-pulse/src/`, always add the key to `i18n/en/cosmic_ext_applet_pulse.ftl` and reference it through the `fl!()` macro rather than hardcoding English literals.
 
@@ -99,7 +99,8 @@ Run the full verification suite before opening a pull request:
 
 ```bash
 just check           # Type-check all workspace crates and targets
-just test            # Workspace tests, pulse-telemetry --all-features, and guardrail tests
+just test            # Workspace tests, pulse-telemetry --all-features, guardrail tests, and check-i18n
+just check-i18n      # Strict 11-locale Fluent catalog audit (--require-all)
 just lint            # cargo fmt --check, clippy -D warnings, and cargo-deny license/advisory audit
 just verify-agents   # Confirm zero drift across generated AI harness adapters
 just check-metainfo  # Validate AppStream metainfo.xml (--pedantic --no-net)
