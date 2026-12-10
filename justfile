@@ -33,11 +33,16 @@ default:
 check:
     {{cargo_link_env}} cargo check --workspace --all-targets
 
-# Run workspace Rust tests and polyglot guardrail unit tests
+# Run workspace Rust tests, polyglot guardrail unit tests, and i18n catalog audit
 test:
     {{cargo_link_env}} cargo test --workspace
     {{cargo_link_env}} cargo test -p pulse-telemetry --all-features
     python3 scripts/test-guard.py
+    {{just_executable()}} check-i18n
+
+# Audit Fluent (.ftl) i18n catalogs for parity, plural syntax, byte limits, and UI width budgets
+check-i18n:
+    python3 scripts/check-i18n.py
 
 # Run formatting, Clippy (-D warnings), and cargo-deny checks
 lint:

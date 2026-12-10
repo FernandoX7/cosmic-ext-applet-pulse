@@ -169,14 +169,59 @@ pub fn theme_bundle_error_message(err: &ThemeBundleError) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+    use i18n_embed::unic_langid::LanguageIdentifier;
     use pulse_config::{
         BatteryPillConfig, CpuPillConfig, FanSensorPillConfig, GpuPillConfig, MemoryPillConfig,
         NetworkPillConfig, SeparatorStyle, StoragePillConfig,
     };
 
     use super::*;
+
+    const DOMAIN_FTL_SUFFIX: &str = "/cosmic_ext_applet_pulse.ftl";
+    const PANEL_STR_MAX_BYTES: usize = 32;
+    const A11Y_STR_MAX_BYTES: usize = 64;
+
+    const PANEL_PILL_PREFIX_KEYS: &[&str] = &[
+        "panel-pill-cpu",
+        "panel-pill-gpu",
+        "panel-pill-memory",
+        "panel-pill-sensor",
+        "panel-pill-fan",
+        "panel-pill-storage",
+        "panel-pill-network",
+        "panel-pill-battery",
+    ];
+
+    const HEADER_TAB_BUDGETS: &[(&str, u16)] = &[
+        ("header-tab-overview", 64),
+        ("header-tab-cpu", 38),
+        ("header-tab-gpu", 39),
+        ("header-tab-fans", 42),
+        ("header-tab-storage", 58),
+        ("header-tab-memory", 60),
+        ("header-tab-net", 35),
+        ("header-tab-power", 49),
+    ];
+
+    const SETTINGS_TAB_KEYS: &[&str] = &[
+        "settings-tab-top-bar",
+        "settings-tab-colors",
+        "settings-tab-sensors",
+        "settings-tab-alerts",
+        "settings-tab-general",
+    ];
+
+    const HEADER_TOOLTIP_KEYS: &[&str] = &[
+        "header-pause-tooltip",
+        "header-pause-resume-tooltip",
+        "header-settings-tooltip",
+        "header-settings-tooltip-active",
+        "header-close-tooltip",
+    ];
+
+    const PLURAL_TEST_COUNTS: &[u32] = &[0, 1, 2, 3, 4, 5, 11, 21, 22, 100];
 
     fn assert_clean_rendered_message(key: &str, value: &str) {
         assert_ne!(value, "", "message `{key}` rendered empty");
@@ -188,6 +233,447 @@ mod tests {
             !value.contains('\u{2068}') && !value.contains('\u{2069}'),
             "message `{key}` contains unexpected bidi isolation marks: {value:?}"
         );
+    }
+
+    fn assert_clean_no_leaks(locale: &str, key: &str, value: &str) {
+        assert_clean_rendered_message(&format!("{locale}/{key}"), value);
+        assert!(
+            !value.contains('{') && !value.contains('}') && !value.contains("{$"),
+            "message `{locale}/{key}` leaked unresolved placeholder braces: {value:?}"
+        );
+    }
+
+    const fn is_east_asian_wide(ch: char) -> bool {
+        let cp = ch as u32;
+        matches!(
+            cp,
+            0x1100..=0x115F
+                | 0x2329..=0x232A
+                | 0x2E80..=0x303E
+                | 0x3040..=0xA4CF
+                | 0xA960..=0xA97F
+                | 0xAC00..=0xD7A3
+                | 0xF900..=0xFAFF
+                | 0xFE10..=0xFE19
+                | 0xFE30..=0xFE6F
+                | 0xFF01..=0xFF60
+                | 0xFFE0..=0xFFE6
+                | 0x20000..=0x3FFFD
+        )
+    }
+
+    fn estimate_text_width_px(text: &str) -> f32 {
+        let mut width = 0.0_f32;
+        for ch in text.chars() {
+            if is_east_asian_wide(ch) {
+                width += 11.0;
+            } else if matches!(
+                ch,
+                'i' | 'l' | 'I' | '.' | '-' | ' ' | 't' | 'f' | 'j' | 'r'
+            ) {
+                width += 3.8;
+            } else {
+                width += 6.5;
+            }
+        }
+        width
+    }
+
+    fn discovered_embedded_locales() -> Vec<(String, LanguageIdentifier, String)> {
+        let mut locales = Vec::new();
+        for asset_path in Localizations::iter() {
+            if let Some(locale_str) = asset_path.strip_suffix(DOMAIN_FTL_SUFFIX)
+                && !locale_str.contains('/')
+            {
+                let lang_id: LanguageIdentifier = locale_str.parse().unwrap_or_else(|err| {
+                    panic!(
+                        "embedded i18n directory `{locale_str}` is not a valid BCP-47 tag: {err}"
+                    )
+                });
+                locales.push((locale_str.to_owned(), lang_id, asset_path.into_owned()));
+            }
+        }
+        locales.sort_by(|a, b| (a.0 != "en", &a.0).cmp(&(b.0 != "en", &b.0)));
+        assert!(
+            locales.iter().any(|(code, _, _)| code == "en"),
+            "canonical English locale `en` must be embedded"
+        );
+        locales
+    }
+
+    fn update_brace_depth(line: &str, mut depth: i32, mut in_string: bool) -> (i32, bool) {
+        let mut escaped = false;
+        for ch in line.chars() {
+            if in_string {
+                if escaped {
+                    escaped = false;
+                } else if ch == '\\' {
+                    escaped = true;
+                } else if ch == '"' {
+                    in_string = false;
+                }
+                continue;
+            }
+            if ch == '"' && depth > 0 {
+                in_string = true;
+            } else if ch == '{' {
+                depth += 1;
+            } else if ch == '}' {
+                depth = (depth - 1).max(0);
+            }
+        }
+        (depth, in_string)
+    }
+
+    fn extract_vars_from_text(text: &str, vars: &mut BTreeSet<String>) {
+        let bytes = text.as_bytes();
+        let mut depth = 0_i32;
+        let mut in_string = false;
+        let mut escaped = false;
+        let mut i = 0;
+
+        while i < bytes.len() {
+            let b = bytes[i];
+            if in_string {
+                if escaped {
+                    escaped = false;
+                } else if b == b'\\' {
+                    escaped = true;
+                } else if b == b'"' {
+                    in_string = false;
+                }
+                i += 1;
+                continue;
+            }
+            if b == b'"' && depth > 0 {
+                in_string = true;
+                i += 1;
+                continue;
+            }
+            if b == b'{' {
+                depth += 1;
+                i += 1;
+                continue;
+            }
+            if b == b'}' {
+                depth = (depth - 1).max(0);
+                i += 1;
+                continue;
+            }
+            if b == b'$' && depth > 0 {
+                let start = i + 1;
+                let mut end = start;
+                while end < bytes.len()
+                    && (bytes[end].is_ascii_alphanumeric()
+                        || bytes[end] == b'_'
+                        || bytes[end] == b'-')
+                {
+                    end += 1;
+                }
+                if end > start {
+                    vars.insert(text[start..end].to_owned());
+                }
+                i = end;
+                continue;
+            }
+            i += 1;
+        }
+    }
+
+    fn parse_ftl_keys_and_vars(
+        raw: &str,
+        locale: &str,
+    ) -> (
+        BTreeSet<String>,
+        Vec<String>,
+        BTreeMap<String, BTreeSet<String>>,
+    ) {
+        let mut declared_keys = BTreeSet::new();
+        let mut zero_arg_keys = Vec::new();
+        let mut param_keys: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+
+        let mut current_key: Option<String> = None;
+        let mut current_buf = String::new();
+        let mut brace_depth = 0_i32;
+        let mut in_string = false;
+
+        let flush = |key: &mut Option<String>,
+                     buf: &mut String,
+                     zero_args: &mut Vec<String>,
+                     params: &mut BTreeMap<String, BTreeSet<String>>| {
+            if let Some(k) = key.take() {
+                let mut vars = BTreeSet::new();
+                extract_vars_from_text(buf, &mut vars);
+                if vars.is_empty() {
+                    zero_args.push(k);
+                } else {
+                    params.insert(k, vars);
+                }
+                buf.clear();
+            }
+        };
+
+        for line in raw.lines() {
+            let trimmed = line.trim_start();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if brace_depth == 0 && trimmed.starts_with('#') {
+                flush(
+                    &mut current_key,
+                    &mut current_buf,
+                    &mut zero_arg_keys,
+                    &mut param_keys,
+                );
+                continue;
+            }
+            if brace_depth > 0 || line.starts_with(' ') || line.starts_with('\t') {
+                current_buf.push('\n');
+                current_buf.push_str(line);
+                (brace_depth, in_string) = update_brace_depth(line, brace_depth, in_string);
+                continue;
+            }
+            if let Some((key, rhs)) = line.split_once('=') {
+                let key = key.trim();
+                if !key.is_empty() && !key.starts_with('-') && !key.starts_with('.') {
+                    flush(
+                        &mut current_key,
+                        &mut current_buf,
+                        &mut zero_arg_keys,
+                        &mut param_keys,
+                    );
+                    assert!(
+                        declared_keys.insert(key.to_owned()),
+                        "duplicate Fluent message key `{key}` in locale `{locale}`"
+                    );
+                    current_key = Some(key.to_owned());
+                    current_buf.push_str(rhs);
+                    (brace_depth, in_string) = update_brace_depth(rhs, 0, false);
+                }
+            }
+        }
+        flush(
+            &mut current_key,
+            &mut current_buf,
+            &mut zero_arg_keys,
+            &mut param_keys,
+        );
+        assert_eq!(
+            brace_depth, 0,
+            "unbalanced braces at EOF in locale `{locale}`"
+        );
+
+        (declared_keys, zero_arg_keys, param_keys)
+    }
+
+    fn load_isolated_locale(lang: &LanguageIdentifier, locale: &str) -> FluentLanguageLoader {
+        let loader: FluentLanguageLoader = fluent_language_loader!();
+        loader
+            .load_languages(&Localizations, std::slice::from_ref(lang))
+            .unwrap_or_else(|err| panic!("failed to load embedded locale `{locale}`: {err}"));
+        loader.set_use_isolating(false);
+        loader
+    }
+
+    fn assert_locale_byte_and_width_budgets(loader: &FluentLanguageLoader, locale: &str) {
+        assert_eq!(
+            loader.get("app-name"),
+            "Pulse",
+            "locale `{locale}` must keep `app-name = Pulse`"
+        );
+
+        // PanelStr (FixedStr<32> <= 32 UTF-8 bytes) & A11yStr (FixedStr<64> <= 64 UTF-8 bytes).
+        let gpu_sleeping = loader.get("panel-gpu-sleeping");
+        assert!(
+            gpu_sleeping.len() <= PANEL_STR_MAX_BYTES,
+            "locale `{locale}` `panel-gpu-sleeping` = {gpu_sleeping:?} exceeds {PANEL_STR_MAX_BYTES} UTF-8 bytes"
+        );
+
+        for &prefix_key in PANEL_PILL_PREFIX_KEYS {
+            let prefix = loader.get(prefix_key);
+            assert!(
+                prefix.len() <= PANEL_STR_MAX_BYTES,
+                "locale `{locale}` `{prefix_key}` = {prefix:?} is {} UTF-8 bytes (max {PANEL_STR_MAX_BYTES})",
+                prefix.len()
+            );
+
+            let telemetry_a11y =
+                i18n_embed_fl::fl!(loader, "panel-a11y-telemetry", prefix = prefix.as_str());
+            assert_clean_no_leaks(locale, "panel-a11y-telemetry", &telemetry_a11y);
+            assert!(
+                telemetry_a11y.len() <= A11Y_STR_MAX_BYTES,
+                "locale `{locale}` `panel-a11y-telemetry` with `{prefix_key}` -> {telemetry_a11y:?} is {} UTF-8 bytes (max {A11Y_STR_MAX_BYTES})",
+                telemetry_a11y.len()
+            );
+
+            let disabled_a11y =
+                i18n_embed_fl::fl!(loader, "panel-a11y-disabled", prefix = prefix.as_str());
+            assert_clean_no_leaks(locale, "panel-a11y-disabled", &disabled_a11y);
+            assert!(
+                disabled_a11y.len() <= A11Y_STR_MAX_BYTES,
+                "locale `{locale}` `panel-a11y-disabled` with `{prefix_key}` -> {disabled_a11y:?} is {} UTF-8 bytes (max {A11Y_STR_MAX_BYTES})",
+                disabled_a11y.len()
+            );
+        }
+
+        // Header 8-tab bar width budget (398.0 px available across HEADER_TAB_BUDGETS portions).
+        let total_portions: u32 = HEADER_TAB_BUDGETS.iter().map(|&(_, p)| u32::from(p)).sum();
+        let available_px = 398.0_f32;
+        for &(tab_key, portion) in HEADER_TAB_BUDGETS {
+            let label = loader.get(tab_key);
+            #[allow(clippy::cast_precision_loss)]
+            let slot_px = available_px * (f32::from(portion) / total_portions as f32);
+            let required_px = estimate_text_width_px(&label) + 4.0;
+            assert!(
+                required_px <= slot_px,
+                "locale `{locale}` header tab `{tab_key}` = {label:?} needs {required_px:.1}px > slot {slot_px:.1}px"
+            );
+        }
+
+        // Settings 5 sub-tabs (80.8 px equal slot width).
+        let settings_slot_px = 80.8_f32;
+        for &tab_key in SETTINGS_TAB_KEYS {
+            let label = loader.get(tab_key);
+            let required_px = estimate_text_width_px(&label) + 4.0;
+            assert!(
+                required_px <= settings_slot_px,
+                "locale `{locale}` settings tab `{tab_key}` = {label:?} needs {required_px:.1}px > slot {settings_slot_px:.1}px"
+            );
+        }
+
+        // Header tooltips left of pause button inside 440 px popover (294.0 px max).
+        let tooltip_max_px = 294.0_f32;
+        for &tip_key in HEADER_TOOLTIP_KEYS {
+            let tip = loader.get(tip_key);
+            let required_px = estimate_text_width_px(&tip) + 12.0;
+            assert!(
+                required_px <= tooltip_max_px,
+                "locale `{locale}` tooltip `{tip_key}` = {tip:?} needs {required_px:.1}px > max {tooltip_max_px:.1}px"
+            );
+        }
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn assert_all_24_plural_keys_for_count(loader: &FluentLanguageLoader, locale: &str, n: u32) {
+        let cases: [(&str, String); 24] = [
+            (
+                "overview-cpu-a11y-cores",
+                i18n_embed_fl::fl!(loader, "overview-cpu-a11y-cores", count = n),
+            ),
+            (
+                "overview-storage-more-mounts",
+                i18n_embed_fl::fl!(loader, "overview-storage-more-mounts", count = n),
+            ),
+            (
+                "overview-storage-a11y-mounts-peak",
+                i18n_embed_fl::fl!(
+                    loader,
+                    "overview-storage-a11y-mounts-peak",
+                    count = n,
+                    percent = "92%",
+                    mount = "/home"
+                ),
+            ),
+            (
+                "overview-storage-a11y-udisks-drives",
+                i18n_embed_fl::fl!(loader, "overview-storage-a11y-udisks-drives", count = n),
+            ),
+            (
+                "tab-net-empty-filtered-virtual",
+                i18n_embed_fl::fl!(loader, "tab-net-empty-filtered-virtual", count = n),
+            ),
+            (
+                "tab-net-empty-filtered-vpn",
+                i18n_embed_fl::fl!(loader, "tab-net-empty-filtered-vpn", count = n),
+            ),
+            (
+                "tab-net-filter-virtual-a11y-hide",
+                i18n_embed_fl::fl!(loader, "tab-net-filter-virtual-a11y-hide", count = n),
+            ),
+            (
+                "tab-net-filter-virtual-a11y-show",
+                i18n_embed_fl::fl!(loader, "tab-net-filter-virtual-a11y-show", count = n),
+            ),
+            (
+                "tab-net-filter-vpn-a11y-hide",
+                i18n_embed_fl::fl!(loader, "tab-net-filter-vpn-a11y-hide", count = n),
+            ),
+            (
+                "tab-net-filter-vpn-a11y-show",
+                i18n_embed_fl::fl!(loader, "tab-net-filter-vpn-a11y-show", count = n),
+            ),
+            (
+                "tab-power-cycles-count",
+                i18n_embed_fl::fl!(loader, "tab-power-cycles-count", count = n),
+            ),
+            (
+                "tab-sensors-empty-all-hidden-subtitle",
+                i18n_embed_fl::fl!(loader, "tab-sensors-empty-all-hidden-subtitle", count = n),
+            ),
+            (
+                "tab-sensors-hidden-count",
+                i18n_embed_fl::fl!(loader, "tab-sensors-hidden-count", count = n),
+            ),
+            (
+                "tab-sensors-fans-count",
+                i18n_embed_fl::fl!(loader, "tab-sensors-fans-count", count = n),
+            ),
+            (
+                "tab-sensors-chip-sensor-count",
+                i18n_embed_fl::fl!(loader, "tab-sensors-chip-sensor-count", count = n),
+            ),
+            (
+                "tab-storage-mounts-count",
+                i18n_embed_fl::fl!(loader, "tab-storage-mounts-count", count = n),
+            ),
+            (
+                "tab-cpu-core-count",
+                i18n_embed_fl::fl!(loader, "tab-cpu-core-count", count = n),
+            ),
+            (
+                "tab-cpu-per-core-summary-sensors",
+                i18n_embed_fl::fl!(
+                    loader,
+                    "tab-cpu-per-core-summary-sensors",
+                    cores = "16c",
+                    count = n
+                ),
+            ),
+            (
+                "tab-memory-zram-device-count",
+                i18n_embed_fl::fl!(loader, "tab-memory-zram-device-count", count = n),
+            ),
+            (
+                "settings-colors-modules-count",
+                i18n_embed_fl::fl!(loader, "settings-colors-modules-count", count = n),
+            ),
+            (
+                "settings-top-bar-items-count",
+                i18n_embed_fl::fl!(loader, "settings-top-bar-items-count", count = n),
+            ),
+            (
+                "settings-top-bar-decimals-desc",
+                i18n_embed_fl::fl!(loader, "settings-top-bar-decimals-desc", count = n),
+            ),
+            (
+                "settings-sensors-search-summary",
+                i18n_embed_fl::fl!(
+                    loader,
+                    "settings-sensors-search-summary",
+                    matching = 3_u32,
+                    total = n,
+                    nics = n
+                ),
+            ),
+            (
+                "settings-alerts-rule-count",
+                i18n_embed_fl::fl!(loader, "settings-alerts-rule-count", count = n),
+            ),
+        ];
+
+        for (key, rendered) in cases {
+            assert_clean_no_leaks(locale, &format!("{key}(n={n})"), &rendered);
+        }
     }
 
     #[test]
@@ -485,6 +971,190 @@ mod tests {
                 !rendered.contains('{') && !rendered.contains('}'),
                 "theme bundle error leaked unresolved placeholder: {rendered:?}"
             );
+        }
+    }
+
+    #[test]
+    fn all_embedded_locales_parse_and_match_english_keys() {
+        let en_asset = Localizations::get("en/cosmic_ext_applet_pulse.ftl")
+            .expect("en/cosmic_ext_applet_pulse.ftl must be embedded");
+        let en_raw = std::str::from_utf8(en_asset.data.as_ref()).expect("en FTL must be UTF-8");
+        let (en_keys, _, _) = parse_ftl_keys_and_vars(en_raw, "en");
+        assert!(
+            en_keys.len() >= 1_000,
+            "expected comprehensive English FTL catalog, found {} keys",
+            en_keys.len()
+        );
+
+        let embedded = discovered_embedded_locales();
+        for (locale, lang, asset_path) in &embedded {
+            let asset = Localizations::get(asset_path)
+                .unwrap_or_else(|| panic!("missing embedded asset `{asset_path}`"));
+            let raw = std::str::from_utf8(asset.data.as_ref())
+                .unwrap_or_else(|err| panic!("embedded `{asset_path}` is not valid UTF-8: {err}"));
+            let (declared_keys, _, _) = parse_ftl_keys_and_vars(raw, locale);
+            assert_eq!(
+                declared_keys, en_keys,
+                "locale `{locale}` declared keys must match English keys 1:1"
+            );
+
+            let isolated_loader = load_isolated_locale(lang, locale);
+            let parsed_vec: Vec<String> = isolated_loader.with_message_iter(lang, |iter| {
+                iter.map(|msg| msg.id.name.to_owned()).collect()
+            });
+            let parsed_keys: BTreeSet<String> = parsed_vec.iter().cloned().collect();
+            assert_eq!(
+                parsed_vec.len(),
+                parsed_keys.len(),
+                "locale `{locale}` contains duplicate parsed Fluent message IDs"
+            );
+            assert_eq!(
+                parsed_keys, declared_keys,
+                "locale `{locale}` must parse every declared FTL key with zero syntax errors"
+            );
+            assert_eq!(
+                parsed_keys, en_keys,
+                "locale `{locale}` parsed keys must match English keys 1:1"
+            );
+
+            assert_locale_byte_and_width_budgets(&isolated_loader, locale);
+        }
+    }
+
+    #[test]
+    fn all_embedded_locales_format_every_key_and_plural_counts_cleanly() {
+        let en_asset = Localizations::get("en/cosmic_ext_applet_pulse.ftl")
+            .expect("en/cosmic_ext_applet_pulse.ftl must be embedded");
+        let en_raw = std::str::from_utf8(en_asset.data.as_ref()).expect("en FTL must be UTF-8");
+        let (en_keys, zero_arg_keys, param_keys) = parse_ftl_keys_and_vars(en_raw, "en");
+        assert_eq!(
+            zero_arg_keys.len() + param_keys.len(),
+            en_keys.len(),
+            "every English key must be classified as zero-arg or parameterized"
+        );
+
+        for (locale, lang, _) in &discovered_embedded_locales() {
+            let isolated_loader = load_isolated_locale(lang, locale);
+
+            for key in &zero_arg_keys {
+                let rendered = isolated_loader
+                    .with_fluent_message_and_bundle(key, |msg, bundle| {
+                        let pattern = msg.value().unwrap_or_else(|| {
+                            panic!("zero-arg key `{locale}/{key}` must have a value pattern")
+                        });
+                        let mut errors = Vec::new();
+                        let out = bundle.format_pattern(pattern, None, &mut errors);
+                        assert!(
+                            errors.is_empty(),
+                            "Fluent formatting errors for `{locale}/{key}`: {errors:?}"
+                        );
+                        out.into_owned()
+                    })
+                    .unwrap_or_else(|| panic!("missing parsed Fluent message `{locale}/{key}`"));
+                assert_clean_no_leaks(locale, key, &rendered);
+            }
+
+            for (key, vars) in &param_keys {
+                let args: HashMap<&str, &str> =
+                    vars.iter().map(|var| (var.as_str(), "42")).collect();
+                let rendered = isolated_loader.get_args(key, args);
+                assert_clean_no_leaks(locale, key, &rendered);
+            }
+
+            for &count in PLURAL_TEST_COUNTS {
+                assert_all_24_plural_keys_for_count(&isolated_loader, locale, count);
+            }
+
+            if locale == "ru" || locale == "pl" {
+                let form_one =
+                    i18n_embed_fl::fl!(isolated_loader, "tab-sensors-fans-count", count = 1_u32);
+                let form_few =
+                    i18n_embed_fl::fl!(isolated_loader, "tab-sensors-fans-count", count = 2_u32);
+                let form_many =
+                    i18n_embed_fl::fl!(isolated_loader, "tab-sensors-fans-count", count = 5_u32);
+                let strip_digits = |s: &str| -> String {
+                    s.chars()
+                        .filter(|c| !c.is_ascii_digit())
+                        .collect::<String>()
+                        .trim()
+                        .to_owned()
+                };
+                let distinct_stems = BTreeSet::from([
+                    strip_digits(&form_one),
+                    strip_digits(&form_few),
+                    strip_digits(&form_many),
+                ]);
+                assert_eq!(
+                    distinct_stems.len(),
+                    3,
+                    "Slavic locale `{locale}` `tab-sensors-fans-count` must produce 3 distinct plural forms for 1/2/5, got: {form_one:?}, {form_few:?}, {form_many:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn locale_negotiation_maps_regional_tags_and_falls_back_to_english() {
+        const REGIONAL_CASES: &[(&str, &str)] = &[
+            ("de-DE", "de"),
+            ("es-ES", "es"),
+            ("es-MX", "es"),
+            ("fr-FR", "fr"),
+            ("pt-BR", "pt-BR"),
+            ("ru-RU", "ru"),
+            ("zh-CN", "zh-Hans"),
+            ("zh-SG", "zh-Hans"),
+            ("pl-PL", "pl"),
+            ("it-IT", "it"),
+            ("ja-JP", "ja"),
+            ("ko-KR", "ko"),
+        ];
+
+        let embedded_langs: BTreeSet<LanguageIdentifier> = discovered_embedded_locales()
+            .into_iter()
+            .map(|(_, lang, _)| lang)
+            .collect();
+
+        let assert_negotiates = |requested: &str, expected: &str| {
+            let req_lang: LanguageIdentifier = requested
+                .parse()
+                .unwrap_or_else(|err| panic!("invalid test request tag `{requested}`: {err}"));
+            let exp_lang: LanguageIdentifier = expected
+                .parse()
+                .unwrap_or_else(|err| panic!("invalid expected tag `{expected}`: {err}"));
+
+            let isolated_loader: FluentLanguageLoader = fluent_language_loader!();
+            let selected = DefaultLocalizer::new(&isolated_loader, &Localizations)
+                .select(&[req_lang])
+                .unwrap_or_else(|err| {
+                    panic!("DefaultLocalizer::select failed for `{requested}`: {err}")
+                });
+            assert_eq!(
+                selected.first(),
+                Some(&exp_lang),
+                "requested `{requested}` should negotiate primary locale `{expected}`, got {selected:?}"
+            );
+            assert_eq!(
+                isolated_loader.current_language(),
+                exp_lang,
+                "isolated loader current_language mismatch for `{requested}`"
+            );
+            isolated_loader.set_use_isolating(false);
+            assert_eq!(isolated_loader.get("app-name"), "Pulse");
+        };
+
+        // Always verify English regional negotiation and unknown-locale fallback.
+        assert_negotiates("en-US", "en");
+        assert_negotiates("xx-YY", "en");
+
+        // Verify every regional mapping whose target locale is embedded in `Localizations`.
+        for &(requested, expected) in REGIONAL_CASES {
+            let exp_lang: LanguageIdentifier = expected
+                .parse()
+                .unwrap_or_else(|err| panic!("invalid expected tag `{expected}`: {err}"));
+            if embedded_langs.contains(&exp_lang) {
+                assert_negotiates(requested, expected);
+            }
         }
     }
 }
