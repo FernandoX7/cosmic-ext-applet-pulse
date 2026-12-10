@@ -13,9 +13,12 @@ path = "src/main.rs"
 
 [dependencies]
 futures-util.workspace = true
+i18n-embed.workspace = true
+i18n-embed-fl.workspace = true
 libcosmic.workspace = true
 pulse-config.workspace = true
 pulse-telemetry = { workspace = true, features = ["dbus"] }
+rust-embed.workspace = true
 tokio.workspace = true
 zbus.workspace = true
 

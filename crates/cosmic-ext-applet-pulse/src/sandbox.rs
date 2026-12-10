@@ -13,10 +13,13 @@ use cosmic::{Element, font, theme, widget};
 use pulse_config::{ColorResolver, ColorSpec, PresetSwatch, PulseConfig, Rgba8};
 
 use crate::applet::Message;
+use crate::fl;
 use crate::widgets::{bento_container_style, rgba8_to_color};
 
-/// Standard headline rendered by [`flatpak_banner`] inside Flatpak-restricted tabs.
-pub(crate) const FLATPAK_BANNER_HEADLINE: &str = "Isolated inside Flatpak — use System Monitor or the native `.deb` for full host process/mount inspection";
+/// Standard localized headline rendered by [`flatpak_banner`] inside Flatpak-restricted tabs.
+pub(crate) fn flatpak_banner_headline() -> String {
+    fl!("sandbox-flatpak-headline")
+}
 
 /// Process-lifetime cache for Flatpak sandbox detection so UI views never stat `/.flatpak-info` per frame.
 static IN_FLATPAK: OnceLock<bool> = OnceLock::new();
@@ -65,7 +68,7 @@ fn resolve_guarded_swatch(
 /// accessible "Open System Monitor" button wired to [`Message::LaunchSystemMonitor`].
 #[allow(dead_code)]
 pub(crate) fn flatpak_banner<'a>(
-    context_detail: Option<&'a str>,
+    context_detail: Option<&str>,
     resolver: &ColorResolver,
     config: &PulseConfig,
 ) -> Element<'a, Message> {
@@ -73,18 +76,19 @@ pub(crate) fn flatpak_banner<'a>(
     let secondary_color = resolve_guarded_swatch(resolver, config, PresetSwatch::SecondaryText);
     let detail = normalize_detail(context_detail);
 
-    let headline = widget::text::caption(FLATPAK_BANNER_HEADLINE)
+    let headline = widget::text::caption(flatpak_banner_headline())
         .size(11.0)
         .font(font::semibold());
 
+    let open_label = fl!("sandbox-open-system-monitor");
     let monitor_btn = widget::button::custom(
-        widget::text::caption("Open System Monitor")
+        widget::text::caption(open_label.clone())
             .size(11.0)
             .font(font::semibold())
             .wrapping(Wrapping::None),
     )
-    .name("Open System Monitor")
-    .description("Launch COSMIC System Monitor on the host for full process and mount inspection")
+    .name(open_label)
+    .description(fl!("sandbox-open-system-monitor-desc"))
     .on_press(Message::LaunchSystemMonitor)
     .padding(Padding::from([4, 8]))
     .class(banner_button_class(warn_color));
@@ -102,7 +106,7 @@ pub(crate) fn flatpak_banner<'a>(
 
     if let Some(extra) = detail {
         col = col.push(
-            widget::text::caption(extra)
+            widget::text::caption(extra.to_owned())
                 .size(10.5)
                 .class(theme::Text::Color(rgba8_to_color(secondary_color))),
         );
@@ -210,7 +214,8 @@ mod tests {
             &resolver,
             &config,
         );
-        assert!(FLATPAK_BANNER_HEADLINE.contains("Isolated inside Flatpak"));
-        assert!(FLATPAK_BANNER_HEADLINE.contains(".deb"));
+        let headline = flatpak_banner_headline();
+        assert!(headline.contains("Isolated inside Flatpak"));
+        assert!(headline.contains(".deb"));
     }
 }

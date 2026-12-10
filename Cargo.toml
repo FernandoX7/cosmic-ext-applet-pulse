@@ -23,6 +23,9 @@ futures-util = { version = "0.3", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"] }
 ron = "0.12"
 thiserror = "2"
+i18n-embed = { version = "0.16", features = ["fluent-system", "desktop-requester"] }
+i18n-embed-fl = "0.10"
+rust-embed = "8"
 
 pulse-telemetry = { path = "crates/pulse-telemetry" }
 pulse-config = { path = "crates/pulse-config" }

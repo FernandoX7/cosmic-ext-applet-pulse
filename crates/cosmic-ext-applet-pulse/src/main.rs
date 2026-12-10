@@ -8,6 +8,7 @@ mod applet;
 mod bridge;
 mod format;
 mod icons;
+mod localize;
 mod model;
 mod popup;
 mod sandbox;
@@ -74,6 +75,8 @@ fn main() -> cosmic::iced::Result {
             std::env::set_var("TOKIO_WORKER_THREADS", "1");
         }
     }
+
+    localize::localize();
 
     cosmic::applet::run::<applet::PulseApplet>(())
 }

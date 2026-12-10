@@ -986,9 +986,12 @@ name = "cosmic-ext-applet-pulse"
 version = "0.1.0"
 dependencies = [
  "futures-util",
+ "i18n-embed",
+ "i18n-embed-fl",
  "libcosmic",
  "pulse-config",
  "pulse-telemetry",
+ "rust-embed",
  "tempfile",
  "tokio",
  "zbus 6.6.0",
