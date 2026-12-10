@@ -5,8 +5,6 @@
 //! history sparkline, ZRAM compression & swap priority correlation, disk swap devices,
 //! and Tier-2 top-5 RAM processes (with Flatpak sandbox banner isolation).
 
-use std::fmt::Write as _;
-
 use cosmic::iced::alignment::Horizontal;
 use cosmic::iced::widget::text::Wrapping;
 use cosmic::iced::{Alignment, Background, Border, Color, Length, Padding};
@@ -22,6 +20,7 @@ use pulse_telemetry::{
 };
 
 use crate::applet::Message;
+use crate::fl;
 use crate::format::{fmt_bytes_compact, fmt_percent};
 use crate::icons::PulseIcon;
 use crate::sandbox::flatpak_banner;
@@ -59,9 +58,6 @@ const MIN_CACHE_ACTIVE_RGB_DISTANCE: u16 = 72;
 /// Tolerance in KiB when separating `/proc/meminfo` `SwapTotal` from ZRAM virtual capacity
 /// when `/proc/swaps` is empty (Linux reserves a 4 KiB swap header page per device).
 const ZRAM_SWAP_HEADER_SLACK_KIB: u64 = 64;
-
-/// Context detail line displayed inside [`flatpak_banner`] when process inspection is sandboxed.
-const FLATPAK_MEMORY_DETAIL: &str = "Host process memory list is isolated inside Flatpak.";
 
 // ============================================================================
 // Pure View Model Types
@@ -101,7 +97,7 @@ struct MemoryTabPalette {
 /// Single legend item rendered beside the Hero RAM segmented donut.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct DonutLegendItem {
-    label: &'static str,
+    label: String,
     value: String,
     dot_color: Rgba8,
     is_track: bool,
@@ -128,7 +124,7 @@ struct RamHeroModel {
     has_mem: bool,
     breakdown: MemoryBreakdown,
     severity: AlertSeverity,
-    status_badge_label: Option<&'static str>,
+    status_badge_label: Option<String>,
     status_badge_color: Rgba8,
     used_of_total_text: String,
     usage_pct_text: String,
@@ -170,7 +166,7 @@ struct ZramDeviceModel {
 struct DiskSwapDeviceModel {
     path: String,
     path_display: String,
-    kind_label: &'static str,
+    kind_label: String,
     used_kib: u64,
     total_kib: u64,
     used_of_total_text: String,
@@ -194,18 +190,18 @@ enum SwapLayout {
 /// Pure view model for Card 3: Aggregate swap bar and non-ZRAM disk swap devices.
 #[derive(Debug, Clone, PartialEq)]
 struct SwapSectionModel {
-    card_title: &'static str,
+    card_title: String,
     layout: SwapLayout,
     combined_used_kib: u64,
     combined_total_kib: u64,
     combined_usage_percent: f32,
-    header_badge_label: &'static str,
+    header_badge_label: String,
     header_badge_color: Rgba8,
     aggregate_readout: Option<String>,
     aggregate_bar: Option<ThinProgressBarConfig>,
     aggregate_bar_stacked: bool,
     disk_devices: Vec<DiskSwapDeviceModel>,
-    empty_note: Option<&'static str>,
+    empty_note: Option<String>,
 }
 
 /// Pure view model for a single Tier-2 top RAM process row.
@@ -276,13 +272,19 @@ fn render_hero_ram_card<'a>(
 ) -> Element<'a, Message> {
     let header_right = hero
         .status_badge_label
-        .map(|label| status_badge(label, hero.status_badge_color))
+        .as_ref()
+        .map(|label| status_badge(label.clone(), hero.status_badge_color))
         .or_else(|| {
             ctx.paused
-                .then(|| status_badge("Paused", palette.secondary_text))
+                .then(|| status_badge(fl!("common-paused"), palette.secondary_text))
         });
 
-    let header = section_header(PulseIcon::Memory, palette.icon, "Memory", header_right);
+    let header = section_header(
+        PulseIcon::Memory,
+        palette.icon,
+        fl!("tab-memory-title"),
+        header_right,
+    );
 
     let donut = segmented_donut(
         DonutRingConfig::memory_active_cache_free(
@@ -363,7 +365,7 @@ fn render_donut_legend_row<'a>(item: &DonutLegendItem, label_color: Rgba8) -> El
         .width(Length::Fill)
         .push(swatch_dot(item.dot_color, item.is_track))
         .push(
-            widget::text::caption(item.label)
+            widget::text::caption(item.label.clone())
                 .size(11.0)
                 .wrapping(Wrapping::None)
                 .class(theme::Text::Color(rgba8_to_color(label_color))),
@@ -381,25 +383,25 @@ fn render_breakdown_grid<'a>(
         .spacing(4)
         .width(Length::Fill)
         .push(two_col_kv_row(
-            ("Active", &rows.active),
-            ("Inactive", &rows.inactive),
+            (fl!("tab-memory-label-active"), &rows.active),
+            (fl!("tab-memory-label-inactive"), &rows.inactive),
             palette.secondary_text,
             palette.primary_text,
         ))
         .push(two_col_kv_row(
-            ("Cached", &rows.cached),
-            ("Buffers", &rows.buffers),
+            (fl!("tab-memory-label-cached"), &rows.cached),
+            (fl!("tab-memory-label-buffers"), &rows.buffers),
             palette.secondary_text,
             palette.primary_text,
         ))
         .push(two_col_kv_row(
-            ("Available", &rows.available),
-            ("Usable / Total", &rows.usable_total),
+            (fl!("tab-memory-label-available"), &rows.available),
+            (fl!("tab-memory-label-usable-total"), &rows.usable_total),
             palette.secondary_text,
             palette.primary_text,
         ))
         .push(kv_row(
-            "Slab",
+            fl!("tab-memory-label-slab"),
             rows.slab.clone(),
             palette.secondary_text,
             palette.primary_text,
@@ -408,15 +410,15 @@ fn render_breakdown_grid<'a>(
     match (&rows.shared, &rows.dirty) {
         (Some(shared), Some(dirty)) => {
             col = col.push(two_col_kv_row(
-                ("Shared", shared),
-                ("Dirty", dirty),
+                (fl!("tab-memory-label-shared"), shared),
+                (fl!("tab-memory-label-dirty"), dirty),
                 palette.secondary_text,
                 palette.primary_text,
             ));
         }
         (Some(shared), None) => {
             col = col.push(kv_row(
-                "Shared",
+                fl!("tab-memory-label-shared"),
                 shared.clone(),
                 palette.secondary_text,
                 palette.primary_text,
@@ -424,7 +426,7 @@ fn render_breakdown_grid<'a>(
         }
         (None, Some(dirty)) => {
             col = col.push(kv_row(
-                "Dirty",
+                fl!("tab-memory-label-dirty"),
                 dirty.clone(),
                 palette.secondary_text,
                 palette.primary_text,
@@ -446,7 +448,7 @@ fn render_history_section<'a>(
         .spacing(6)
         .width(Length::Fill)
         .push(
-            widget::text::caption("RAM History")
+            widget::text::caption(fl!("tab-memory-section-history"))
                 .size(11.0)
                 .font(font::semibold())
                 .wrapping(Wrapping::None)
@@ -465,7 +467,7 @@ fn render_history_section<'a>(
         ));
 
     let chart: Element<'a, Message> = if hero.history_series.is_empty() {
-        muted_caption("Sampling RAM history…", palette.secondary_text)
+        muted_caption(fl!("tab-memory-sampling-history"), palette.secondary_text)
     } else {
         area_sparkline(
             &hero.history_series,
@@ -490,7 +492,7 @@ fn render_zram_card<'a>(
 ) -> Element<'a, Message> {
     let count_badge = (devices.len() > 1).then(|| {
         mono_text(
-            format!("{} devices", devices.len()),
+            fl!("tab-memory-zram-device-count", count = devices.len()),
             10.5,
             palette.secondary_text,
         )
@@ -502,7 +504,7 @@ fn render_zram_card<'a>(
         .push(section_header(
             PulseIcon::Memory,
             palette.cache_arc,
-            "ZRAM Compression",
+            fl!("tab-memory-section-zram"),
             count_badge,
         ));
 
@@ -554,20 +556,31 @@ fn render_zram_device<'a>(
     };
 
     let row1 = two_col_kv_row(
-        ("Disksize", &dev.disksize_text),
-        ("Priority", dev.priority_text.as_deref().unwrap_or("--")),
+        (fl!("tab-memory-zram-disksize"), &dev.disksize_text),
+        (
+            fl!("tab-memory-zram-priority"),
+            dev.priority_text.as_deref().unwrap_or("--"),
+        ),
         palette.secondary_text,
         palette.primary_text,
     );
     let row2 = two_col_kv_row(
-        ("Uncompressed", &dev.uncompressed_text),
-        ("Compressed", &dev.compressed_text),
+        (fl!("tab-memory-zram-uncompressed"), &dev.uncompressed_text),
+        (fl!("tab-memory-zram-compressed"), &dev.compressed_text),
         palette.secondary_text,
         palette.primary_text,
     );
     let row3 = two_col_kv_row_colored(
-        ("Allocator", &dev.allocator_ram_text, palette.primary_text),
-        ("RAM Saved", &dev.savings_text, savings_color),
+        (
+            fl!("tab-memory-zram-allocator"),
+            &dev.allocator_ram_text,
+            palette.primary_text,
+        ),
+        (
+            fl!("tab-memory-zram-ram-saved"),
+            &dev.savings_text,
+            savings_color,
+        ),
         palette.secondary_text,
     );
 
@@ -589,9 +602,9 @@ fn render_swap_card<'a>(
     let header = section_header(
         PulseIcon::Storage,
         palette.icon,
-        swap.card_title,
+        swap.card_title.clone(),
         Some(status_badge(
-            swap.header_badge_label,
+            swap.header_badge_label.clone(),
             swap.header_badge_color,
         )),
     );
@@ -607,7 +620,7 @@ fn render_swap_card<'a>(
             .spacing(6)
             .width(Length::Fill)
             .push(
-                widget::text::caption("Total Swap")
+                widget::text::caption(fl!("tab-memory-swap-total"))
                     .size(11.0)
                     .wrapping(Wrapping::None)
                     .class(theme::Text::Color(rgba8_to_color(palette.secondary_text))),
@@ -628,12 +641,12 @@ fn render_swap_card<'a>(
                 .spacing(12)
                 .push(swatch_label_inline(
                     palette.cache_arc,
-                    "ZRAM",
+                    fl!("tab-memory-swap-legend-zram"),
                     palette.secondary_text,
                 ))
                 .push(swatch_label_inline(
                     bar_cfg.secondary_fill.unwrap_or(palette.used_arc),
-                    "Disk",
+                    fl!("tab-memory-swap-legend-disk"),
                     palette.secondary_text,
                 ));
             col = col.push(legend);
@@ -648,13 +661,13 @@ fn render_swap_card<'a>(
             }
             col = col.push(render_disk_swap_device(dev, palette));
         }
-    } else if let Some(note) = swap.empty_note {
-        col = col.push(muted_caption(note, palette.secondary_text));
+    } else if let Some(ref note) = swap.empty_note {
+        col = col.push(muted_caption(note.clone(), palette.secondary_text));
     }
 
     if swap.layout == SwapLayout::DiskOnly {
         col = col.push(muted_caption(
-            "ZRAM: Not configured",
+            fl!("tab-memory-zram-not-configured"),
             palette.secondary_text,
         ));
     }
@@ -677,7 +690,7 @@ fn render_disk_swap_device<'a>(
                 .wrapping(Wrapping::None)
                 .class(theme::Text::Color(rgba8_to_color(palette.primary_text))),
         )
-        .push(status_badge(dev.kind_label, palette.secondary_text))
+        .push(status_badge(dev.kind_label.clone(), palette.secondary_text))
         .push(widget::space::horizontal().width(Length::Fill));
 
     if let Some(ref prio) = dev.priority_text {
@@ -715,11 +728,12 @@ fn render_processes_section<'a>(
 ) -> Element<'a, Message> {
     match section {
         ProcessSectionModel::FlatpakSandbox => {
-            flatpak_banner(Some(FLATPAK_MEMORY_DETAIL), &ctx.resolver, ctx.config)
+            let detail = fl!("tab-memory-flatpak-process-detail");
+            flatpak_banner(Some(detail.as_str()), &ctx.resolver, ctx.config)
         }
         ProcessSectionModel::Native(rows) => {
             let right_note = (!rows.is_empty()).then(|| {
-                widget::text::caption("RSS / RAM")
+                widget::text::caption(fl!("tab-memory-processes-col-rss-ram"))
                     .size(10.5)
                     .wrapping(Wrapping::None)
                     .class(theme::Text::Color(rgba8_to_color(palette.secondary_text)))
@@ -732,13 +746,13 @@ fn render_processes_section<'a>(
                 .push(section_header(
                     PulseIcon::Memory,
                     palette.icon,
-                    "Top Memory Processes",
+                    fl!("tab-memory-section-top-processes"),
                     right_note,
                 ));
 
             if rows.is_empty() {
                 col = col.push(muted_caption(
-                    "Sampling process memory…",
+                    fl!("tab-memory-sampling-processes"),
                     palette.secondary_text,
                 ));
             } else {
@@ -797,8 +811,8 @@ fn render_process_row<'a>(
 }
 
 fn two_col_kv_row<'a>(
-    left: (&'static str, &str),
-    right: (&'static str, &str),
+    left: (impl Into<String>, &str),
+    right: (impl Into<String>, &str),
     label_color: Rgba8,
     value_color: Rgba8,
 ) -> Element<'a, Message> {
@@ -810,8 +824,8 @@ fn two_col_kv_row<'a>(
 }
 
 fn two_col_kv_row_colored<'a>(
-    left: (&'static str, &str, Rgba8),
-    right: (&'static str, &str, Rgba8),
+    left: (impl Into<String>, &str, Rgba8),
+    right: (impl Into<String>, &str, Rgba8),
     label_color: Rgba8,
 ) -> Element<'a, Message> {
     widget::row::with_capacity(2)
@@ -831,7 +845,7 @@ fn two_col_kv_row_colored<'a>(
 
 fn swatch_label_inline<'a>(
     color: Rgba8,
-    label: &'static str,
+    label: impl Into<String>,
     text_color: Rgba8,
 ) -> Element<'a, Message> {
     widget::row::with_capacity(2)
@@ -839,7 +853,7 @@ fn swatch_label_inline<'a>(
         .spacing(3)
         .push(swatch_dot(color, false))
         .push(
-            widget::text::caption(label)
+            widget::text::caption(label.into())
                 .size(10.0)
                 .wrapping(Wrapping::None)
                 .class(theme::Text::Color(rgba8_to_color(text_color))),
@@ -922,8 +936,8 @@ fn build_ram_hero_model(
 
     let (status_badge_label, status_badge_color) = match severity {
         AlertSeverity::Normal => (None, palette.ok_badge),
-        AlertSeverity::Warn => (Some("High"), palette.warn),
-        AlertSeverity::Critical => (Some("Critical"), palette.critical),
+        AlertSeverity::Warn => (Some(fl!("tab-memory-status-high")), palette.warn),
+        AlertSeverity::Critical => (Some(fl!("tab-memory-status-critical")), palette.critical),
     };
 
     let used_of_total_text = if has_mem {
@@ -953,21 +967,21 @@ fn build_ram_hero_model(
 
     let donut_legend = [
         DonutLegendItem {
-            label: "Used",
+            label: fl!("tab-memory-legend-used"),
             value: fmt_opt_kib(breakdown.used_kib),
             dot_color: palette.used_arc,
             is_track: false,
             value_color: palette.primary_text,
         },
         DonutLegendItem {
-            label: "Cache",
+            label: fl!("tab-memory-legend-cache"),
             value: fmt_opt_kib(breakdown.cache_kib),
             dot_color: palette.cache_arc,
             is_track: false,
             value_color: palette.secondary_text,
         },
         DonutLegendItem {
-            label: "Free",
+            label: fl!("tab-memory-legend-free"),
             value: fmt_opt_kib(breakdown.free_kib),
             dot_color: palette.free_track,
             is_track: true,
@@ -1027,21 +1041,23 @@ fn build_ram_breakdown_rows(
     let fmt_kib = |kib: u64| fmt_bytes_spaced(kib.saturating_mul(1024), size_std, 1);
 
     let slab = match (mem.slab_kib, mem.slab_reclaimable_kib) {
-        (slab_kib, recl_kib) if slab_kib > 0 && recl_kib > 0 => {
-            format!("{} ({} recl.)", fmt_kib(slab_kib), fmt_kib(recl_kib))
-        }
+        (slab_kib, recl_kib) if slab_kib > 0 && recl_kib > 0 => fl!(
+            "tab-memory-slab-with-recl",
+            total = fmt_kib(slab_kib),
+            recl = fmt_kib(recl_kib),
+        ),
         (slab_kib, 0) => fmt_kib(slab_kib),
-        (0, recl_kib) => format!("{} recl.", fmt_kib(recl_kib)),
+        (0, recl_kib) => fl!("tab-memory-slab-recl-only", recl = fmt_kib(recl_kib)),
         _ => fmt_kib(0),
     };
 
     let shared = (mem.shmem_kib > 0).then(|| fmt_kib(mem.shmem_kib));
     let dirty = (mem.dirty_kib > 0).then(|| {
         if mem.writeback_kib > 0 {
-            format!(
-                "{} ({} wb)",
-                fmt_kib(mem.dirty_kib),
-                fmt_kib(mem.writeback_kib)
+            fl!(
+                "tab-memory-dirty-with-wb",
+                dirty = fmt_kib(mem.dirty_kib),
+                wb = fmt_kib(mem.writeback_kib),
             )
         } else {
             fmt_kib(mem.dirty_kib)
@@ -1082,13 +1098,21 @@ fn build_memory_history_series(
                 .filter(|v| v.is_finite())
                 .map_or(0.0, |v| v.clamp(0.0, 100.0))
         });
-        let peak_text = peak.map(|p| format!("Peak {}", fmt_percent(Some(p), 1)));
+        let peak_text = peak.map(|p| {
+            fl!(
+                "tab-memory-history-peak",
+                percent = fmt_percent(Some(p), 1).to_string(),
+            )
+        });
         (series, peak_text)
     } else if let Some(cur) = current_usage.filter(|v| v.is_finite()) {
         let clamped = cur.clamp(0.0, 100.0);
         let single = [clamped];
         let series = SparklineSeries::from_iter_downsampled(&single, 100.0);
-        let peak_text = Some(format!("Peak {}", fmt_percent(Some(clamped), 1)));
+        let peak_text = Some(fl!(
+            "tab-memory-history-peak",
+            percent = fmt_percent(Some(clamped), 1).to_string(),
+        ));
         (series, peak_text)
     } else {
         (SparklineSeries::empty(), None)
@@ -1196,12 +1220,13 @@ fn build_single_zram_model(
     let is_idle = orig_bytes == 0 && z.compr_data_size_bytes == 0;
     let ratio_text = match compression_ratio {
         Some(r) => format_zram_ratio_exact(r),
-        None if is_idle => String::from("Idle"),
+        None if is_idle => fl!("tab-memory-status-idle"),
         None => String::from("--"),
     };
     let savings_bytes = z.savings_bytes();
     let priority = matched_swap.map(|s| s.priority);
-    let priority_text = priority.map(|p| format!("pri {p}"));
+    let priority_text =
+        priority.map(|p| fl!("tab-memory-swap-priority-value", priority = p.to_string()));
     let algorithm = z
         .algorithm
         .as_deref()
@@ -1256,13 +1281,16 @@ fn build_zram_fallback_model(s: &SwapDeviceSnapshot, size_std: SizeStandard) -> 
         savings_text: String::from("--"),
         compression_ratio: None,
         ratio_text: if is_idle {
-            String::from("Idle")
+            fl!("tab-memory-status-idle")
         } else {
             String::from("--")
         },
         is_idle,
         priority: Some(s.priority),
-        priority_text: Some(format!("pri {}", s.priority)),
+        priority_text: Some(fl!(
+            "tab-memory-swap-priority-value",
+            priority = s.priority.to_string(),
+        )),
     }
 }
 
@@ -1359,7 +1387,7 @@ fn collect_disk_swap_devices(
 #[allow(clippy::too_many_arguments)]
 fn build_disk_swap_device_model(
     path: String,
-    kind_label: &'static str,
+    kind_label: String,
     used_kib: u64,
     total_kib: u64,
     priority: Option<i32>,
@@ -1387,7 +1415,8 @@ fn build_disk_swap_device_model(
         usage_percent,
         usage_pct_text: fmt_percent(Some(usage_percent), 1).to_string(),
         priority,
-        priority_text: priority.map(|p| format!("pri {p}")),
+        priority_text: priority
+            .map(|p| fl!("tab-memory-swap-priority-value", priority = p.to_string())),
         severity,
         accent_color,
     }
@@ -1436,8 +1465,8 @@ fn collect_meminfo_fallback_swap(
     };
 
     let model = build_disk_swap_device_model(
-        String::from("System Swap"),
-        "Swap",
+        fl!("tab-memory-system-swap"),
+        fl!("tab-memory-swap-kind-other"),
         non_zram_used,
         non_zram_total,
         None,
@@ -1503,31 +1532,38 @@ fn classify_swap_card_header(
     disk_used_kib: u64,
     overall_severity: AlertSeverity,
     palette: &MemoryTabPalette,
-) -> (&'static str, &'static str, Rgba8, Option<&'static str>) {
+) -> (String, String, Rgba8, Option<String>) {
     match (has_disk_swap, has_zram) {
         (false, false) => (
-            "Swap & ZRAM",
-            "Not configured",
+            fl!("tab-memory-section-swap-and-zram"),
+            fl!("tab-memory-swap-not-configured"),
             palette.secondary_text,
-            Some("No disk swap or ZRAM devices configured on this host."),
+            Some(fl!("tab-memory-swap-empty-none")),
         ),
         (false, true) => (
-            "Disk Swap",
-            "ZRAM only",
+            fl!("tab-memory-section-disk-swap"),
+            fl!("tab-memory-swap-zram-only"),
             palette.cache_arc,
-            Some("No disk swapfile or swap partition configured."),
+            Some(fl!("tab-memory-swap-empty-disk")),
         ),
         (true, _) => {
             let (badge_label, badge_color) = if disk_used_kib == 0 {
-                ("Idle", palette.ok_badge)
+                (fl!("tab-memory-status-idle"), palette.ok_badge)
             } else {
                 match overall_severity {
-                    AlertSeverity::Normal => ("Active", palette.used_arc),
-                    AlertSeverity::Warn => ("High", palette.warn),
-                    AlertSeverity::Critical => ("Critical", palette.critical),
+                    AlertSeverity::Normal => (fl!("common-active"), palette.used_arc),
+                    AlertSeverity::Warn => (fl!("tab-memory-status-high"), palette.warn),
+                    AlertSeverity::Critical => {
+                        (fl!("tab-memory-status-critical"), palette.critical)
+                    }
                 }
             };
-            ("Disk Swap", badge_label, badge_color, None)
+            (
+                fl!("tab-memory-section-disk-swap"),
+                badge_label,
+                badge_color,
+                None,
+            )
         }
     }
 }
@@ -1657,7 +1693,7 @@ fn build_process_section_model(
         .map(|p| {
             let trimmed = p.name.trim();
             let name_full = if trimmed.is_empty() {
-                String::from("[unknown]")
+                fl!("tab-memory-process-unknown")
             } else {
                 trimmed.to_owned()
             };
@@ -1666,10 +1702,14 @@ fn build_process_section_model(
             let pss_text = p
                 .pss_kib
                 .map(|pss| fmt_bytes_spaced(pss.saturating_mul(1024), size_std, 1));
-            let mut meta_line = format!("PID {}", p.pid);
-            if let Some(ref pss) = pss_text {
-                let _ = write!(meta_line, " · PSS {pss}");
-            }
+            let meta_line = match pss_text.as_deref() {
+                Some(pss) => fl!(
+                    "tab-memory-process-meta-pss",
+                    pid = p.pid.to_string(),
+                    pss = pss,
+                ),
+                None => fl!("tab-memory-process-meta-pid", pid = p.pid.to_string()),
+            };
             let pct = if p.memory_percent.is_finite() {
                 p.memory_percent.clamp(0.0, 100.0)
             } else {
@@ -1820,12 +1860,12 @@ const fn swap_severity_color(
     }
 }
 
-const fn swap_kind_label(kind: SwapDeviceKind) -> &'static str {
+fn swap_kind_label(kind: SwapDeviceKind) -> String {
     match kind {
-        SwapDeviceKind::File => "File",
-        SwapDeviceKind::Partition => "Partition",
-        SwapDeviceKind::Zram => "ZRAM",
-        SwapDeviceKind::Other => "Swap",
+        SwapDeviceKind::File => fl!("tab-memory-swap-kind-file"),
+        SwapDeviceKind::Partition => fl!("tab-memory-swap-kind-partition"),
+        SwapDeviceKind::Zram => fl!("tab-memory-swap-kind-zram"),
+        SwapDeviceKind::Other => fl!("tab-memory-swap-kind-other"),
     }
 }
 
@@ -2352,7 +2392,7 @@ mod tests {
         );
         let model = build_memory_tab_model(&ctx);
         assert_eq!(model.hero.severity, AlertSeverity::Critical);
-        assert_eq!(model.hero.status_badge_label, Some("Critical"));
+        assert_eq!(model.hero.status_badge_label.as_deref(), Some("Critical"));
         assert!(model.palette.card_accent_border.is_some());
         assert_ne!(model.palette.used_arc, model.palette.cache_arc);
         assert_eq!(model.zram_devices.len(), 1);

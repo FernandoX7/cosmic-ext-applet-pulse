@@ -26,6 +26,7 @@ use pulse_telemetry::{
 };
 
 use crate::applet::Message;
+use crate::fl;
 use crate::format::{fmt_cpu_freq_mhz, fmt_load_avg, fmt_percent, fmt_temp};
 use crate::icons::PulseIcon;
 use crate::sandbox::flatpak_banner;
@@ -76,9 +77,6 @@ const STEAL_DISPLAY_MIN_PERCENT: f32 = 0.1;
 /// Hypervisor `Steal` percentage at or above which the readout elevates to warning tint.
 const STEAL_WARN_PERCENT: f32 = 5.0;
 
-/// Contextual detail line passed to [`flatpak_banner`] inside the CPU tab when sandboxed.
-const FLATPAK_CPU_PROCESS_DETAIL: &str = "Host process list is isolated inside Flatpak.";
-
 /// Process-lifetime cached raw host CPU model string read once from `/proc/cpuinfo`.
 static HOST_CPU_MODEL: LazyLock<Option<String>> =
     LazyLock::new(|| read_proc_cpuinfo_model(Path::new("/proc/cpuinfo")));
@@ -101,7 +99,7 @@ struct CpuTabColors {
 /// Single CPU time-breakdown column (`User`, `Sys`, `I/O Wait`, `IRQ`, optional `Steal`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct BreakdownItemModel {
-    label: &'static str,
+    label: String,
     value_text: String,
     value_color: Rgba8,
 }
@@ -130,7 +128,7 @@ struct CpuSummaryModel {
 /// Single key-value metadata row for Card 2 (System & Scheduler).
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct MetadataRowModel {
-    label: &'static str,
+    label: String,
     value: String,
     value_color: Rgba8,
 }
@@ -259,7 +257,7 @@ fn render_summary_card<'a>(ctx: &TabContext<'a>, model: &CpuTabModel) -> Element
     let header = section_header(
         PulseIcon::Cpu,
         colors.icon,
-        "CPU",
+        fl!("tab-cpu-title"),
         Some(right_controls.into()),
     );
 
@@ -283,13 +281,13 @@ fn render_summary_card<'a>(ctx: &TabContext<'a>, model: &CpuTabModel) -> Element
         .align_x(Horizontal::Right)
         .spacing(2)
         .push(render_labeled_freq(
-            "Max",
+            fl!("tab-cpu-freq-max"),
             &s.max_freq_text,
             s.has_max_freq,
             colors,
         ))
         .push(render_labeled_freq(
-            "Avg",
+            fl!("tab-cpu-freq-avg"),
             &s.avg_freq_text,
             s.has_avg_freq,
             colors,
@@ -344,7 +342,7 @@ fn render_summary_card<'a>(ctx: &TabContext<'a>, model: &CpuTabModel) -> Element
 }
 
 fn render_labeled_freq<'a>(
-    label: &'static str,
+    label: impl Into<String>,
     freq_text: &str,
     has_live: bool,
     colors: CpuTabColors,
@@ -358,7 +356,7 @@ fn render_labeled_freq<'a>(
         .align_y(Alignment::Center)
         .spacing(5)
         .push(
-            widget::text::caption(label)
+            widget::text::caption(label.into())
                 .size(10.0)
                 .wrapping(Wrapping::None)
                 .class(theme::Text::Color(rgba8_to_color(colors.secondary_text))),
@@ -382,7 +380,7 @@ fn render_breakdown_strip<'a>(
             .spacing(1)
             .width(Length::Fill)
             .push(
-                widget::text::caption(item.label)
+                widget::text::caption(item.label.clone())
                     .size(9.5)
                     .wrapping(Wrapping::None)
                     .class(theme::Text::Color(rgba8_to_color(secondary_color))),
@@ -407,13 +405,13 @@ fn render_scheduler_card<'a>(model: &CpuTabModel) -> Element<'a, Message> {
         .push(section_header(
             PulseIcon::Cpu,
             colors.icon,
-            "System & Scheduler",
+            fl!("tab-cpu-section-scheduler"),
             None,
         ));
 
     for row in &model.scheduler.rows {
         col = col.push(kv_row(
-            row.label,
+            row.label.clone(),
             row.value.clone(),
             colors.secondary_text,
             row.value_color,
@@ -438,13 +436,13 @@ fn render_per_core_card<'a>(ctx: &TabContext<'a>, model: &CpuTabModel) -> Elemen
         .push(section_header(
             PulseIcon::Cpu,
             colors.icon,
-            "Per-Core Utilization",
+            fl!("tab-cpu-section-per-core"),
             right_summary,
         ));
 
     if pc.cores.is_empty() {
         col = col.push(muted_caption(
-            "Sampling per-core telemetry…",
+            fl!("tab-cpu-sampling-per-core"),
             colors.secondary_text,
         ));
     } else {
@@ -580,7 +578,11 @@ fn render_core_cell<'a>(
             .width(Length::Fill)
             .push(id_el)
             .push(widget::space::horizontal().width(Length::Fill))
-            .push(mono_text("offline", 10.0, secondary_color))
+            .push(mono_text(
+                fl!("tab-cpu-core-offline"),
+                10.0,
+                secondary_color,
+            ))
             .into()
     };
 
@@ -645,7 +647,8 @@ fn render_processes_section<'a>(ctx: &TabContext<'a>, model: &CpuTabModel) -> El
 
     match &model.processes {
         TopProcessesSection::FlatpakRestricted => {
-            flatpak_banner(Some(FLATPAK_CPU_PROCESS_DETAIL), &ctx.resolver, ctx.config)
+            let detail = fl!("tab-cpu-flatpak-process-detail");
+            flatpak_banner(Some(detail.as_str()), &ctx.resolver, ctx.config)
         }
         TopProcessesSection::Sampling => {
             let col = widget::column::with_capacity(2)
@@ -654,11 +657,11 @@ fn render_processes_section<'a>(ctx: &TabContext<'a>, model: &CpuTabModel) -> El
                 .push(section_header(
                     PulseIcon::Cpu,
                     colors.icon,
-                    "Top CPU Processes",
+                    fl!("tab-cpu-section-top-processes"),
                     None,
                 ))
                 .push(muted_caption(
-                    "Sampling active host processes…",
+                    fl!("tab-cpu-sampling-processes"),
                     colors.secondary_text,
                 ));
             section_card(col)
@@ -671,28 +674,32 @@ fn render_processes_list_card<'a>(
     rows: &[TopProcessRowModel],
     colors: CpuTabColors,
 ) -> Element<'a, Message> {
-    let count_tag = mono_text(format!("Top {}", rows.len()), 10.0, colors.secondary_text);
+    let count_tag = mono_text(
+        fl!("tab-cpu-top-count", count = rows.len().to_string()),
+        10.0,
+        colors.secondary_text,
+    );
 
     let col_header = widget::row::with_capacity(4)
         .align_y(Alignment::Center)
         .spacing(6)
         .width(Length::Fill)
         .push(
-            widget::text::caption("Process")
+            widget::text::caption(fl!("tab-cpu-col-process"))
                 .size(9.5)
                 .wrapping(Wrapping::None)
                 .class(theme::Text::Color(rgba8_to_color(colors.secondary_text))),
         )
         .push(widget::space::horizontal().width(Length::Fill))
         .push(
-            widget::text::caption("PID · Thr · State")
+            widget::text::caption(fl!("tab-cpu-col-pid-threads-state"))
                 .size(9.5)
                 .wrapping(Wrapping::None)
                 .class(theme::Text::Color(rgba8_to_color(colors.secondary_text))),
         )
         .push(
             widget::container(
-                widget::text::caption("CPU")
+                widget::text::caption(fl!("tab-cpu-col-cpu"))
                     .size(9.5)
                     .wrapping(Wrapping::None)
                     .class(theme::Text::Color(rgba8_to_color(colors.secondary_text))),
@@ -707,7 +714,7 @@ fn render_processes_list_card<'a>(
         .push(section_header(
             PulseIcon::Cpu,
             colors.icon,
-            "Top CPU Processes",
+            fl!("tab-cpu-section-top-processes"),
             Some(count_tag),
         ))
         .push(col_header)
@@ -852,7 +859,7 @@ fn build_summary_model(
 
     let model_full = raw_model_name
         .and_then(clean_cpu_model_name)
-        .unwrap_or_else(|| String::from("Processor"));
+        .unwrap_or_else(|| fl!("tab-cpu-default-model"));
     let model_display = truncate_ellipsis(&model_full, MAX_MODEL_NAME_CHARS);
 
     let usage_text = fmt_percent(usage, 1).to_string();
@@ -901,22 +908,22 @@ fn build_breakdown_items(
     let Some(b) = breakdown else {
         return vec![
             BreakdownItemModel {
-                label: "User",
+                label: fl!("tab-cpu-breakdown-user"),
                 value_text: String::from("--%"),
                 value_color: colors.secondary_text,
             },
             BreakdownItemModel {
-                label: "Sys",
+                label: fl!("tab-cpu-breakdown-sys"),
                 value_text: String::from("--%"),
                 value_color: colors.secondary_text,
             },
             BreakdownItemModel {
-                label: "I/O Wait",
+                label: fl!("tab-cpu-breakdown-iowait"),
                 value_text: String::from("--%"),
                 value_color: colors.secondary_text,
             },
             BreakdownItemModel {
-                label: "IRQ",
+                label: fl!("tab-cpu-breakdown-irq"),
                 value_text: String::from("--%"),
                 value_color: colors.secondary_text,
             },
@@ -931,7 +938,7 @@ fn build_breakdown_items(
 
     let mut items = Vec::with_capacity(5);
     items.push(BreakdownItemModel {
-        label: "User",
+        label: fl!("tab-cpu-breakdown-user"),
         value_text: fmt_percent(user, 1).to_string(),
         value_color: if user.is_some() {
             colors.icon
@@ -940,7 +947,7 @@ fn build_breakdown_items(
         },
     });
     items.push(BreakdownItemModel {
-        label: "Sys",
+        label: fl!("tab-cpu-breakdown-sys"),
         value_text: fmt_percent(sys, 1).to_string(),
         value_color: if sys.is_some() {
             colors.accent_text
@@ -949,7 +956,7 @@ fn build_breakdown_items(
         },
     });
     items.push(BreakdownItemModel {
-        label: "I/O Wait",
+        label: fl!("tab-cpu-breakdown-iowait"),
         value_text: fmt_percent(iowait, 1).to_string(),
         value_color: match iowait {
             Some(v) if v >= IOWAIT_WARN_PERCENT => colors.warn,
@@ -958,7 +965,7 @@ fn build_breakdown_items(
         },
     });
     items.push(BreakdownItemModel {
-        label: "IRQ",
+        label: fl!("tab-cpu-breakdown-irq"),
         value_text: fmt_percent(irq, 1).to_string(),
         value_color: if irq.is_some() {
             colors.primary_text
@@ -971,7 +978,7 @@ fn build_breakdown_items(
         && s >= STEAL_DISPLAY_MIN_PERCENT
     {
         items.push(BreakdownItemModel {
-            label: "Steal",
+            label: fl!("tab-cpu-breakdown-steal"),
             value_text: fmt_percent(Some(s), 1).to_string(),
             value_color: if s >= STEAL_WARN_PERCENT {
                 colors.warn
@@ -989,7 +996,7 @@ fn build_scheduler_model(cpu: &CpuSnapshot, colors: CpuTabColors) -> SchedulerCa
 
     let governor = clean_meta_token(cpu.governor.as_deref());
     rows.push(MetadataRowModel {
-        label: "Governor",
+        label: fl!("tab-cpu-label-governor"),
         value: governor.clone().unwrap_or_else(|| String::from("--")),
         value_color: if governor.is_some() {
             colors.primary_text
@@ -1000,7 +1007,7 @@ fn build_scheduler_model(cpu: &CpuSnapshot, colors: CpuTabColors) -> SchedulerCa
 
     let driver = clean_meta_token(cpu.scaling_driver.as_deref());
     rows.push(MetadataRowModel {
-        label: "Scaling Driver",
+        label: fl!("tab-cpu-label-scaling-driver"),
         value: driver.clone().unwrap_or_else(|| String::from("--")),
         value_color: if driver.is_some() {
             colors.primary_text
@@ -1011,7 +1018,7 @@ fn build_scheduler_model(cpu: &CpuSnapshot, colors: CpuTabColors) -> SchedulerCa
 
     if let Some(epp) = clean_meta_token(cpu.energy_performance_preference.as_deref()) {
         rows.push(MetadataRowModel {
-            label: "Energy Perf. Pref.",
+            label: fl!("tab-cpu-label-epp"),
             value: epp,
             value_color: colors.primary_text,
         });
@@ -1038,7 +1045,7 @@ fn push_load_and_activity_rows(
             fmt_load_avg(fifteen),
         );
         rows.push(MetadataRowModel {
-            label: "Load Avg (1m / 5m / 15m)",
+            label: fl!("tab-cpu-label-load-avg"),
             value: load_text,
             value_color: if has_any_load {
                 colors.primary_text
@@ -1047,16 +1054,17 @@ fn push_load_and_activity_rows(
             },
         });
         rows.push(MetadataRowModel {
-            label: "Scheduler Entities",
-            value: format!(
-                "{} runnable / {} total",
-                load.runnable_entities, load.total_entities
+            label: fl!("tab-cpu-label-scheduler-entities"),
+            value: fl!(
+                "tab-cpu-scheduler-entities-value",
+                runnable = load.runnable_entities.to_string(),
+                total = load.total_entities.to_string(),
             ),
             value_color: colors.primary_text,
         });
     } else {
         rows.push(MetadataRowModel {
-            label: "Load Avg (1m / 5m / 15m)",
+            label: fl!("tab-cpu-label-load-avg"),
             value: String::from("-- / -- / --"),
             value_color: colors.secondary_text,
         });
@@ -1077,8 +1085,8 @@ fn push_load_and_activity_rows(
             colors.primary_text
         };
         rows.push(MetadataRowModel {
-            label: "Tasks (Run / Blocked)",
-            value: format!("{run_str} running / {blk_str} blocked"),
+            label: fl!("tab-cpu-label-tasks"),
+            value: fl!("tab-cpu-tasks-value", running = run_str, blocked = blk_str,),
             value_color,
         });
     }
@@ -1088,7 +1096,7 @@ fn push_load_and_activity_rows(
         .filter(|v| v.is_finite() && *v >= 0.0)
     {
         rows.push(MetadataRowModel {
-            label: "Context Switches",
+            label: fl!("tab-cpu-label-context-switches"),
             value: fmt_rate_per_sec(ctxt),
             value_color: colors.primary_text,
         });
@@ -1099,7 +1107,7 @@ fn push_load_and_activity_rows(
         .filter(|v| v.is_finite() && *v >= 0.0)
     {
         rows.push(MetadataRowModel {
-            label: "Interrupts",
+            label: fl!("tab-cpu-label-interrupts"),
             value: fmt_rate_per_sec(intr),
             value_color: colors.primary_text,
         });
@@ -1222,19 +1230,19 @@ fn build_per_core_summary_and_caption(
                 .filter(|v| v.is_finite())
                 .reduce(f32::max);
             Some(match peak_c {
-                Some(peak) => format!(
-                    "Core / Die Temperatures · peak {}",
-                    fmt_temp(Some(peak), temp_unit, 0)
+                Some(peak) => fl!(
+                    "tab-cpu-core-temps-peak",
+                    peak = fmt_temp(Some(peak), temp_unit, 0).to_string(),
                 ),
-                None => String::from("Core / Die Temperatures"),
+                None => fl!("tab-cpu-core-temps-title"),
             })
         }
         CoreThermalMode::PackageFallback => Some(match package_temp_c {
-            Some(pkg) => format!(
-                "Per-core thermal sensors unavailable · Package {}",
-                fmt_temp(Some(pkg), temp_unit, 0)
+            Some(pkg) => fl!(
+                "tab-cpu-core-temps-unavailable-pkg",
+                temp = fmt_temp(Some(pkg), temp_unit, 0).to_string(),
             ),
-            None => String::from("Per-core thermal sensors unavailable (--)"),
+            None => fl!("tab-cpu-core-temps-unavailable"),
         }),
     };
 
@@ -1243,9 +1251,17 @@ fn build_per_core_summary_and_caption(
     let header_summary =
         format_core_count_badge(online_cores, total_cores).map(|core_part| match thermal_mode {
             CoreThermalMode::InlinePerCore => core_part,
-            CoreThermalMode::DedicatedSubGrid => format!("{core_part} · {tile_count} sensors"),
+            CoreThermalMode::DedicatedSubGrid => fl!(
+                "tab-cpu-per-core-summary-sensors",
+                cores = core_part,
+                count = tile_count,
+            ),
             CoreThermalMode::PackageFallback => match package_temp_c {
-                Some(pkg) => format!("{core_part} · Pkg {}", fmt_temp(Some(pkg), temp_unit, 0)),
+                Some(pkg) => fl!(
+                    "tab-cpu-per-core-summary-pkg",
+                    cores = core_part,
+                    temp = fmt_temp(Some(pkg), temp_unit, 0).to_string(),
+                ),
                 None => core_part,
             },
         });
@@ -1341,7 +1357,7 @@ fn build_processes_section(
         .map(|proc_entry| {
             let cleaned_name = sanitize_inline_text(proc_entry.name.trim());
             let name_display = if cleaned_name.is_empty() {
-                String::from("<unknown>")
+                fl!("tab-cpu-process-unknown")
             } else {
                 truncate_ellipsis(&cleaned_name, MAX_PROC_NAME_CHARS)
             };
@@ -1351,9 +1367,11 @@ fn build_processes_section(
             } else {
                 '?'
             };
-            let meta_text = format!(
-                "PID {} · {}t · {}",
-                proc_entry.pid, proc_entry.threads, state_char
+            let meta_text = fl!(
+                "tab-cpu-process-meta",
+                pid = proc_entry.pid.to_string(),
+                threads = proc_entry.threads.to_string(),
+                state = state_char.to_string(),
             );
 
             let pct = finite_non_neg(proc_entry.cpu_percent);
@@ -1656,12 +1674,12 @@ fn build_sparkline_caption(
     series_is_empty: bool,
 ) -> String {
     if series_is_empty {
-        return String::from("Sampling history…");
+        return fl!("tab-cpu-history-sampling");
     }
     match range {
-        HistoryRange::Sec60 => String::from("60s history · 0–100%"),
-        HistoryRange::Min5 if has_300s_history => String::from("5m history (downsampled) · 0–100%"),
-        HistoryRange::Min5 => String::from("5m history (warming up) · 0–100%"),
+        HistoryRange::Sec60 => fl!("tab-cpu-history-60s"),
+        HistoryRange::Min5 if has_300s_history => fl!("tab-cpu-history-5m-downsampled"),
+        HistoryRange::Min5 => fl!("tab-cpu-history-5m-warming-up"),
     }
 }
 
@@ -1714,13 +1732,13 @@ fn format_core_count_badge(online_cores: usize, total_cores: usize) -> Option<St
     if total_cores == 0 {
         None
     } else if online_cores == total_cores {
-        if total_cores == 1 {
-            Some(String::from("1 core"))
-        } else {
-            Some(format!("{total_cores} cores"))
-        }
+        Some(fl!("tab-cpu-core-count", count = total_cores))
     } else {
-        Some(format!("{online_cores}/{total_cores} online"))
+        Some(fl!(
+            "tab-cpu-cores-online",
+            online = online_cores.to_string(),
+            total = total_cores.to_string(),
+        ))
     }
 }
 

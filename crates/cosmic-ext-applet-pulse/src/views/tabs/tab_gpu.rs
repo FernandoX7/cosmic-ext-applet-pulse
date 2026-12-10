@@ -5,7 +5,6 @@
 //! opt-in same-UID `/proc/<pid>/fdinfo` engine utilization).
 
 use std::collections::HashMap;
-use std::fmt::Write as _;
 
 use cosmic::iced::widget::text::Wrapping;
 use cosmic::iced::{Alignment, Background, Border, Color, Length, Padding};
@@ -20,6 +19,7 @@ use pulse_telemetry::{
 };
 
 use crate::applet::Message;
+use crate::fl;
 use crate::format::{fmt_fan_rpm, fmt_percent, fmt_temp, fmt_used_of_total, fmt_watts};
 use crate::icons::PulseIcon;
 use crate::sandbox::flatpak_banner;
@@ -49,10 +49,6 @@ const POWER_WARN_RATIO: f32 = 0.85;
 
 /// Power draw ratio (vs. power limit) at which the power bar switches to critical tint.
 const POWER_CRIT_RATIO: f32 = 0.98;
-
-/// Flatpak banner contextual detail explaining sandboxed `fdinfo` isolation.
-const FLATPAK_GPU_FDINFO_DETAIL: &str =
-    "Cross-process GPU fdinfo inspection is isolated inside Flatpak.";
 
 /// NVML `nvmlClocksThrottleReasonGpuIdle` bitmask (idle state, not active throttling).
 const NVML_THROTTLE_GPU_IDLE: u64 = 0x0000_0000_0000_0001;
@@ -129,7 +125,7 @@ struct BarSectionModel {
 /// Dedicated VRAM (or GTT fallback) breakdown section model.
 #[derive(Debug, Clone, PartialEq)]
 struct VramBreakdownModel {
-    title: &'static str,
+    title: String,
     bar: BarSectionModel,
     used_text: String,
     free_text: String,
@@ -145,7 +141,7 @@ struct PowerSectionModel {
     draw_text: String,
     limit_text: Option<String>,
     bar: Option<BarSectionModel>,
-    unavailable_note: Option<&'static str>,
+    unavailable_note: Option<String>,
     die_temp_text: String,
     hotspot_temp_text: Option<String>,
     fan_speed_text: Option<String>,
@@ -210,7 +206,7 @@ struct ActiveDrmModel {
     driver_badge: Option<(String, Rgba8)>,
     temp_badge: Option<(String, Rgba8)>,
     hero_value: String,
-    hero_label: &'static str,
+    hero_label: String,
     hero_color: Rgba8,
     hero_secondary: Option<String>,
     sparkline: Option<(SparklineSeries, AreaSparklineConfig)>,
@@ -228,13 +224,13 @@ struct ActiveDrmModel {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SleepingGpuModel {
     title: String,
-    badge_label: &'static str,
+    badge_label: String,
     badge_color: Rgba8,
-    status_headline: &'static str,
-    status_code: &'static str,
+    status_headline: String,
+    status_code: String,
     accent_border: Option<Rgba8>,
     icon_color: Rgba8,
-    explanation: &'static str,
+    explanation: String,
     identity_rows: Vec<(String, String)>,
     primary_text: Rgba8,
     secondary_text: Rgba8,
@@ -284,8 +280,8 @@ pub(crate) fn view<'a>(ctx: &TabContext<'a>) -> Element<'a, Message> {
             col = col.push(empty_state_card(
                 PulseIcon::Gpu,
                 icon_color,
-                "No GPUs Detected",
-                "No NVIDIA NVML or Linux DRM graphics adapters were detected on this system.",
+                fl!("tab-gpu-empty-title"),
+                fl!("tab-gpu-empty-subtitle"),
                 secondary_text,
             ));
         }
@@ -350,7 +346,7 @@ fn render_gpu_selector_strip<'a>(items: &[GpuSelectorItem]) -> Element<'a, Messa
 }
 
 fn render_sleeping_gpu_card<'a>(model: &SleepingGpuModel) -> Element<'a, Message> {
-    let badge = status_badge(model.badge_label, model.badge_color);
+    let badge = status_badge(model.badge_label.clone(), model.badge_color);
     let header = section_header(
         PulseIcon::Gpu,
         model.icon_color,
@@ -363,16 +359,20 @@ fn render_sleeping_gpu_card<'a>(model: &SleepingGpuModel) -> Element<'a, Message
         .spacing(8)
         .width(Length::Fill)
         .push(
-            widget::text::title4(model.status_headline)
+            widget::text::title4(model.status_headline.clone())
                 .size(18.0)
                 .font(font::mono())
                 .wrapping(Wrapping::None)
                 .class(theme::Text::Color(rgba8_to_color(model.badge_color))),
         )
         .push(widget::space::horizontal().width(Length::Fill))
-        .push(mono_text(model.status_code, 11.5, model.secondary_text));
+        .push(mono_text(
+            model.status_code.clone(),
+            11.5,
+            model.secondary_text,
+        ));
 
-    let note = muted_caption(model.explanation, model.secondary_text);
+    let note = muted_caption(model.explanation.clone(), model.secondary_text);
 
     let mut col = widget::column::with_capacity(4 + model.identity_rows.len())
         .spacing(6)
@@ -427,7 +427,7 @@ fn render_nvidia_hero_card<'a>(
                 .class(theme::Text::Color(rgba8_to_color(model.util_color))),
         )
         .push(
-            widget::text::caption("Core")
+            widget::text::caption(fl!("tab-gpu-hero-core"))
                 .size(11.0)
                 .wrapping(Wrapping::None)
                 .class(theme::Text::Color(rgba8_to_color(model.secondary_text))),
@@ -458,7 +458,7 @@ fn render_nvidia_hero_card<'a>(
             .align_y(Alignment::Center)
             .spacing(6)
             .width(Length::Fill)
-            .push(status_badge("Throttled", throttle.color))
+            .push(status_badge(fl!("tab-gpu-badge-throttled"), throttle.color))
             .push(
                 widget::text::caption(throttle.summary.clone())
                     .size(10.5)
@@ -493,7 +493,7 @@ fn render_nvidia_power_card<'a>(
     let header = section_header(
         PulseIcon::Thermal,
         icon_color,
-        "Power & Cooling",
+        fl!("tab-gpu-section-power-cooling"),
         Some(mono_text(
             power.summary_right.clone(),
             11.5,
@@ -515,12 +515,12 @@ fn render_nvidia_power_card<'a>(
         ));
     }
 
-    if let Some(note) = power.unavailable_note {
-        content = content.push(muted_caption(note, model.secondary_text));
+    if let Some(ref note) = power.unavailable_note {
+        content = content.push(muted_caption(note.clone(), model.secondary_text));
     }
 
     content = content.push(kv_row(
-        "Power Draw",
+        fl!("tab-gpu-label-power-draw"),
         power.draw_text.clone(),
         model.secondary_text,
         model.primary_text,
@@ -528,7 +528,7 @@ fn render_nvidia_power_card<'a>(
 
     if let Some(ref limit) = power.limit_text {
         content = content.push(kv_row(
-            "Power Limit",
+            fl!("tab-gpu-label-power-limit"),
             limit.clone(),
             model.secondary_text,
             model.primary_text,
@@ -536,7 +536,7 @@ fn render_nvidia_power_card<'a>(
     }
 
     content = content.push(kv_row(
-        "Die Temperature",
+        fl!("tab-gpu-label-die-temp"),
         power.die_temp_text.clone(),
         model.secondary_text,
         model.primary_text,
@@ -544,7 +544,7 @@ fn render_nvidia_power_card<'a>(
 
     if let Some(ref hotspot) = power.hotspot_temp_text {
         content = content.push(kv_row(
-            "Hotspot Temperature",
+            fl!("tab-gpu-label-hotspot-temp"),
             hotspot.clone(),
             model.secondary_text,
             model.primary_text,
@@ -553,7 +553,7 @@ fn render_nvidia_power_card<'a>(
 
     if let Some(ref fan) = power.fan_speed_text {
         content = content.push(kv_row(
-            "Fan Speed",
+            fl!("tab-gpu-label-fan-speed"),
             fan.clone(),
             model.secondary_text,
             model.primary_text,
@@ -567,7 +567,7 @@ fn render_nvidia_clocks_pcie_card<'a>(model: &ActiveNvidiaModel) -> Element<'a, 
     let header = section_header(
         PulseIcon::Gpu,
         model.icon_color,
-        "Clocks, PCIe & Media",
+        fl!("tab-gpu-section-clocks-pcie-media"),
         None,
     );
 
@@ -576,13 +576,13 @@ fn render_nvidia_clocks_pcie_card<'a>(model: &ActiveNvidiaModel) -> Element<'a, 
         .width(Length::Fill)
         .push(header)
         .push(kv_row(
-            "Graphics Clock",
+            fl!("tab-gpu-label-graphics-clock"),
             model.graphics_clock_text.clone(),
             model.secondary_text,
             model.primary_text,
         ))
         .push(kv_row(
-            "Memory Clock",
+            fl!("tab-gpu-label-memory-clock"),
             model.memory_clock_text.clone(),
             model.secondary_text,
             model.primary_text,
@@ -590,7 +590,7 @@ fn render_nvidia_clocks_pcie_card<'a>(model: &ActiveNvidiaModel) -> Element<'a, 
 
     if let Some(ref sm) = model.sm_clock_text {
         content = content.push(kv_row(
-            "SM Clock",
+            fl!("tab-gpu-label-sm-clock"),
             sm.clone(),
             model.secondary_text,
             model.primary_text,
@@ -600,26 +600,26 @@ fn render_nvidia_clocks_pcie_card<'a>(model: &ActiveNvidiaModel) -> Element<'a, 
     content = content
         .push(widget::divider::horizontal::default())
         .push(kv_row(
-            "PCIe TX",
+            fl!("tab-gpu-label-pcie-tx"),
             model.pcie_tx_text.clone(),
             model.secondary_text,
             model.primary_text,
         ))
         .push(kv_row(
-            "PCIe RX",
+            fl!("tab-gpu-label-pcie-rx"),
             model.pcie_rx_text.clone(),
             model.secondary_text,
             model.primary_text,
         ))
         .push(widget::divider::horizontal::default())
         .push(kv_row(
-            "Encoder (NVENC)",
+            fl!("tab-gpu-label-encoder-nvenc"),
             model.encoder_util_text.clone(),
             model.secondary_text,
             model.primary_text,
         ))
         .push(kv_row(
-            "Decoder (NVDEC)",
+            fl!("tab-gpu-label-decoder-nvdec"),
             model.decoder_util_text.clone(),
             model.secondary_text,
             model.primary_text,
@@ -638,7 +638,7 @@ fn render_vram_card<'a>(
     let header = section_header(
         PulseIcon::Memory,
         icon_color,
-        vram.title,
+        vram.title.clone(),
         Some(mono_text(
             vram.bar.summary_right.clone(),
             11.5,
@@ -650,19 +650,19 @@ fn render_vram_card<'a>(
         .spacing(8)
         .width(Length::Fill)
         .push(render_stat_cell(
-            "Used",
+            fl!("tab-gpu-vram-used"),
             &vram.used_text,
             secondary_text,
             primary_text,
         ))
         .push(render_stat_cell(
-            "Free",
+            fl!("tab-gpu-vram-free"),
             &vram.free_text,
             secondary_text,
             primary_text,
         ))
         .push(render_stat_cell(
-            "Total",
+            fl!("tab-gpu-vram-total"),
             &vram.total_text,
             secondary_text,
             primary_text,
@@ -686,7 +686,7 @@ fn render_vram_card<'a>(
 
     if let Some(ref mem_util) = vram.memory_util_text {
         content = content.push(kv_row(
-            "Memory Controller",
+            fl!("tab-gpu-label-memory-controller"),
             mem_util.clone(),
             secondary_text,
             primary_text,
@@ -695,7 +695,7 @@ fn render_vram_card<'a>(
 
     if let Some(ref gtt) = vram.gtt_summary {
         content = content.push(kv_row(
-            "GTT Memory",
+            fl!("tab-gpu-label-gtt-memory"),
             gtt.clone(),
             secondary_text,
             primary_text,
@@ -706,7 +706,7 @@ fn render_vram_card<'a>(
 }
 
 fn render_stat_cell<'a>(
-    label: &str,
+    label: impl Into<String>,
     value: &str,
     secondary_text: Rgba8,
     primary_text: Rgba8,
@@ -752,7 +752,7 @@ fn render_drm_hero_card<'a>(model: &ActiveDrmModel, ctx: &TabContext<'a>) -> Ele
                 .class(theme::Text::Color(rgba8_to_color(model.hero_color))),
         )
         .push(
-            widget::text::caption(model.hero_label)
+            widget::text::caption(model.hero_label.clone())
                 .size(11.0)
                 .wrapping(Wrapping::None)
                 .class(theme::Text::Color(rgba8_to_color(model.secondary_text))),
@@ -795,7 +795,7 @@ fn render_drm_clocks_card<'a>(model: &ActiveDrmModel) -> Element<'a, Message> {
     let header = section_header(
         PulseIcon::Thermal,
         model.icon_color,
-        "Clocks & Device",
+        fl!("tab-gpu-section-clocks-device"),
         None,
     );
 
@@ -847,14 +847,14 @@ fn render_drm_fdinfo_card<'a>(
     ctx: &TabContext<'a>,
 ) -> Element<'a, Message> {
     let toggle_label = if model.fdinfo_enabled {
-        "fdinfo: On"
+        fl!("tab-gpu-fdinfo-on")
     } else {
-        "fdinfo: Off"
+        fl!("tab-gpu-fdinfo-off")
     };
     let toggle_desc = if model.fdinfo_enabled {
-        "Disable opt-in same-UID /proc/<pid>/fdinfo GPU engine profiling"
+        fl!("tab-gpu-fdinfo-disable-desc")
     } else {
-        "Enable opt-in same-UID /proc/<pid>/fdinfo GPU engine profiling while the GPU tab is open"
+        fl!("tab-gpu-fdinfo-enable-desc")
     };
     let toggle_pill = filter_pill_button(
         toggle_label,
@@ -866,7 +866,7 @@ fn render_drm_fdinfo_card<'a>(
     let header = section_header(
         PulseIcon::Gpu,
         model.icon_color,
-        "Engine Utilization (fdinfo)",
+        fl!("tab-gpu-section-fdinfo"),
         Some(toggle_pill),
     );
 
@@ -877,22 +877,22 @@ fn render_drm_fdinfo_card<'a>(
 
     match &model.fdinfo_state {
         FdinfoState::FlatpakIsolated => {
+            let detail = fl!("tab-gpu-flatpak-fdinfo-detail");
             content = content.push(flatpak_banner(
-                Some(FLATPAK_GPU_FDINFO_DETAIL),
+                Some(detail.as_str()),
                 &ctx.resolver,
                 ctx.config,
             ));
         }
         FdinfoState::DisabledOptIn => {
             content = content.push(muted_caption(
-                "Opt-in disabled. Enabling fdinfo scans same-UID /proc/<pid>/fdinfo ONLY while \
-                 the GPU tab is open to show per-engine utilization (Render, Video, Compute, Copy).",
+                fl!("tab-gpu-fdinfo-disabled-note"),
                 model.secondary_text,
             ));
         }
         FdinfoState::EnabledIdle => {
             content = content.push(muted_caption(
-                "Idle / no active DRM clients",
+                fl!("tab-gpu-fdinfo-idle"),
                 model.secondary_text,
             ));
         }
@@ -1222,33 +1222,52 @@ fn build_selector_items(
                 }
             };
 
-            let state_suffix = match power_state {
-                GpuPowerState::SuspendedD3 => " · D3",
-                GpuPowerState::Transitioning => " · Waking",
-                GpuPowerState::Active | GpuPowerState::Unknown => "",
+            let state_tag = match power_state {
+                GpuPowerState::SuspendedD3 => Some(fl!("tab-gpu-pill-state-d3")),
+                GpuPowerState::Transitioning => Some(fl!("tab-gpu-pill-state-waking")),
+                GpuPowerState::Active | GpuPowerState::Unknown => None,
             };
             let raw_name = if duplicate {
                 format!("{base} ({disambig})")
             } else {
                 base.clone()
             };
-            let label = if state_suffix.is_empty() {
-                truncate_ellipsis(&raw_name, MAX_GPU_PILL_CHARS)
+            let label = if let Some(state_tag) = state_tag {
+                let suffix_overhead = fl!(
+                    "tab-gpu-pill-with-state",
+                    name = "",
+                    state = state_tag.as_str()
+                )
+                .chars()
+                .count();
+                let max_name = MAX_GPU_PILL_CHARS.saturating_sub(suffix_overhead);
+                fl!(
+                    "tab-gpu-pill-with-state",
+                    name = truncate_ellipsis(&raw_name, max_name),
+                    state = state_tag,
+                )
             } else {
-                let max_name = MAX_GPU_PILL_CHARS.saturating_sub(state_suffix.chars().count());
-                format!("{}{state_suffix}", truncate_ellipsis(&raw_name, max_name))
+                truncate_ellipsis(&raw_name, MAX_GPU_PILL_CHARS)
             };
 
             let selected = idx == selected_idx;
             let state_desc = match power_state {
-                GpuPowerState::Active | GpuPowerState::Unknown => "active",
-                GpuPowerState::SuspendedD3 => "sleeping in D3",
-                GpuPowerState::Transitioning => "waking from D3",
+                GpuPowerState::Active | GpuPowerState::Unknown => fl!("tab-gpu-state-active"),
+                GpuPowerState::SuspendedD3 => fl!("tab-gpu-state-sleeping-d3"),
+                GpuPowerState::Transitioning => fl!("tab-gpu-state-waking-d3"),
             };
             let a11y_description = if selected {
-                format!("{full_desc_name} ({state_desc}), selected")
+                fl!(
+                    "tab-gpu-selector-selected-desc",
+                    name = full_desc_name,
+                    state = state_desc,
+                )
             } else {
-                format!("Select {full_desc_name} ({state_desc})")
+                fl!(
+                    "tab-gpu-selector-select-desc",
+                    name = full_desc_name,
+                    state = state_desc,
+                )
             };
 
             GpuSelectorItem {
@@ -1308,9 +1327,12 @@ fn build_active_nvidia_model(
     let metadata_subtitle = build_nvidia_subtitle(nv);
     let util_text = fmt_percent(util_pct, 0).to_string();
     #[allow(clippy::cast_precision_loss)]
-    let memory_util_inline = nv
-        .memory_util_percent
-        .map(|m| format!("Mem {}", fmt_percent(Some(m as f32), 0)));
+    let memory_util_inline = nv.memory_util_percent.map(|m| {
+        fl!(
+            "tab-gpu-mem-util-inline",
+            percent = fmt_percent(Some(m as f32), 0).to_string(),
+        )
+    });
 
     let sparkline = build_gpu_sparkline(
         ctx.history_60s,
@@ -1359,12 +1381,12 @@ fn build_nvidia_subtitle(nv: &NvidiaGpuSnapshot) -> String {
     if let Some(ref drv) = nv.driver_version {
         let trimmed = drv.trim();
         if !trimmed.is_empty() {
-            parts.push(format!("Driver {trimmed}"));
+            parts.push(fl!("tab-gpu-subtitle-driver", version = trimmed));
         }
     }
     let bdf = nv.pci_bus_id.trim();
     if !bdf.is_empty() {
-        parts.push(format!("PCI {bdf}"));
+        parts.push(fl!("tab-gpu-subtitle-pci", bdf = bdf));
     }
     parts.join(" · ")
 }
@@ -1398,7 +1420,7 @@ fn build_nvidia_vram_model(
         .map(|m| fmt_percent(Some(m as f32), 0).to_string());
 
     Some(VramBreakdownModel {
-        title: "VRAM",
+        title: fl!("tab-gpu-section-vram"),
         bar: BarSectionModel {
             summary_right,
             ratio,
@@ -1451,7 +1473,7 @@ fn build_nvidia_power_model(
                     fill_color: eval.resolved.secondary_text,
                     track_color: eval.resolved.secondary_text,
                 }),
-                Some("Power draw pending or filtered after wake."),
+                Some(fl!("tab-gpu-power-pending-after-wake")),
             )
         }
         (Some(d), None) => (fmt_watts(Some(d), 1).to_string(), None, None),
@@ -1517,7 +1539,7 @@ fn build_active_drm_model(
             .or_else(|| power_w.map(|w| fmt_watts(Some(w), 1).to_string()));
         (
             fmt_percent(Some(pct), 0).to_string(),
-            "Busy",
+            fl!("tab-gpu-hero-busy"),
             eval.util_text,
             secondary,
         )
@@ -1525,14 +1547,14 @@ fn build_active_drm_model(
         let secondary = power_w.map(|w| fmt_watts(Some(w), 1).to_string());
         (
             format!("{mhz} MHz"),
-            "Clock",
+            fl!("tab-gpu-hero-clock"),
             eval.resolved.primary_text,
             secondary,
         )
     } else {
         (
-            String::from("Active"),
-            "State",
+            fl!("common-active"),
+            fl!("tab-gpu-hero-state"),
             eval.resolved.primary_text,
             power_w.map(|w| fmt_watts(Some(w), 1).to_string()),
         )
@@ -1593,7 +1615,7 @@ fn build_drm_subtitle(drm: &DrmGpuSnapshot) -> String {
     }
     let bdf = drm.pci_bus_id.trim();
     if !bdf.is_empty() {
-        parts.push(format!("PCI {bdf}"));
+        parts.push(fl!("tab-gpu-subtitle-pci", bdf = bdf));
     }
     parts.join(" · ")
 }
@@ -1602,23 +1624,23 @@ fn build_drm_clock_rows(drm: &DrmGpuSnapshot) -> Vec<(String, String)> {
     let mut rows = Vec::with_capacity(4 + drm.gt_freqs.len());
 
     if let Some(act) = drm.act_freq_mhz {
-        rows.push((String::from("Actual Clock"), format!("{act} MHz")));
+        rows.push((fl!("tab-gpu-label-actual-clock"), format!("{act} MHz")));
     }
     if let Some(cur) = drm.cur_freq_mhz {
-        rows.push((String::from("Current Clock"), format!("{cur} MHz")));
+        rows.push((fl!("tab-gpu-label-current-clock"), format!("{cur} MHz")));
     }
     match (drm.min_freq_mhz, drm.max_freq_mhz) {
         (Some(min), Some(max)) => {
             rows.push((
-                String::from("Min / Max Clock"),
+                fl!("tab-gpu-label-min-max-clock"),
                 format!("{min} – {max} MHz"),
             ));
         }
         (Some(min), None) => {
-            rows.push((String::from("Min Clock"), format!("{min} MHz")));
+            rows.push((fl!("tab-gpu-label-min-clock"), format!("{min} MHz")));
         }
         (None, Some(max)) => {
-            rows.push((String::from("Max Clock"), format!("{max} MHz")));
+            rows.push((fl!("tab-gpu-label-max-clock"), format!("{max} MHz")));
         }
         (None, None) => {}
     }
@@ -1630,7 +1652,7 @@ fn build_drm_clock_rows(drm: &DrmGpuSnapshot) -> Vec<(String, String)> {
     }
 
     if rows.is_empty() {
-        rows.push((String::from("Clock"), String::from("-- MHz")));
+        rows.push((fl!("tab-gpu-label-clock"), String::from("-- MHz")));
     }
 
     rows
@@ -1638,9 +1660,9 @@ fn build_drm_clock_rows(drm: &DrmGpuSnapshot) -> Vec<(String, String)> {
 
 fn format_gt_freq_row(gt: DrmGtFreq) -> (String, String) {
     let label = match gt.gt_index {
-        0 => String::from("GT0 (Render)"),
-        1 => String::from("GT1 (Media)"),
-        n => format!("GT{n}"),
+        0 => fl!("tab-gpu-gt0-render"),
+        1 => fl!("tab-gpu-gt1-media"),
+        n => fl!("tab-gpu-gt-generic", index = n.to_string()),
     };
     let live = gt.act_freq_mhz.or(gt.cur_freq_mhz);
     let value = match (live, gt.max_freq_mhz) {
@@ -1656,19 +1678,19 @@ fn build_drm_sensor_rows(drm: &DrmGpuSnapshot, config: &PulseConfig) -> Vec<(Str
     let mut rows = Vec::with_capacity(3);
     if let Some(temp) = drm.temperature_celsius.filter(|v| v.is_finite()) {
         rows.push((
-            String::from("Temperature"),
+            fl!("tab-gpu-label-temperature"),
             fmt_temp(Some(temp), config.units.temp, 1).to_string(),
         ));
     }
     if let Some(watts) = drm.power_watts.filter(|v| v.is_finite() && *v >= 0.0) {
         rows.push((
-            String::from("Power Draw"),
+            fl!("tab-gpu-label-power-draw"),
             fmt_watts(Some(watts), 1).to_string(),
         ));
     }
     if let Some(rpm) = drm.fan_rpm {
         rows.push((
-            String::from("Fan Speed"),
+            fl!("tab-gpu-label-fan-speed"),
             fmt_fan_rpm(Some(rpm)).to_string(),
         ));
     }
@@ -1687,17 +1709,20 @@ fn build_drm_metadata_rows(drm: &DrmGpuSnapshot) -> Vec<(String, String)> {
     } else {
         drm_vendor_name(drm.vendor).to_owned()
     };
-    rows.push((String::from("Vendor"), vendor_val));
+    rows.push((fl!("tab-gpu-label-vendor"), vendor_val));
 
     if !drm.driver.trim().is_empty() {
-        rows.push((String::from("Driver"), drm.driver.trim().to_owned()));
+        rows.push((fl!("tab-gpu-label-driver"), drm.driver.trim().to_owned()));
     }
     if !drm.card_name.trim().is_empty() {
-        rows.push((String::from("DRM Card"), drm.card_name.trim().to_owned()));
+        rows.push((
+            fl!("tab-gpu-label-drm-card"),
+            drm.card_name.trim().to_owned(),
+        ));
     }
     if !drm.pci_bus_id.trim().is_empty() {
         rows.push((
-            String::from("PCI Address"),
+            fl!("tab-gpu-label-pci-address"),
             drm.pci_bus_id.trim().to_owned(),
         ));
     }
@@ -1730,7 +1755,7 @@ fn build_drm_vram_model(
         };
 
         return Some(VramBreakdownModel {
-            title: "VRAM",
+            title: fl!("tab-gpu-section-vram"),
             bar: BarSectionModel {
                 summary_right,
                 ratio,
@@ -1756,7 +1781,7 @@ fn build_drm_vram_model(
         };
 
         return Some(VramBreakdownModel {
-            title: "GTT Memory",
+            title: fl!("tab-gpu-label-gtt-memory"),
             bar: BarSectionModel {
                 summary_right,
                 ratio,
@@ -1838,38 +1863,41 @@ fn build_sleeping_nvidia_model(ctx: &TabContext<'_>, nv: &NvidiaGpuSnapshot) -> 
 
     let mut identity_rows = Vec::with_capacity(6);
     let display_name = clean_nvidia_title(&nv.name);
-    identity_rows.push((String::from("GPU"), display_name.clone()));
+    identity_rows.push((fl!("tab-gpu-label-gpu"), display_name.clone()));
 
     if !nv.pci_bus_id.trim().is_empty() {
-        identity_rows.push((String::from("PCI Address"), nv.pci_bus_id.trim().to_owned()));
+        identity_rows.push((
+            fl!("tab-gpu-label-pci-address"),
+            nv.pci_bus_id.trim().to_owned(),
+        ));
     }
     if let Some(ref drv) = nv.driver_version {
         let trimmed = drv.trim();
         if !trimmed.is_empty() {
-            identity_rows.push((String::from("Driver"), format!("NVIDIA {trimmed}")));
+            identity_rows.push((fl!("tab-gpu-label-driver"), format!("NVIDIA {trimmed}")));
         }
     }
     if let Some(total) = nv.vram_total_bytes.filter(|&t| t > 0) {
         identity_rows.push((
-            String::from("VRAM Capacity"),
+            fl!("tab-gpu-label-vram-capacity"),
             ctx.config.units.size_standard.format_bytes(total, 0),
         ));
     }
     identity_rows.push((
-        String::from("RTD3 Sleep Guard"),
-        String::from(if ctx.config.rtd3_sleep_guard {
-            "Active"
+        fl!("tab-gpu-label-rtd3-guard"),
+        if ctx.config.rtd3_sleep_guard {
+            fl!("common-active")
         } else {
-            "Disabled"
-        }),
+            fl!("common-disabled")
+        },
     ));
     identity_rows.push((
-        String::from("Runtime PM"),
-        String::from(if is_transitioning {
-            "Transitioning"
+        fl!("tab-gpu-label-runtime-pm"),
+        if is_transitioning {
+            fl!("tab-gpu-pm-transitioning")
         } else {
-            "Suspended (D3)"
-        }),
+            fl!("tab-gpu-pm-suspended-d3")
+        },
     ));
 
     let (
@@ -1882,25 +1910,23 @@ fn build_sleeping_nvidia_model(ctx: &TabContext<'_>, nv: &NvidiaGpuSnapshot) -> 
         explanation,
     ) = if is_transitioning {
         (
-            "Waking…",
+            fl!("tab-gpu-status-waking"),
             resolved.warn,
-            "Waking…",
-            "D3 → D0",
+            fl!("tab-gpu-status-waking"),
+            fl!("tab-gpu-status-code-transitioning"),
             Some(resolved.warn),
             resolved.warn,
-            "GPU is transitioning between D0 and D3; zero NVML queries are issued until the \
-                 power state settles to protect battery and avoid wake stalls.",
+            fl!("tab-gpu-nvidia-waking-note"),
         )
     } else {
         (
-            "Sleeping (D3)",
+            fl!("tab-gpu-status-sleeping-d3"),
             resolved.secondary_text,
-            "Standby",
-            "D3cold",
+            fl!("tab-gpu-status-standby"),
+            fl!("tab-gpu-status-code-d3cold"),
             None,
             resolved.secondary_text,
-            "Zero NVML queries are made while this GPU is suspended in D3cold, preserving \
-                 battery life without waking the discrete GPU.",
+            fl!("tab-gpu-nvidia-d3-note"),
         )
     };
 
@@ -1926,33 +1952,36 @@ fn build_sleeping_drm_model(ctx: &TabContext<'_>, drm: &DrmGpuSnapshot) -> Sleep
     let display_name = format_drm_title(drm);
 
     let mut identity_rows = Vec::with_capacity(6);
-    identity_rows.push((String::from("GPU"), display_name.clone()));
+    identity_rows.push((fl!("tab-gpu-label-gpu"), display_name.clone()));
 
     if !drm.card_name.trim().is_empty() {
-        identity_rows.push((String::from("DRM Card"), drm.card_name.trim().to_owned()));
+        identity_rows.push((
+            fl!("tab-gpu-label-drm-card"),
+            drm.card_name.trim().to_owned(),
+        ));
     }
     if !drm.pci_bus_id.trim().is_empty() {
         identity_rows.push((
-            String::from("PCI Address"),
+            fl!("tab-gpu-label-pci-address"),
             drm.pci_bus_id.trim().to_owned(),
         ));
     }
     if !drm.driver.trim().is_empty() {
-        identity_rows.push((String::from("Driver"), drm.driver.trim().to_owned()));
+        identity_rows.push((fl!("tab-gpu-label-driver"), drm.driver.trim().to_owned()));
     }
     if let Some(total) = drm.vram_total_bytes.filter(|&t| t > 0) {
         identity_rows.push((
-            String::from("VRAM Capacity"),
+            fl!("tab-gpu-label-vram-capacity"),
             ctx.config.units.size_standard.format_bytes(total, 0),
         ));
     }
     identity_rows.push((
-        String::from("Runtime PM"),
-        String::from(if is_transitioning {
-            "Transitioning"
+        fl!("tab-gpu-label-runtime-pm"),
+        if is_transitioning {
+            fl!("tab-gpu-pm-transitioning")
         } else {
-            "Suspended (D3)"
-        }),
+            fl!("tab-gpu-pm-suspended-d3")
+        },
     ));
 
     let (
@@ -1965,25 +1994,23 @@ fn build_sleeping_drm_model(ctx: &TabContext<'_>, drm: &DrmGpuSnapshot) -> Sleep
         explanation,
     ) = if is_transitioning {
         (
-            "Waking…",
+            fl!("tab-gpu-status-waking"),
             resolved.warn,
-            "Waking…",
-            "D3 → D0",
+            fl!("tab-gpu-status-waking"),
+            fl!("tab-gpu-status-code-transitioning"),
             Some(resolved.warn),
             resolved.warn,
-            "GPU is transitioning power states; DRM frequency and hwmon sysfs queries are \
-                 paused until the device settles.",
+            fl!("tab-gpu-drm-waking-note"),
         )
     } else {
         (
-            "Sleeping (D3)",
+            fl!("tab-gpu-status-sleeping-d3"),
             resolved.secondary_text,
-            "Standby",
-            "D3cold",
+            fl!("tab-gpu-status-standby"),
+            fl!("tab-gpu-status-code-d3cold"),
             None,
             resolved.secondary_text,
-            "Zero DRM frequency or hwmon sysfs reads are made while suspended in D3cold to \
-                 preserve battery life without waking the GPU.",
+            fl!("tab-gpu-drm-d3-note"),
         )
     };
 
@@ -2207,33 +2234,31 @@ fn decode_throttle_indicator(
 
     let mut reasons: Vec<String> = Vec::with_capacity(4);
     if (active & NVML_THROTTLE_HW_THERMAL) != 0 {
-        reasons.push(String::from("HW Thermal"));
+        reasons.push(fl!("tab-gpu-throttle-hw-thermal"));
     }
     if (active & NVML_THROTTLE_HW_POWER_BRAKE) != 0 {
-        reasons.push(String::from("Power Brake"));
+        reasons.push(fl!("tab-gpu-throttle-power-brake"));
     }
     if (active & NVML_THROTTLE_HW_SLOWDOWN) != 0 {
-        reasons.push(String::from("HW Slowdown"));
+        reasons.push(fl!("tab-gpu-throttle-hw-slowdown"));
     }
     if (active & NVML_THROTTLE_SW_THERMAL) != 0 {
-        reasons.push(String::from("SW Thermal"));
+        reasons.push(fl!("tab-gpu-throttle-sw-thermal"));
     }
     if (active & NVML_THROTTLE_SW_POWER_CAP) != 0 {
-        reasons.push(String::from("Power Cap"));
+        reasons.push(fl!("tab-gpu-throttle-power-cap"));
     }
     if (active & NVML_THROTTLE_SYNC_BOOST) != 0 {
-        reasons.push(String::from("Sync Boost"));
+        reasons.push(fl!("tab-gpu-throttle-sync-boost"));
     }
     if (active & NVML_THROTTLE_APP_CLOCKS) != 0 {
-        reasons.push(String::from("App Clocks"));
+        reasons.push(fl!("tab-gpu-throttle-app-clocks"));
     }
     if (active & NVML_THROTTLE_DISPLAY_CLOCK) != 0 {
-        reasons.push(String::from("Display Clock"));
+        reasons.push(fl!("tab-gpu-throttle-display-clock"));
     }
     if reasons.is_empty() {
-        let mut hex = String::new();
-        let _ = write!(hex, "Flags 0x{active:x}");
-        reasons.push(hex);
+        reasons.push(fl!("tab-gpu-throttle-flags", hex = format!("{active:x}")));
     }
 
     let severity = if (active & NVML_THROTTLE_CRITICAL_MASK) != 0 {
@@ -2285,16 +2310,16 @@ fn drm_vendor_name(vendor: GpuVendor) -> &'static str {
 /// Builds a readable full title for a DRM GPU (e.g. `"Intel Integrated GPU"`, `"AMD Discrete GPU"`).
 fn format_drm_title(drm: &DrmGpuSnapshot) -> String {
     match drm.vendor {
-        GpuVendor::Intel if !has_vram(drm) => String::from("Intel Integrated GPU"),
-        GpuVendor::Intel => String::from("Intel Graphics"),
-        GpuVendor::Amd if has_vram(drm) => String::from("AMD Radeon dGPU"),
-        GpuVendor::Amd => String::from("AMD Graphics"),
-        GpuVendor::Nvidia => String::from("NVIDIA DRM GPU"),
+        GpuVendor::Intel if !has_vram(drm) => fl!("tab-gpu-drm-title-intel-igpu"),
+        GpuVendor::Intel => fl!("tab-gpu-drm-title-intel"),
+        GpuVendor::Amd if has_vram(drm) => fl!("tab-gpu-drm-title-amd-dgpu"),
+        GpuVendor::Amd => fl!("tab-gpu-drm-title-amd"),
+        GpuVendor::Nvidia => fl!("tab-gpu-drm-title-nvidia"),
         GpuVendor::Other(_) => {
             if drm.driver.trim().is_empty() {
-                String::from("DRM Graphics")
+                fl!("tab-gpu-drm-title-generic")
             } else {
-                format!("DRM GPU ({})", drm.driver.trim())
+                fl!("tab-gpu-drm-title-driver", driver = drm.driver.trim())
             }
         }
     }
@@ -2303,33 +2328,38 @@ fn format_drm_title(drm: &DrmGpuSnapshot) -> String {
 /// Short pill label for a DRM GPU distinguishing Intel iGPU vs AMD dGPU cleanly.
 fn format_drm_pill_base_label(drm: &DrmGpuSnapshot) -> String {
     match drm.vendor {
-        GpuVendor::Intel if !has_vram(drm) => String::from("Intel iGPU"),
-        GpuVendor::Intel => String::from("Intel dGPU"),
-        GpuVendor::Amd if has_vram(drm) => String::from("AMD dGPU"),
-        GpuVendor::Amd => String::from("AMD GPU"),
-        GpuVendor::Nvidia => String::from("NVIDIA DRM"),
+        GpuVendor::Intel if !has_vram(drm) => fl!("tab-gpu-pill-intel-igpu"),
+        GpuVendor::Intel => fl!("tab-gpu-pill-intel-dgpu"),
+        GpuVendor::Amd if has_vram(drm) => fl!("tab-gpu-pill-amd-dgpu"),
+        GpuVendor::Amd => fl!("tab-gpu-pill-amd"),
+        GpuVendor::Nvidia => fl!("tab-gpu-pill-nvidia-drm"),
         GpuVendor::Other(_) => {
             if !drm.driver.trim().is_empty() {
                 drm.driver.trim().to_owned()
             } else if !drm.card_name.trim().is_empty() {
                 drm.card_name.trim().to_owned()
             } else {
-                String::from("DRM GPU")
+                fl!("tab-gpu-pill-drm-generic")
             }
         }
     }
 }
 
-/// Cleans NVIDIA marketing names for the detail card header while preserving model identity.
-fn clean_nvidia_title(raw: &str) -> String {
+/// Strips trademark markers and collapses whitespace from a raw NVML GPU name.
+fn clean_nvidia_raw(raw: &str) -> String {
     let stripped = raw
         .replace("(R)", "")
         .replace("(TM)", "")
         .replace("(C)", "")
         .replace(['®', '™'], "");
-    let collapsed: String = stripped.split_whitespace().collect::<Vec<_>>().join(" ");
+    stripped.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Cleans NVIDIA marketing names for the detail card header while preserving model identity.
+fn clean_nvidia_title(raw: &str) -> String {
+    let collapsed = clean_nvidia_raw(raw);
     if collapsed.is_empty() {
-        String::from("NVIDIA GPU")
+        fl!("tab-gpu-nvidia-default-title")
     } else {
         collapsed
     }
@@ -2337,9 +2367,9 @@ fn clean_nvidia_title(raw: &str) -> String {
 
 /// Short pill label for an NVIDIA GPU (e.g. `"RTX 5090"`, `"RTX 5070 Ti Laptop"`).
 fn format_nvidia_pill_base_label(nv: &NvidiaGpuSnapshot) -> String {
-    let full = clean_nvidia_title(&nv.name);
-    if full.eq_ignore_ascii_case("NVIDIA GPU") {
-        return String::from("NVIDIA dGPU");
+    let full = clean_nvidia_raw(&nv.name);
+    if full.is_empty() || full.eq_ignore_ascii_case("NVIDIA GPU") {
+        return fl!("tab-gpu-pill-nvidia-dgpu");
     }
 
     let mut s = full.as_str();
@@ -2419,19 +2449,19 @@ fn drm_engine_sort_rank(raw: &str) -> u8 {
 fn format_drm_engine_name(raw: &str) -> String {
     let trimmed = raw.trim();
     match trimmed.to_ascii_lowercase().as_str() {
-        "render" | "rcs" => String::from("Render"),
-        "gfx" => String::from("Graphics"),
-        "compute" | "ccs" => String::from("Compute"),
-        "video" | "vcs" => String::from("Video"),
-        "video-enhance" | "vecs" => String::from("Video Enhance"),
-        "copy" | "bcs" => String::from("Copy"),
-        "dma" | "sdma" => String::from("DMA Copy"),
-        "enc" | "vcn_enc" => String::from("Encode"),
-        "dec" | "vcn_dec" => String::from("Decode"),
-        "jpeg" | "vcn_jpeg" => String::from("JPEG"),
-        "vcn" => String::from("Video (VCN)"),
-        "uvd" => String::from("Video (UVD)"),
-        "vce" => String::from("Encode (VCE)"),
+        "render" | "rcs" => fl!("tab-gpu-engine-render"),
+        "gfx" => fl!("tab-gpu-engine-graphics"),
+        "compute" | "ccs" => fl!("tab-gpu-engine-compute"),
+        "video" | "vcs" => fl!("tab-gpu-engine-video"),
+        "video-enhance" | "vecs" => fl!("tab-gpu-engine-video-enhance"),
+        "copy" | "bcs" => fl!("tab-gpu-engine-copy"),
+        "dma" | "sdma" => fl!("tab-gpu-engine-dma-copy"),
+        "enc" | "vcn_enc" => fl!("tab-gpu-engine-encode"),
+        "dec" | "vcn_dec" => fl!("tab-gpu-engine-decode"),
+        "jpeg" | "vcn_jpeg" => fl!("tab-gpu-engine-jpeg"),
+        "vcn" => fl!("tab-gpu-engine-video-vcn"),
+        "uvd" => fl!("tab-gpu-engine-video-uvd"),
+        "vce" => fl!("tab-gpu-engine-encode-vce"),
         _ => {
             let mut out = String::with_capacity(trimmed.len());
             for word in trimmed.split(['-', '_']).filter(|w| !w.is_empty()) {
@@ -2447,7 +2477,7 @@ fn format_drm_engine_name(raw: &str) -> String {
                 }
             }
             if out.is_empty() {
-                String::from("Engine")
+                fl!("tab-gpu-engine-generic")
             } else {
                 out
             }

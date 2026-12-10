@@ -26,6 +26,7 @@ use pulse_config::{
 use pulse_telemetry::{HistoryPoint, NetworkInterfaceSnapshot, SystemSnapshot};
 
 use crate::applet::Message;
+use crate::fl;
 use crate::icons::PulseIcon;
 use crate::widgets::charts::TabChartCaches;
 use crate::widgets::{
@@ -49,12 +50,12 @@ pub(crate) enum HistoryRange {
 }
 
 impl HistoryRange {
-    /// Short pill label for [`history_range_toggle`].
+    /// Short localized pill label for [`history_range_toggle`].
     #[allow(dead_code)]
-    pub(crate) const fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> String {
         match self {
-            Self::Sec60 => "60s",
-            Self::Min5 => "5m",
+            Self::Sec60 => fl!("tabs-history-range-60s"),
+            Self::Min5 => fl!("tabs-history-range-5m"),
         }
     }
 }
@@ -382,12 +383,12 @@ pub(crate) fn history_range_toggle<'a>(
         let is_active = active == range;
         let label = range.label();
         let desc = match range {
-            HistoryRange::Sec60 => "Show 60-second telemetry history",
-            HistoryRange::Min5 => "Show 5-minute downsampled telemetry history",
+            HistoryRange::Sec60 => fl!("tabs-history-range-60s-desc"),
+            HistoryRange::Min5 => fl!("tabs-history-range-5m-desc"),
         };
         row = row.push(
             widget::button::custom(
-                widget::text::caption(label)
+                widget::text::caption(label.clone())
                     .size(10.5)
                     .font(if is_active {
                         font::semibold()
