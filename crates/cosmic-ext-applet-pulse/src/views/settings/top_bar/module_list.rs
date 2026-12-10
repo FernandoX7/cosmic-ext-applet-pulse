@@ -12,13 +12,12 @@ use pulse_config::{
     BatteryPillConfig, CpuPillConfig, CpuTempDisplay, D3SleepMode, FanSensorPillConfig,
     FanSensorTarget, GpuPillConfig, GpuSelector, MemoryDisplayMode, MemoryPillConfig, ModuleId,
     NetworkPillConfig, PillVisual, PulseConfig, Rgba8, SeparatorStyle, StoragePillConfig,
-    TopBarItem,
+    TopBarFitPlan, TopBarItem,
 };
 use pulse_telemetry::{SensorKind, SystemSnapshot};
 
 use super::super::{SettingsContext, SettingsMessage};
 use super::editors::{render_item_editor, visual_short_label};
-use super::preview::SpaceBudgetSummary;
 use super::{
     TopBarColors, chip_button, fill_chip_button, nested_panel, nested_panel_with_border,
     small_icon_button, truncate_chars,
@@ -368,7 +367,7 @@ pub(crate) fn render_shed_badge<'a>(warn_color: Rgba8) -> Element<'a, SettingsMe
 /// Renders Card 3: Ordered Top-Bar Modules list with priority guidance and inline pickers.
 pub(super) fn render_modules_card<'a>(
     ctx: &SettingsContext<'a>,
-    budget: &SpaceBudgetSummary,
+    fit: &TopBarFitPlan,
     colors: TopBarColors,
 ) -> Element<'a, SettingsMessage> {
     let items = &ctx.config.top_bar.items;
@@ -459,7 +458,7 @@ pub(super) fn render_modules_card<'a>(
     } else {
         for (idx, item) in items.iter().enumerate() {
             let expanded = ctx.state.expanded_module_idx == Some(idx);
-            let is_shed = budget.is_shed(idx);
+            let is_shed = fit.is_shed(idx);
             body = body.push(render_ordered_item_row(
                 ctx,
                 idx,

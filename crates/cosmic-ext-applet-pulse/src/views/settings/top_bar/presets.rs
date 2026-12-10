@@ -7,37 +7,61 @@ use cosmic::iced::alignment::Horizontal;
 use cosmic::iced::widget::text::Wrapping;
 use cosmic::iced::{Alignment, Length, Padding};
 use cosmic::{Element, font, theme, widget};
-use pulse_config::{LayoutPreset, TopBarConfig, UnitsConfig};
+use pulse_config::{LayoutPreset, PanelOrientation, TopBarConfig, TopBarFitPlan, UnitsConfig};
 
 use super::super::{SettingsContext, SettingsMessage};
-use super::preview::SpaceBudgetSummary;
 use super::{TopBarColors, chip_button_class};
 use crate::fl;
 use crate::icons::PulseIcon;
 use crate::localize::layout_preset_display_name;
 use crate::widgets::{bento_card, bento_card_header, rgba8_to_color, status_badge};
 
-/// Returns the matching [`LayoutPreset`] when `top_bar`'s items and `container_style` match
-/// one of the 5 built-in presets, or `None` when customized.
+/// Returns the matching [`LayoutPreset`] when `top_bar`'s items, `container_style`, and
+/// `font_scale` match one of the 5 built-in presets, or `None` when customized.
 pub(crate) fn matching_layout_preset(top_bar: &TopBarConfig) -> Option<LayoutPreset> {
     LayoutPreset::ALL.into_iter().find(|&preset| {
-        top_bar.container_style == preset.container_style() && top_bar.items == preset.items()
+        top_bar.container_style == preset.container_style()
+            && top_bar.font_scale == preset.font_scale()
+            && top_bar.items == preset.items()
     })
 }
 
-/// Estimates the logical pixel width of `preset` under `units` for preset card width hints.
-pub(crate) fn preset_estimated_width_px(preset: LayoutPreset, units: UnitsConfig) -> u32 {
-    let mut scratch = TopBarConfig::default();
+/// Evaluates how `preset` (with its recommended `container_style()` and `font_scale()`,
+/// preserving `current_top_bar`'s pill padding) fits into `budget_px` along `orientation`.
+pub(crate) fn preset_fit_plan(
+    preset: LayoutPreset,
+    current_top_bar: &TopBarConfig,
+    units: UnitsConfig,
+    budget_px: f32,
+    orientation: PanelOrientation,
+) -> TopBarFitPlan {
+    let mut scratch = current_top_bar.clone();
     preset.apply(&mut scratch);
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let px = scratch.estimate_bar_width_px(&units).round().max(0.0) as u32;
-    px
+    scratch.fit_to_budget(&units, budget_px, orientation)
 }
 
-/// Renders Card 2: 5 One-Click Layout Presets with live active indicator and estimated widths.
+/// Estimates the conservative major-axis pixel size of `preset` under `units` and `orientation`.
+pub(crate) fn preset_estimated_extent_px(
+    preset: LayoutPreset,
+    current_top_bar: &TopBarConfig,
+    units: UnitsConfig,
+    budget_px: f32,
+    orientation: PanelOrientation,
+) -> (u32, bool) {
+    let plan = preset_fit_plan(preset, current_top_bar, units, budget_px, orientation);
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let requested_px = if plan.requested_px.is_finite() {
+        plan.requested_px.round().max(0.0) as u32
+    } else {
+        0
+    };
+    (requested_px, !plan.fits_completely())
+}
+
+/// Renders Card 2: 5 One-Click Layout Presets with live active indicator and panel-fit indicators.
 pub(super) fn render_presets_card<'a>(
     ctx: &SettingsContext<'a>,
-    budget: &SpaceBudgetSummary,
+    fit: &TopBarFitPlan,
     colors: TopBarColors,
 ) -> Element<'a, SettingsMessage> {
     let active_preset = matching_layout_preset(&ctx.config.top_bar);
@@ -51,8 +75,9 @@ pub(super) fn render_presets_card<'a>(
         row1 = row1.push(render_preset_tile(
             preset,
             active_preset == Some(preset),
+            &ctx.config.top_bar,
             ctx.config.units,
-            budget.budget_px,
+            fit,
             colors,
         ));
     }
@@ -62,8 +87,9 @@ pub(super) fn render_presets_card<'a>(
         row2 = row2.push(render_preset_tile(
             preset,
             active_preset == Some(preset),
+            &ctx.config.top_bar,
             ctx.config.units,
-            budget.budget_px,
+            fit,
             colors,
         ));
     }
@@ -86,14 +112,19 @@ pub(super) fn render_presets_card<'a>(
 fn render_preset_tile<'a>(
     preset: LayoutPreset,
     active: bool,
+    current_top_bar: &TopBarConfig,
     units: UnitsConfig,
-    budget_px: f32,
+    fit: &TopBarFitPlan,
     colors: TopBarColors,
 ) -> Element<'a, SettingsMessage> {
     let preset_name = layout_preset_display_name(preset);
-    let est_px = preset_estimated_width_px(preset, units);
-    #[allow(clippy::cast_precision_loss)]
-    let exceeds_budget = budget_px > 0.0 && (est_px as f32) > budget_px;
+    let (est_px, exceeds_budget) = preset_estimated_extent_px(
+        preset,
+        current_top_bar,
+        units,
+        fit.budget_px,
+        fit.orientation,
+    );
 
     let name_text = widget::text::caption(preset_name.clone())
         .size(10.5)

@@ -5,14 +5,15 @@
 //!
 //! Displays the live panel bar rendered on the active COSMIC panel theme alongside
 //! a clear, tabular space-budget progress bar and status pill (`Fits` / `N hidden for space` /
-//! `Icon fallback`).
+//! `Icon fallback`) driven directly by the live [`pulse_config::TopBarFitPlan`] synced from
+//! `PulseApplet` via `SettingsContext::panel_fit()`.
+
+use std::borrow::Cow;
 
 use cosmic::iced::widget::text::Wrapping;
 use cosmic::iced::{Alignment, Background, Border, Color, Length, Padding};
 use cosmic::{Element, font, theme, widget};
-use pulse_config::{
-    PillContainerStyle, Rgba8, TopBarConfig, TopBarItem, UnitsConfig, estimate_slot_width_px,
-};
+use pulse_config::{PanelOrientation, Rgba8, TopBarFitPlan};
 
 use super::super::{SettingsContext, SettingsMessage, SettingsTab};
 use super::TopBarColors;
@@ -22,9 +23,9 @@ use crate::icons::PulseIcon;
 use crate::top_bar::view_top_bar_preview;
 use crate::widgets::{bento_card, bento_card_header, muted_caption, rgba8_to_color, status_badge};
 
-/// Provisional default horizontal panel wing budget in logical pixels used until live
-/// `TopBarFitPlan` bounds are wired from `SettingsContext::panel_fit()`.
-pub(crate) const DEFAULT_PREVIEW_BUDGET_PX: f32 = 560.0;
+/// Fallback horizontal panel wing budget in logical pixels used only when unit tests leave
+/// `SettingsContext::panel_fit()` unset (`None`); matches Pulse's conservative horizontal ceiling.
+pub(crate) const DEFAULT_PREVIEW_BUDGET_PX: f32 = 540.0;
 
 /// Resolution of the proportional container progress bar (`0..=1000` fill portions).
 const BUDGET_BAR_SEGMENTS: u16 = 1_000;
@@ -32,11 +33,9 @@ const BUDGET_BAR_SEGMENTS: u16 = 1_000;
 /// Fill ratio threshold above which a still-fitting bar shifts from positive teal to accent tint.
 const BUDGET_HIGH_FILL_RATIO: f32 = 0.88;
 
-/// Pure UI view-model summarizing how the configured top bar fits inside the active panel budget.
-///
-/// Mirrors `pulse_config::TopBarFitPlan` so wiring live panel bounds in [`preview_space_budget`]
-/// requires zero layout or widget rework.
-#[derive(Debug, Clone, PartialEq)]
+/// Copy-friendly UI projection of [`TopBarFitPlan`] summarizing how the configured top bar fits
+/// inside the active COSMIC panel budget.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct SpaceBudgetSummary {
     /// Logical pixels consumed by the enabled modules that fit within `budget_px`.
     pub(crate) used_px: f32,
@@ -46,17 +45,24 @@ pub(crate) struct SpaceBudgetSummary {
     pub(crate) budget_px: f32,
     /// Number of enabled pills hidden due to insufficient panel space.
     pub(crate) shed_count: usize,
-    /// Indices in `config.top_bar.items` that are hidden due to insufficient panel space.
-    pub(crate) shed_indices: Vec<usize>,
     /// True when even the first enabled pill exceeds `budget_px`, causing the panel to render
     /// Pulse's compact clickable icon fallback button.
     pub(crate) uses_icon_fallback: bool,
+    /// Active panel orientation evaluated for this budget (`Horizontal` width or `Vertical` height).
+    pub(crate) orientation: PanelOrientation,
 }
 
 impl SpaceBudgetSummary {
-    /// Returns `true` when item `idx` is an enabled pill currently hidden for panel space.
-    pub(crate) fn is_shed(&self, idx: usize) -> bool {
-        self.shed_indices.contains(&idx)
+    /// Projects a canonical [`TopBarFitPlan`] into a compact summary for rendering.
+    pub(crate) fn from_fit_plan(fit: &TopBarFitPlan) -> Self {
+        Self {
+            used_px: fit.used_px,
+            requested_px: fit.requested_px,
+            budget_px: fit.budget_px,
+            shed_count: fit.shed_count(),
+            uses_icon_fallback: fit.uses_icon_fallback,
+            orientation: fit.orientation,
+        }
     }
 
     /// Returns `true` when every enabled pill fits without shedding or falling back to an icon.
@@ -64,7 +70,7 @@ impl SpaceBudgetSummary {
         self.shed_count == 0 && !self.uses_icon_fallback
     }
 
-    /// Normalized `[0.0, 1.0]` fill ratio of requested width against `budget_px`.
+    /// Normalized `[0.0, 1.0]` fill ratio of requested major-axis size against `budget_px`.
     pub(crate) fn fill_ratio(&self) -> f32 {
         if !self.budget_px.is_finite() || self.budget_px <= 0.0 {
             return if self.requested_px > 0.0 || self.uses_icon_fallback {
@@ -80,109 +86,28 @@ impl SpaceBudgetSummary {
     }
 }
 
-/// Computes the panel space budget summary shown in the Top-Bar Composer preview and module list.
-///
-/// Switching this single entry point to project from `ctx.panel_fit()` updates the preview meter,
-/// preset width cues, and per-module `Hidden — no space` badges simultaneously.
-pub(crate) fn preview_space_budget(ctx: &SettingsContext<'_>) -> SpaceBudgetSummary {
-    compute_provisional_space_budget(
-        &ctx.config.top_bar,
-        ctx.config.units,
-        DEFAULT_PREVIEW_BUDGET_PX,
-    )
-}
-
-/// Pure provisional space-budget planner driven by `TopBarConfig::estimate_bar_width_px` and
-/// `estimate_slot_width_px` for priority-ordered prefix fitting.
-pub(crate) fn compute_provisional_space_budget(
-    top_bar: &TopBarConfig,
-    units: UnitsConfig,
-    budget_px: f32,
-) -> SpaceBudgetSummary {
-    let requested_px = top_bar.estimate_bar_width_px(&units).max(0.0);
-    let safe_budget = if budget_px.is_finite() && budget_px > 0.0 {
-        budget_px
+/// Returns the live [`TopBarFitPlan`] synced from `PulseApplet` via `ctx.panel_fit()` without
+/// cloning when present, falling back to a horizontal fit against [`DEFAULT_PREVIEW_BUDGET_PX`]
+/// when unit tests leave `SettingsState::panel_fit` unset (`None`).
+pub(crate) fn preview_space_budget<'a>(ctx: &'a SettingsContext<'a>) -> Cow<'a, TopBarFitPlan> {
+    if let Some(live) = ctx.panel_fit() {
+        Cow::Borrowed(live)
     } else {
-        0.0
-    };
-
-    let padding = top_bar.effective_pill_padding();
-    let item_padding = match top_bar.container_style {
-        PillContainerStyle::Individual => padding,
-        PillContainerStyle::Unified => padding / 2,
-        PillContainerStyle::Borderless => 2,
-    };
-    let outer_chrome = match top_bar.container_style {
-        PillContainerStyle::Unified => f32::from(padding) * 2.0,
-        PillContainerStyle::Individual | PillContainerStyle::Borderless => 0.0,
-    };
-
-    let mut used_items_sum = 0.0_f32;
-    let mut has_visible_pill = false;
-    let mut pending_sep_w: Option<f32> = None;
-    let mut stopped_fitting = safe_budget <= 0.0;
-    let mut enabled_pill_count = 0_usize;
-    let mut shed_indices = Vec::new();
-
-    for (idx, item) in top_bar.items.iter().enumerate() {
-        match item {
-            TopBarItem::Separator(_) => {
-                if has_visible_pill && !stopped_fitting && pending_sep_w.is_none() {
-                    pending_sep_w = Some(estimate_slot_width_px(
-                        item,
-                        top_bar.font_scale,
-                        &units,
-                        item_padding,
-                    ));
-                }
-            }
-            pill if pill.is_enabled() => {
-                enabled_pill_count += 1;
-                if stopped_fitting {
-                    shed_indices.push(idx);
-                    continue;
-                }
-                let slot_w = estimate_slot_width_px(pill, top_bar.font_scale, &units, item_padding);
-                let added = pending_sep_w.unwrap_or(0.0) + slot_w;
-                let candidate_total = (used_items_sum + added + outer_chrome).ceil();
-                if candidate_total <= safe_budget {
-                    used_items_sum += added;
-                    pending_sep_w = None;
-                    has_visible_pill = true;
-                } else {
-                    stopped_fitting = true;
-                    pending_sep_w = None;
-                    shed_indices.push(idx);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    let used_px = if has_visible_pill {
-        (used_items_sum + outer_chrome).ceil()
-    } else {
-        0.0
-    };
-    let uses_icon_fallback = enabled_pill_count > 0 && !has_visible_pill;
-    let shed_count = shed_indices.len();
-
-    SpaceBudgetSummary {
-        used_px,
-        requested_px,
-        budget_px: safe_budget,
-        shed_count,
-        shed_indices,
-        uses_icon_fallback,
+        Cow::Owned(ctx.config.top_bar.fit_to_budget(
+            &ctx.config.units,
+            DEFAULT_PREVIEW_BUDGET_PX,
+            PanelOrientation::Horizontal,
+        ))
     }
 }
 
 /// Renders Card 1: Live Top-Bar Preview strip paired with the Space Budget Visualizer.
 pub(super) fn render_preview_card<'a>(
     ctx: &SettingsContext<'a>,
-    budget: &SpaceBudgetSummary,
+    fit: &TopBarFitPlan,
     colors: TopBarColors,
 ) -> Element<'a, SettingsMessage> {
+    let budget = SpaceBudgetSummary::from_fit_plan(fit);
     let (enabled, total) = count_enabled_pills(&ctx.config.top_bar.items);
 
     let pills_badge = status_badge(
@@ -202,7 +127,7 @@ pub(super) fn render_preview_card<'a>(
         SettingsMessage::SelectSection(SettingsTab::TopBar),
     );
 
-    let budget_section = render_space_budget_meter(budget, colors);
+    let budget_section = render_space_budget_meter(&budget, colors);
 
     let footer_hint: Element<'a, SettingsMessage> = if budget.uses_icon_fallback {
         let budget_u32 = round_px(budget.budget_px);

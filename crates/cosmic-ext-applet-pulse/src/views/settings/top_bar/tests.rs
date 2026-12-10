@@ -1,23 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Fernando Ramirez
 
-//! Unit tests for the modular Top-Bar Composer and Panel Space Budget Studio.
+//! Unit tests for the modular Top-Bar Composer and live Panel Space Budget Studio.
 
 use cosmic::iced::widget::canvas;
 use pulse_config::{
-    BatteryPillConfig, CpuPillConfig, FanSensorPillConfig, FanSensorTarget, GpuPillConfig,
-    LayoutPreset, MemoryPillConfig, NetworkPillConfig, PulseConfig, Rgba8, SeparatorStyle,
-    StoragePillConfig, ThemeContext, TopBarItem,
+    BatteryPillConfig, CpuPillConfig, FanSensorPillConfig, FanSensorTarget, FontScale,
+    GpuPillConfig, LayoutPreset, MemoryPillConfig, NetworkPillConfig, PanelOrientation,
+    PulseConfig, Rgba8, SeparatorStyle, StoragePillConfig, ThemeContext, TopBarFitPlan, TopBarItem,
 };
 use pulse_telemetry::{
     HwmonBusClass, HwmonChip, HwmonSensor, SensorId, SensorKind, SystemSnapshot,
 };
 
 use super::module_list::{HwmonSensorOption, collect_hwmon_sensor_options, item_title};
-use super::presets::preset_estimated_width_px;
-use super::preview::{
-    SpaceBudgetSummary, budget_status_pill, compute_provisional_space_budget, render_preview_card,
-};
+use super::presets::{preset_estimated_extent_px, preset_fit_plan};
+use super::preview::{SpaceBudgetSummary, budget_status_pill, render_preview_card};
 use super::*;
 use crate::fl;
 use crate::localize::layout_preset_display_name;
@@ -32,7 +30,12 @@ fn matching_layout_preset_detects_all_five_presets_and_custom() {
         assert_eq!(matching_layout_preset(&cfg.top_bar), Some(preset));
     }
 
-    // Mutating container style or toggling an item off yields Custom (`None`).
+    // Mutating container style, font scale, or toggling an item off yields Custom (`None`).
+    cfg.top_bar.apply_preset(LayoutPreset::PowerBar);
+    assert_eq!(cfg.top_bar.font_scale, FontScale::Compact);
+    cfg.top_bar.font_scale = FontScale::Large;
+    assert_eq!(matching_layout_preset(&cfg.top_bar), None);
+
     cfg.top_bar.apply_preset(LayoutPreset::PerformancePro);
     cfg.top_bar.items[0].set_enabled(false);
     assert_eq!(matching_layout_preset(&cfg.top_bar), None);
@@ -155,6 +158,11 @@ fn view_renders_with_all_pickers_and_expanded_editors_without_panicking() {
         .items
         .push(TopBarItem::FanSensor(FanSensorPillConfig::default()));
 
+    let live_fit = cfg
+        .top_bar
+        .fit_to_budget(&cfg.units, 340.0, PanelOrientation::Horizontal);
+    assert!(live_fit.shed_count() > 0);
+
     let snap = SystemSnapshot::default();
     let panel_frame = PanelFrame::default();
     let caches: Vec<canvas::Cache> = (0..cfg.top_bar.items.len())
@@ -167,6 +175,7 @@ fn view_renders_with_all_pickers_and_expanded_editors_without_panicking() {
             expanded_module_idx: Some(idx),
             show_add_module_picker: true,
             show_add_sensor_picker: true,
+            panel_fit: Some(live_fit.clone()),
             ..SettingsState::default()
         };
         let ctx = SettingsContext {
@@ -228,54 +237,73 @@ fn truncate_chars_and_optional_text_handle_utf8_boundaries() {
 }
 
 #[test]
-fn space_budget_summary_fits_sheds_and_falls_back_cleanly() {
+fn preview_space_budget_prefers_live_panel_fit_and_falls_back_cleanly_when_none() {
     let mut cfg = PulseConfig::default();
-
-    // Empty top bar fits cleanly with zero width and no fallback.
-    cfg.top_bar.items.clear();
-    let empty =
-        compute_provisional_space_budget(&cfg.top_bar, cfg.units, DEFAULT_PREVIEW_BUDGET_PX);
-    assert!(empty.fits_completely());
-    assert_eq!(empty.used_px, 0.0);
-    assert_eq!(empty.requested_px, 0.0);
-    assert_eq!(empty.shed_count, 0);
-    assert!(!empty.uses_icon_fallback);
-    assert_eq!(empty.fill_ratio(), 0.0);
-
-    // Minimalist fits easily inside the default 560 px preview budget.
-    cfg.top_bar.apply_preset(LayoutPreset::Minimalist);
-    let minimalist =
-        compute_provisional_space_budget(&cfg.top_bar, cfg.units, DEFAULT_PREVIEW_BUDGET_PX);
-    assert!(minimalist.fits_completely());
-    assert_eq!(minimalist.shed_count, 0);
-    assert!(!minimalist.uses_icon_fallback);
-    assert!((minimalist.used_px - minimalist.requested_px).abs() < f32::EPSILON);
-    assert!(minimalist.fill_ratio() > 0.0 && minimalist.fill_ratio() < 1.0);
-
-    // Tight budget sheds trailing enabled pills while never counting disabled pills or separators.
     cfg.top_bar.apply_preset(LayoutPreset::PowerBar);
-    cfg.top_bar.items[2].set_enabled(false); // GPU pill disabled
-    let tight = compute_provisional_space_budget(&cfg.top_bar, cfg.units, 260.0);
-    assert!(!tight.fits_completely());
-    assert!(!tight.uses_icon_fallback);
-    assert!(tight.used_px > 0.0 && tight.used_px <= 260.0);
-    assert!(tight.shed_count > 0);
-    assert!(!tight.is_shed(2), "disabled pill must never be marked shed");
-    for &idx in &tight.shed_indices {
-        assert!(
-            !matches!(cfg.top_bar.items[idx], TopBarItem::Separator(_)),
-            "separator at {idx} must never be marked shed"
-        );
-    }
+    let panel_frame = PanelFrame::default();
 
-    // Ultra-narrow budget triggers icon fallback with all enabled pills shed.
+    // When `SettingsState::panel_fit` is None, falls back to horizontal fit at DEFAULT_PREVIEW_BUDGET_PX.
+    let state_fallback = SettingsState::default();
+    let ctx_fallback = SettingsContext {
+        config: &cfg,
+        snapshot: None,
+        history_60s: &[],
+        panel_frame: &panel_frame,
+        visual_caches: &[],
+        panel_theme_ctx: ThemeContext::cosmic_dark(),
+        popup_theme_ctx: ThemeContext::cosmic_dark(),
+        state: &state_fallback,
+        in_flatpak: false,
+    };
+    let fb_plan = preview_space_budget(&ctx_fallback);
+    let fb_summary = SpaceBudgetSummary::from_fit_plan(&fb_plan);
+    assert!((fb_summary.budget_px - DEFAULT_PREVIEW_BUDGET_PX).abs() < f32::EPSILON);
+    assert_eq!(fb_summary.orientation, PanelOrientation::Horizontal);
+    assert!(
+        fb_summary.fits_completely(),
+        "ergonomic PowerBar ({:.1} px) should fit default {DEFAULT_PREVIEW_BUDGET_PX:.0} px ceiling",
+        fb_summary.requested_px
+    );
+
+    // When `SettingsState::panel_fit` is Some(live), borrows live plan directly (horizontal or vertical).
+    let live_vertical = cfg
+        .top_bar
+        .fit_to_budget(&cfg.units, 180.0, PanelOrientation::Vertical);
+    assert!(live_vertical.shed_count() > 0);
+    let state_live = SettingsState {
+        panel_fit: Some(live_vertical.clone()),
+        ..SettingsState::default()
+    };
+    let ctx_live = SettingsContext {
+        config: &cfg,
+        snapshot: None,
+        history_60s: &[],
+        panel_frame: &panel_frame,
+        visual_caches: &[],
+        panel_theme_ctx: ThemeContext::cosmic_dark(),
+        popup_theme_ctx: ThemeContext::cosmic_dark(),
+        state: &state_live,
+        in_flatpak: false,
+    };
+    let resolved_live = preview_space_budget(&ctx_live);
+    assert_eq!(*resolved_live, live_vertical);
+    let live_summary = SpaceBudgetSummary::from_fit_plan(&resolved_live);
+    assert_eq!(live_summary.orientation, PanelOrientation::Vertical);
+    assert_eq!(live_summary.shed_count, live_vertical.shed_count());
+    assert!((live_summary.budget_px - 180.0).abs() < f32::EPSILON);
+    assert!(!live_summary.fits_completely());
+
+    // Ultra-narrow live plan triggers icon fallback with all enabled pills marked shed.
+    let live_fallback = cfg
+        .top_bar
+        .fit_to_budget(&cfg.units, 24.0, PanelOrientation::Horizontal);
     let (enabled_pills, _) = count_enabled_pills(&cfg.top_bar.items);
-    let fallback = compute_provisional_space_budget(&cfg.top_bar, cfg.units, 24.0);
-    assert!(fallback.uses_icon_fallback);
-    assert!(!fallback.fits_completely());
-    assert_eq!(fallback.used_px, 0.0);
-    assert_eq!(fallback.shed_count, enabled_pills);
-    assert_eq!(fallback.fill_ratio(), 1.0);
+    assert!(live_fallback.uses_icon_fallback);
+    assert_eq!(live_fallback.shed_count(), enabled_pills);
+    let icon_summary = SpaceBudgetSummary::from_fit_plan(&live_fallback);
+    assert!(icon_summary.uses_icon_fallback);
+    assert_eq!(icon_summary.used_px, 0.0);
+    assert_eq!(icon_summary.fill_ratio(), 1.0);
 }
 
 #[test]
@@ -290,44 +318,52 @@ fn space_budget_visualizer_renders_all_three_states_and_status_pills() {
         secondary: Rgba8::rgb(0x9a, 0xa5, 0xb1),
     };
 
-    let states = [
-        SpaceBudgetSummary {
+    let plans = [
+        TopBarFitPlan {
+            visible_indices: vec![0, 1, 2],
+            shed_for_space_indices: Vec::new(),
             used_px: 420.0,
             requested_px: 420.0,
-            budget_px: 560.0,
-            shed_count: 0,
-            shed_indices: Vec::new(),
+            budget_px: 540.0,
             uses_icon_fallback: false,
+            orientation: PanelOrientation::Horizontal,
         },
-        SpaceBudgetSummary {
-            used_px: 520.0,
+        TopBarFitPlan {
+            visible_indices: vec![0, 1, 2],
+            shed_for_space_indices: vec![6, 8],
+            used_px: 498.0,
             requested_px: 680.0,
-            budget_px: 560.0,
-            shed_count: 2,
-            shed_indices: vec![6, 8],
+            budget_px: 540.0,
             uses_icon_fallback: false,
+            orientation: PanelOrientation::Horizontal,
         },
-        SpaceBudgetSummary {
+        TopBarFitPlan {
+            visible_indices: Vec::new(),
+            shed_for_space_indices: vec![0, 2],
             used_px: 0.0,
             requested_px: 140.0,
             budget_px: 36.0,
-            shed_count: 2,
-            shed_indices: vec![0, 2],
             uses_icon_fallback: true,
+            orientation: PanelOrientation::Horizontal,
         },
     ];
 
-    let (fits_text, fits_color) = budget_status_pill(&states[0], colors);
-    assert!(fits_text.contains("420 / 560 px"));
+    let summaries: Vec<SpaceBudgetSummary> = plans
+        .iter()
+        .map(SpaceBudgetSummary::from_fit_plan)
+        .collect();
+
+    let (fits_text, fits_color) = budget_status_pill(&summaries[0], colors);
+    assert!(fits_text.contains("420 / 540 px"));
     assert!(fits_text.contains("Fits"));
     assert_eq!(fits_color, colors.ok);
 
-    let (shed_text, shed_color) = budget_status_pill(&states[1], colors);
-    assert!(shed_text.contains("680 / 560 px"));
+    let (shed_text, shed_color) = budget_status_pill(&summaries[1], colors);
+    assert!(shed_text.contains("680 / 540 px"));
     assert!(shed_text.contains("2 hidden for space"));
     assert_eq!(shed_color, colors.warn);
 
-    let (fb_text, fb_color) = budget_status_pill(&states[2], colors);
+    let (fb_text, fb_color) = budget_status_pill(&summaries[2], colors);
     assert_eq!(fb_text, fl!("settings-top-bar-budget-icon-fallback"));
     assert_eq!(fb_color, colors.warn);
 
@@ -343,21 +379,21 @@ fn space_budget_visualizer_renders_all_three_states_and_status_pills() {
             state: &state,
             in_flatpak: false,
         };
-        for budget in &states {
-            let _card = render_preview_card(&ctx, budget, colors);
+        for plan in &plans {
+            let _card = render_preview_card(&ctx, plan, colors);
         }
     }
 }
 
 #[test]
-fn presets_grid_and_budget_header_fit_416px_inner_width() {
+fn presets_grid_and_budget_header_fit_416px_inner_width_and_honor_live_orientation() {
     // 416 px inner popover width - 4 px scrollbar margin - 20 px bento card padding = 392 px.
     let card_inner_w = 416.0_f32 - 4.0 - 20.0;
 
     // Row 1 holds 3 presets with two 6 px gaps; Row 2 holds 2 presets with one 6 px gap.
     let row1_tile_inner = (card_inner_w - 12.0) / 3.0 - 12.0;
     let row2_tile_inner = (card_inner_w - 6.0) / 2.0 - 12.0;
-    let units = PulseConfig::default().units;
+    let cfg = PulseConfig::default();
 
     for (idx, &preset) in LayoutPreset::ALL.iter().enumerate() {
         let label = layout_preset_display_name(preset);
@@ -372,7 +408,29 @@ fn presets_grid_and_budget_header_fit_416px_inner_width() {
             est_label_px <= tile_limit,
             "preset {label:?} ({est_label_px:.1}px) overflows tile width {tile_limit:.1}px"
         );
-        assert!(preset_estimated_width_px(preset, units) > 0);
+        let (horiz_px, horiz_exceeds) = preset_estimated_extent_px(
+            preset,
+            &cfg.top_bar,
+            cfg.units,
+            DEFAULT_PREVIEW_BUDGET_PX,
+            PanelOrientation::Horizontal,
+        );
+        assert!(horiz_px > 0);
+        assert!(
+            !horiz_exceeds,
+            "all 5 ergonomic presets should fit default {DEFAULT_PREVIEW_BUDGET_PX:.0} px budget (got {preset:?} = {horiz_px} px)"
+        );
+
+        // Tight vertical budget flags wide presets as exceeding budget cleanly.
+        let narrow_plan = preset_fit_plan(
+            preset,
+            &cfg.top_bar,
+            cfg.units,
+            60.0,
+            PanelOrientation::Vertical,
+        );
+        assert_eq!(narrow_plan.orientation, PanelOrientation::Vertical);
+        assert!(!narrow_plan.fits_completely());
     }
 
     // Worst-case Space Budget header row: "Panel Space" + 6 px gap + "999 / 640 px · 4 hidden for space"

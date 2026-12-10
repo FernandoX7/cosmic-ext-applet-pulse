@@ -51,14 +51,14 @@ pub(crate) fn view<'a>(ctx: &SettingsContext<'a>) -> Element<'a, SettingsMessage
         warn: resolve_guarded(&resolver, ctx.config, PresetSwatch::Warn),
         secondary: resolve_guarded(&resolver, ctx.config, PresetSwatch::SecondaryText),
     };
-    let budget = preview::preview_space_budget(ctx);
+    let fit = preview::preview_space_budget(ctx);
 
     widget::column::with_capacity(4)
         .spacing(8)
         .width(Length::Fill)
-        .push(preview::render_preview_card(ctx, &budget, colors))
-        .push(presets::render_presets_card(ctx, &budget, colors))
-        .push(module_list::render_modules_card(ctx, &budget, colors))
+        .push(preview::render_preview_card(ctx, &fit, colors))
+        .push(presets::render_presets_card(ctx, &fit, colors))
+        .push(module_list::render_modules_card(ctx, &fit, colors))
         .push(global_controls::render_global_controls_card(ctx, colors))
         .into()
 }
