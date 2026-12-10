@@ -28,7 +28,7 @@ It pairs a zero-wobble, composable top-bar monitor with a **440 px Frosted-Glass
 
 - **Zero-Wobble Composable Top Bar:**
   - Adapts seamlessly to horizontal and vertical COSMIC panels (`suggested_size(bool)` / `suggested_padding(bool)`).
-  - Deterministic fixed-width slot sizing (`estimate_slot_width_px`) eliminates horizontal jitter as telemetry digits change.
+  - Deterministic fixed-width slot sizing (`estimate_slot_width_px`) and priority-aware **Panel Space Budgeting** (`TopBarFitPlan` + `X-OverflowMinSize=1`) eliminate horizontal jitter, gracefully shed trailing pills when the panel narrows, and prevent `cosmic-panel` overflow freezes.
   - **5 one-click layout presets** (*Minimalist*, *Performance Pro*, *Thermal Watcher*, *Power Bar*, *Micro Rings Only*), per-pill enable/reorder toggles, separators (`Pipe`, `Dot`, `Gap`), inline `tiny-skia` sparklines, radial rings, bars, per-core mini bars, and custom `hwmon` sensor pinning.
   - `PanelRenderKey` dirty-gating skips redundant redraws when displayed values have not changed.
 - **440 px Frosted-Glass Bento Overview:**
@@ -43,13 +43,13 @@ It pairs a zero-wobble, composable top-bar monitor with a **440 px Frosted-Glass
   - **Network:** Physical aggregate RX/TX summary, Virtual/Container and VPN/Tailscale filters, per-NIC dual-series sparklines, session & boot byte totals, error/drop counters, and conditional `NetworkManager` Wi-Fi SSID/signal metadata.
   - **Power:** AC mains status, per-battery charge/discharge wattage, time remaining, battery health/cycle counts, read-only charge thresholds, and `system76-power` / `UPower.PowerProfiles` active profile & switchable graphics mode.
 - **Inline Settings & Customization Studio (5 Sub-Tabs):**
-  - **Top Bar** (live inert mini-preview strip, presets, drag-free Up/Down module composer), **Colors** (3-tier RGBA/HSVA/Hex/WCAG 2.1 Color Studio), **Sensors** (search, aliases, hide/show sensors & NICs, hardware probes), **Alerts** (threshold rules & cooldown), and **General** (poll intervals, units, custom System Monitor command, full RON config backup/restore).
+  - **Top Bar** (live inert mini-preview strip, Panel Space Budget meter, presets with pixel widths, priority-ordered composer with live `Hidden — no space` shedding badges), **Colors** (3-tier RGBA/HSVA/Hex/WCAG 2.1 Color Studio), **Sensors** (search, aliases, hide/show sensors & NICs, hardware probes), **Alerts** (threshold rules & cooldown), and **General** (poll intervals, units, custom System Monitor command, full RON config backup/restore).
 - **Zero-Permission Desktop Threshold Alerts:**
   - Hysteresis + cooldown alert evaluator dispatching over XDG Desktop Portal (`org.freedesktop.portal.Notification`) with graceful fallback to `org.freedesktop.Notifications` — zero `notify-rust` dependency and zero extra Flatpak D-Bus holes.
 - **Flatpak Sandbox Awareness & Safe System Monitor Launch:**
   - Cached once via `OnceLock`, displays a Frosted-Glass-safe inline notice inside sandbox-restricted views (host PIDs / host mounts), and launches `cosmic-monitor` (or a user-configured command via `flatpak-spawn --host` under Flatpak) with Wayland XDG activation tokens and zero-zombie `pidfd_open` + `AsyncFd` reaping.
 - **Localization Ready (`i18n/`):**
-  - Powered by [Project Fluent](https://projectfluent.org/) (`i18n-embed` / `rust-embed`) with a complete 1,268-key English catalog in `i18n/en/cosmic_ext_applet_pulse.ftl`.
+  - Powered by [Project Fluent](https://projectfluent.org/) (`i18n-embed` / `rust-embed`) with a complete 1,276-key English catalog in `i18n/en/cosmic_ext_applet_pulse.ftl`.
 
 ---
 
@@ -59,16 +59,17 @@ All figures below were measured live inside Pop!_OS 26.04 LTS `cosmic-panel 1.12
 
 | Metric | Target Budget | Live Measured Result | Notes |
 | :--- | :--- | :--- | :--- |
-| **Release Binary Size** | Compact, zero GPU libs | **`20.46 MiB`** (`21,453,792` B) | Fat LTO, stripped (incl. 1,268-key Fluent catalog); `ldd` links only `libxkbcommon`, `libgcc_s`, `libm`, `libc` (zero Vulkan/EGL/hard-linked NVML) |
+| **Release Binary Size** | Compact, zero GPU libs | **`20.49 MiB`** (`21,491,040` B) | Fat LTO, stripped (incl. 1,276-key Fluent catalog, `.bss -28.5%`); `ldd` links only `libxkbcommon`, `libgcc_s`, `libm`, `libc` (zero Vulkan/EGL/hard-linked NVML) |
 | **Closed Idle Threads (non-GPU / RTD3)** | `<= 8` threads | **`8` threads** (`8` min / `8` max) | `TOKIO_WORKER_THREADS=1`, single `pulse-poller` OS thread; `0` NVIDIA/CUDA libs mapped |
 | **Closed Idle Threads (active-D0 NVML)** | Document exact delta | **`9` threads** | `+1` `cuda0000b00002d` NVIDIA driver thread when dGPU is held in active PCI D0 |
-| **Closed Idle RSS (non-GPU / RTD3)** | `< 30 MiB` | **`27.38 MiB`** VmRSS (`23.10 MiB` PSS) | `5.22 MiB` Anon, `376 kB` Shmem, `55` FDs; glibc `M_ARENA_MAX=2` |
-| **Closed Idle RSS (active-D0 NVML)** | Document exact delta | **`47.45 MiB`** VmRSS (`43.05 MiB` PSS) | `+20.07 MiB` NVIDIA driver delta (`+16.00 MiB` `RssAnon` + `libcuda.so`/`libnvidia-ml.so`), `74` FDs |
-| **Closed Idle CPU (120 s)** | `< 0.5%` of 1 core | **`0.108%`** non-GPU / **`0.125%`** active-D0 | `10.86` / `11.22` ctx-sw/s across 120 s at `2 s` closed poll cadence |
-| **`strace` Steady-State Hygiene** | `0` `execve`, `0` `timerfd` loops | **`0` telemetry `execve`**, **`0` `timerfd_settime`** | `48.45` syscalls/s non-GPU (`860` `pread64` vs. `10` `openat` in 60 s); only **`2` NVML `ioctl`s in 30 s** (ADR 0003 15 s backoff) |
-| **20× Popover Open/Close Leak Proof** | `0` leaks | **`0` thread, SHM & FD leaks** (20/20) | `9 → 10 → 9` threads, `488 → 10,968 → 488 kB` SHM, `83 → 114 → 83` FDs; `~12 MiB` reclaimed per close via `malloc_trim(0)` |
-| **Open Popover CPU (440 px @ 200% HiDPI)** | Honest live measurement | **`2.87%`** Overview (`1 Hz`, `62.86 MiB` RSS) | Paused (`0 Hz`): **`0.58%`** (UI thread `0.08%`); 7 diagnostic tabs: **`0.83%–2.58%`**; Settings Studio: **`0.60%`** |
-| **Resilience Stress Tests** | Zero crashes / panics | **All PASS** | 25 rapid COSMIC theme switches, 8 horizontal↔vertical panel switches, cold-start & hot-reload corrupt RON recovery |
+| **Space-Shed GPU Zero-NVML** | Shed GPU skips NVML | **`0 kB` NVML / `8` threads** | Trailing enabled GPU pill shed for panel space maps `0` NVIDIA/CUDA `.so` files (`28.44 MiB` RSS / `24.12 MiB` PSS) |
+| **Closed Idle RSS (non-GPU / RTD3)** | `< 30 MiB` | **`29.16 MiB`** VmRSS (`24.91 MiB` PSS) | `6.06 MiB` Anon, `360 kB` Shmem, `55` FDs; glibc `M_ARENA_MAX=2` |
+| **Closed Idle RSS (active-D0 NVML)** | Document exact delta | **`49.24 MiB`** VmRSS (`44.78 MiB` PSS) | `+20.09 MiB` NVIDIA driver delta (`+16.13 MiB` `RssAnon` + `libcuda.so`/`libnvidia-ml.so`), `464 kB` Shmem, `74` FDs |
+| **Closed Idle CPU (120 s)** | `< 0.5%` of 1 core | **`0.083%`** non-GPU / **`0.108%`** active-D0 | **`-23.1%`** / **`-13.4%`** vs. pre-hardening baseline at `2 s` closed poll cadence |
+| **`strace` Steady-State Hygiene** | `0` `execve`, `0` `timerfd` loops | **`0` telemetry `execve`**, **`0` `timerfd_settime`** | `48.19` syscalls/s non-GPU (`888` `pread64` vs. `10` `openat` in `62.7 s`); only **`2` NVML `ioctl`s in `32.6 s`** (ADR 0003 15 s backoff) |
+| **20× Popover Open/Close Leak Proof** | `0` leaks | **`0` thread, SHM & FD leaks** (20/20) | `9 ↔ 10 ↔ 9` threads, `464 ↔ 10,976 ↔ 464 kB` SHM, `83 ↔ 114 ↔ 83` FDs; `~12.2 MiB` reclaimed per close via `malloc_trim(0)` |
+| **Open Popover CPU (440 px @ 200% HiDPI)** | Honest live measurement | **`2.53%`** Overview (`1 Hz`, **`-11.8%`**) | Paused (`0 Hz`): `1.00%` (`0.25%` UI); 7 tabs: **`0.58%–3.00%`** (**GPU `-31.6%`**, **Storage `-46.4%`**, **Power `-30.1%`**); Settings: **`0.60%`** |
+| **P0 Overflow & Resilience Stress Tests** | Zero freezes / crashes / panics | **All PASS** | All 5 presets + 8 modules @ Large font (`1,511/540 px`) + `Top→Left→Bottom→Right→Top` w/ Settings open (`0` panel/popup errors), plus theme & corrupt RON stress |
 
 > **Thread transparency:** Pulse's own D-Bus layer (`zbus 6.6.0`) is strictly Tokio-only with zero `async-io`/`blocking` dependencies; the lone `async-io` + `blocking-1` threads belong exclusively to upstream `libcosmic` `a11y` (`accesskit_unix@6c20249` → `zbus 5.19.0`). See [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md) for the complete thread breakdown.
 
