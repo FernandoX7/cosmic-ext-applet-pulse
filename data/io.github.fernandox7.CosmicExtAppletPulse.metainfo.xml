@@ -7,17 +7,140 @@
   <project_license>GPL-3.0-only</project_license>
   <name>Pulse</name>
   <summary>Hardware telemetry and sensor monitor for the COSMIC™ desktop</summary>
+  <summary xml:lang="de">Hardware-Telemetrie- und Sensormonitor für den COSMIC™-Desktop</summary>
+  <summary xml:lang="es">Monitor de telemetría de hardware y sensores para el escritorio COSMIC™</summary>
+  <summary xml:lang="fr">Moniteur de télémétrie matérielle et de capteurs pour le bureau COSMIC™</summary>
+  <summary xml:lang="it">Monitor di telemetria hardware e sensori per il desktop COSMIC™</summary>
+  <summary xml:lang="ja">COSMIC™ デスクトップ向けのハードウェアテレメトリおよびセンサーモニター</summary>
+  <summary xml:lang="ko">COSMIC™ 데스크톱용 하드웨어 텔레메트리 및 센서 모니터</summary>
+  <summary xml:lang="pl">Monitor telemetrii sprzętu i czujników dla środowiska COSMIC™</summary>
+  <summary xml:lang="pt-BR">Monitor de telemetria de hardware e sensores para o desktop COSMIC™</summary>
+  <summary xml:lang="ru">Монитор телеметрии оборудования и датчиков для рабочего стола COSMIC™</summary>
+  <summary xml:lang="zh-CN">适用于 COSMIC™ 桌面的硬件遥测与传感器监视器</summary>
   <description>
     <p>
       Pulse is a strictly read-only hardware telemetry and sensor monitor panel applet built natively for the COSMIC™ desktop. It delivers live system metrics directly in your top bar or dock and expands into a Frosted-Glass Bento dashboard without background telemetry subprocesses or elevated privileges.
     </p>
+    <p xml:lang="de">
+      Pulse ist ein streng schreibgeschütztes Panel-Applet für Hardware-Telemetrie und Sensorüberwachung, das nativ für den COSMIC™-Desktop entwickelt wurde. Es zeigt Live-Systemkennzahlen direkt in der oberen Leiste oder im Dock an und öffnet ein Frosted-Glass-Bento-Dashboard ohne Telemetrie-Unterprozesse oder erhöhte Rechte.
+    </p>
+    <p xml:lang="es">
+      Pulse es un applet de panel estrictamente de solo lectura para telemetría de hardware y sensores, diseñado de forma nativa para el escritorio COSMIC™. Muestra métricas del sistema en tiempo real en la barra superior o el dock y se despliega en un panel Bento de cristal esmerilado sin subprocesos de telemetría ni privilegios elevados.
+    </p>
+    <p xml:lang="fr">
+      Pulse est une applet de panneau strictement en lecture seule dédiée à la télémétrie matérielle et aux capteurs, conçue nativement pour le bureau COSMIC™. Elle affiche les métriques système en direct dans la barre supérieure ou le dock et s’ouvre sur un tableau de bord Bento en verre dépoli, sans sous-processus de télémétrie ni privilèges élevés.
+    </p>
+    <p xml:lang="it">
+      Pulse è un’applet di pannello rigorosamente in sola lettura per la telemetria hardware e i sensori, realizzata nativamente per il desktop COSMIC™. Mostra le metriche di sistema in tempo reale nella barra superiore o nel dock e si espande in una dashboard Bento in vetro satinato senza sottoprocessi di telemetria né privilegi elevati.
+    </p>
+    <p xml:lang="ja">
+      Pulse は COSMIC™ デスクトップ向けにネイティブ設計された、完全読み取り専用のハードウェアテレメトリおよびセンサーモニター用パネルアプレットです。トップバーやドックにリアルタイムのシステム指標を表示し、テレメトリ用サブプロセスや管理者権限を使わずにすりガラス調の Bento ダッシュボードを展開します。
+    </p>
+    <p xml:lang="ko">
+      Pulse는 COSMIC™ 데스크톱용으로 네이티브 제작된 완전 읽기 전용 하드웨어 텔레메트리 및 센서 모니터 패널 애플릿입니다. 상단 바나 독에 실시간 시스템 지표를 표시하며, 백그라운드 텔레메트리 하위 프로세스나 관리자 권한 없이 반투명 글래스 Bento 대시보드로 확장됩니다.
+    </p>
+    <p xml:lang="pl">
+      Pulse to natywny aplet panelu wyłącznie do odczytu dla środowiska COSMIC™, służący do monitorowania telemetrii sprzętu i czujników. Wyświetla bieżące metryki systemu bezpośrednio na górnym pasku lub w doku i rozwija się w panel Bento ze szkłem matowym bez podprocesów telemetrycznych ani podwyższonych uprawnień.
+    </p>
+    <p xml:lang="pt-BR">
+      Pulse é um applet de painel estritamente somente leitura para telemetria de hardware e monitoramento de sensores, desenvolvido nativamente para o desktop COSMIC™. Ele exibe métricas do sistema em tempo real na barra superior ou no dock e se expande em um painel Bento de vidro fosco sem subprocessos de telemetria nem privilégios elevados.
+    </p>
+    <p xml:lang="ru">
+      Pulse — это нативный апплет панели для рабочего стола COSMIC™ с доступом строго только на чтение для мониторинга телеметрии оборудования и датчиков. Он отображает показатели системы в реальном времени на верхней панели или в доке и раскрывается в панель Bento из матового стекла без фоновых подпроцессов телеметрии и повышенных привилегий.
+    </p>
+    <p xml:lang="zh-CN">
+      Pulse 是专为 COSMIC™ 桌面原生打造的严格只读硬件遥测与传感器监视面板小程序。它可直接在顶栏或程序坞中实时显示系统指标，并展开为磨砂玻璃 Bento 仪表板，全程无需后台遥测子进程或提权。
+    </p>
     <ul>
       <li>Zero-wobble top-bar pills supporting both horizontal and vertical COSMIC panels</li>
+      <li xml:lang="de">Ruckelfreie Top-Bar-Kacheln für horizontale und vertikale COSMIC-Panels</li>
+      <li xml:lang="es">Indicadores de barra superior sin saltos compatibles con paneles COSMIC horizontales y verticales</li>
+      <li xml:lang="fr">Pastilles de barre supérieure stables compatibles avec les panneaux COSMIC horizontaux et verticaux</li>
+      <li xml:lang="it">Indicatori stabili nella barra superiore per pannelli COSMIC orizzontali e verticali</li>
+      <li xml:lang="ja">水平・垂直の COSMIC パネルに対応するブレのないトップバー表示</li>
+      <li xml:lang="ko">가로 및 세로 COSMIC 패널을 모두 지원하는 흔들림 없는 상단 바 표시기</li>
+      <li xml:lang="pl">Stabilne wskaźniki górnego paska obsługujące poziome i pionowe panele COSMIC</li>
+      <li xml:lang="pt-BR">Indicadores estáveis na barra superior compatíveis com painéis COSMIC horizontais e verticais</li>
+      <li xml:lang="ru">Стабильные индикаторы верхней панели с поддержкой горизонтальных и вертикальных панелей COSMIC</li>
+      <li xml:lang="zh-CN">防抖动顶栏指示器，全面支持横向与纵向 COSMIC 面板</li>
       <li>Frosted-Glass Bento overview with live CPU, GPU, thermal, fan, memory, and storage cards</li>
+      <li xml:lang="de">Frosted-Glass-Bento-Überblick mit Live-Karten für CPU, GPU, Temperaturen, Lüfter, Arbeitsspeicher und Datenträger</li>
+      <li xml:lang="es">Resumen Bento de cristal esmerilado con tarjetas en vivo de CPU, GPU, temperaturas, ventiladores, memoria y almacenamiento</li>
+      <li xml:lang="fr">Aperçu Bento en verre dépoli avec cartes en direct pour CPU, GPU, températures, ventilateurs, mémoire et stockage</li>
+      <li xml:lang="it">Riepilogo Bento in vetro satinato con schede in tempo reale per CPU, GPU, temperature, ventole, memoria e dischi</li>
+      <li xml:lang="ja">CPU・GPU・温度・ファン・メモリ・ストレージのライブカードを備えたすりガラス調 Bento 概要</li>
+      <li xml:lang="ko">실시간 CPU, GPU, 온도, 팬, 메모리 및 저장소 카드를 제공하는 반투명 글래스 Bento 개요</li>
+      <li xml:lang="pl">Przegląd Bento ze szkłem matowym i kartami na żywo dla CPU, GPU, temperatur, wentylatorów, pamięci i pamięci masowej</li>
+      <li xml:lang="pt-BR">Resumo Bento de vidro fosco com cartões ao vivo de CPU, GPU, temperaturas, ventoinhas, memória e armazenamento</li>
+      <li xml:lang="ru">Обзор Bento из матового стекла с живыми карточками ЦП, ГП, температур, вентиляторов, памяти и накопителей</li>
+      <li xml:lang="zh-CN">磨砂玻璃 Bento 概览，提供 CPU、GPU、温度、风扇、内存与存储实时卡片</li>
       <li>Seven diagnostic tabs covering CPU, GPU, Sensors, Storage, Memory, Network, and Power</li>
+      <li xml:lang="de">Sieben Diagnose-Reiter für CPU, GPU, Sensoren, Datenträger, Arbeitsspeicher, Netzwerk und Stromversorgung</li>
+      <li xml:lang="es">Siete pestañas de diagnóstico para CPU, GPU, Sensores, Almacenamiento, Memoria, Red y Energía</li>
+      <li xml:lang="fr">Sept onglets de diagnostic couvrant CPU, GPU, Capteurs, Stockage, Mémoire, Réseau et Énergie</li>
+      <li xml:lang="it">Sette schede diagnostiche dedicate a CPU, GPU, Sensori, Dischi, Memoria, Rete ed Energia</li>
+      <li xml:lang="ja">CPU・GPU・センサー・ストレージ・メモリ・ネットワーク・電源の 7 つの診断タブ</li>
+      <li xml:lang="ko">CPU, GPU, 센서, 저장소, 메모리, 네트워크 및 전원을 다루는 7개의 진단 탭</li>
+      <li xml:lang="pl">Siedem kart diagnostycznych obejmujących CPU, GPU, Czujniki, Pamięć masową, Pamięć, Sieć i Zasilanie</li>
+      <li xml:lang="pt-BR">Sete abas de diagnóstico cobrindo CPU, GPU, Sensores, Armazenamento, Memória, Rede e Energia</li>
+      <li xml:lang="ru">Семь диагностических вкладок: ЦП, ГП, Датчики, Накопители, Память, Сеть и Питание</li>
+      <li xml:lang="zh-CN">七大诊断标签页，涵盖 CPU、GPU、传感器、存储、内存、网络与电源</li>
       <li>Inline Settings and Customization Studio with 13 palettes and WCAG 2.1 contrast auditing</li>
+      <li xml:lang="de">Integrierte Einstellungen und Anpassungsstudio mit 13 Farbpaletten und WCAG-2.1-Kontrastprüfung</li>
+      <li xml:lang="es">Ajustes integrados y Estudio de personalización con 13 paletas y verificación de contraste WCAG 2.1</li>
+      <li xml:lang="fr">Paramètres intégrés et Studio de personnalisation avec 13 palettes et contrôle de contraste WCAG 2.1</li>
+      <li xml:lang="it">Impostazioni integrate e Studio di personalizzazione con 13 palette e verifica del contrasto WCAG 2.1</li>
+      <li xml:lang="ja">13 種類のパレットと WCAG 2.1 コントラスト検証を備えた内蔵設定・カスタマイズスタジオ</li>
+      <li xml:lang="ko">13개 색상 팔레트와 WCAG 2.1 명암비 검증을 갖춘 내장 설정 및 사용자 지정 스튜디오</li>
+      <li xml:lang="pl">Wbudowane ustawienia i studio personalizacji z 13 paletami oraz kontrolą kontrastu WCAG 2.1</li>
+      <li xml:lang="pt-BR">Configurações integradas e Estúdio de personalização com 13 paletas e auditoria de contraste WCAG 2.1</li>
+      <li xml:lang="ru">Встроенные настройки и студия оформления с 13 палитрами и проверкой контрастности WCAG 2.1</li>
+      <li xml:lang="zh-CN">内置设置与自定义工作室，提供 13 套配色方案及 WCAG 2.1 对比度审查</li>
       <li>RTD3-safe NVIDIA NVML monitoring, UDisks2 SMART health, and XDG Portal threshold alerts</li>
+      <li xml:lang="de">RTD3-sichere NVIDIA-NVML-Überwachung, UDisks2-SMART-Zustand und XDG-Portal-Schwellenwertwarnungen</li>
+      <li xml:lang="es">Monitorización NVIDIA NVML segura para RTD3, estado SMART mediante UDisks2 y alertas de umbral por XDG Portal</li>
+      <li xml:lang="fr">Surveillance NVIDIA NVML compatible RTD3, état SMART UDisks2 et alertes de seuil via XDG Portal</li>
+      <li xml:lang="it">Monitoraggio NVIDIA NVML sicuro per RTD3, stato SMART UDisks2 e avvisi di soglia tramite XDG Portal</li>
+      <li xml:lang="ja">RTD3 対応の NVIDIA NVML 監視、UDisks2 SMART 健全性診断、XDG Portal しきい値通知</li>
+      <li xml:lang="ko">RTD3 안전 NVIDIA NVML 모니터링, UDisks2 SMART 상태 진단 및 XDG Portal 임계값 알림</li>
+      <li xml:lang="pl">Bezpieczny dla RTD3 monitoring NVIDIA NVML, diagnostyka SMART UDisks2 oraz alerty progowe XDG Portal</li>
+      <li xml:lang="pt-BR">Monitoramento NVIDIA NVML seguro para RTD3, saúde SMART via UDisks2 e alertas de limite pelo XDG Portal</li>
+      <li xml:lang="ru">Безопасный для RTD3 мониторинг NVIDIA NVML, диагностика SMART через UDisks2 и пороговые уведомления XDG Portal</li>
+      <li xml:lang="zh-CN">兼容 RTD3 休眠的 NVIDIA NVML 监测、UDisks2 SMART 健康状态与 XDG Portal 阈值告警</li>
     </ul>
+    <p>
+      Pulse is an independent community project and is not affiliated with or endorsed by System76, Inc. The Flatpak package preserves least-privilege sandbox isolation without host filesystem access (--filesystem=host); full host process and mount inspection is available through System Monitor or the native .deb package.
+    </p>
+    <p xml:lang="de">
+      Pulse ist ein unabhängiges Community-Projekt und steht in keiner Verbindung zu System76, Inc. und wird nicht von System76, Inc. unterstützt. Das Flatpak-Paket wahrt eine Sandbox-Isolation nach dem Prinzip der geringsten Rechte ohne Zugriff auf das Host-Dateisystem (--filesystem=host); vollständige Einsicht in Host-Prozesse und Einhängepunkte bietet der Systemmonitor oder das native .deb-Paket.
+    </p>
+    <p xml:lang="es">
+      Pulse es un proyecto comunitario independiente y no está afiliado ni respaldado por System76, Inc. El paquete Flatpak mantiene un aislamiento de privilegios mínimos sin acceso al sistema de archivos del anfitrión (--filesystem=host); la inspección completa de procesos y montajes del equipo está disponible mediante el Monitor del sistema o el paquete .deb nativo.
+    </p>
+    <p xml:lang="fr">
+      Pulse est un projet communautaire indépendant qui n’est ni affilié à ni approuvé par System76, Inc. Le paquet Flatpak conserve une isolation en bac à sable à privilèges minimaux sans accès au système de fichiers de l’hôte (--filesystem=host) ; l’inspection complète des processus et montages de l’hôte est disponible via le Moniteur système ou le paquet .deb natif.
+    </p>
+    <p xml:lang="it">
+      Pulse è un progetto comunitario indipendente e non è affiliato né approvato da System76, Inc. Il pacchetto Flatpak mantiene un isolamento sandbox con privilegi minimi senza accesso al filesystem dell’host (--filesystem=host); l’ispezione completa dei processi e dei punti di mount dell’host è disponibile tramite il Monitor di sistema o il pacchetto .deb nativo.
+    </p>
+    <p xml:lang="ja">
+      Pulse は独立したコミュニティプロジェクトであり、System76, Inc. との提携や公認はありません。Flatpak 版はホストファイルシステムへのアクセス（--filesystem=host）を持たない最小権限のサンドボックス隔離を維持しており、ホスト全体のプロセスやマウントの確認はシステムモニターまたはネイティブの .deb パッケージで利用できます。
+    </p>
+    <p xml:lang="ko">
+      Pulse는 독립적인 커뮤니티 프로젝트이며 System76, Inc.와 제휴하거나 공식 보증을 받지 않았습니다. Flatpak 패키지는 호스트 파일 시스템 접근(--filesystem=host) 없이 최소 권한 샌드박스 격리를 유지하며, 전체 호스트 프로세스 및 마운트 검사는 시스템 모니터 또는 네이티브 .deb 패키지에서 이용할 수 있습니다.
+    </p>
+    <p xml:lang="pl">
+      Pulse jest niezależnym projektem społecznościowym i nie jest powiązany ani wspierany przez System76, Inc. Pakiet Flatpak zachowuje izolację piaskownicy o minimalnych uprawnieniach bez dostępu do systemu plików hosta (--filesystem=host); pełny wgląd w procesy i punkty montowania hosta zapewnia Monitor systemu lub natywny pakiet .deb.
+    </p>
+    <p xml:lang="pt-BR">
+      Pulse é um projeto comunitário independente e não é afiliado nem endossado pela System76, Inc. O pacote Flatpak mantém isolamento de sandbox com privilégios mínimos sem acesso ao sistema de arquivos do host (--filesystem=host); a inspeção completa de processos e montagens do host está disponível pelo Monitor do sistema ou pelo pacote .deb nativo.
+    </p>
+    <p xml:lang="ru">
+      Pulse — независимый проект сообщества, не связанный с System76, Inc. и не одобренный ею. Пакет Flatpak сохраняет изоляцию песочницы с минимальными привилегиями без доступа к файловой системе хоста (--filesystem=host); полный просмотр процессов и точек монтирования хоста доступен через Системный монитор или нативный пакет .deb.
+    </p>
+    <p xml:lang="zh-CN">
+      Pulse 是一个独立的社区项目，与 System76, Inc. 无关，也未获得其背书。Flatpak 版本遵循最小权限原则，不请求宿主机文件系统访问权限（--filesystem=host）；如需查看完整的宿主机进程与挂载点信息，可使用系统监视器或原生 .deb 包。
+    </p>
   </description>
   <launchable type="desktop-id">io.github.fernandox7.CosmicExtAppletPulse.desktop</launchable>
   <provides>
@@ -45,14 +168,23 @@
   <url type="homepage">https://github.com/FernandoX7/cosmic-ext-applet-pulse</url>
   <url type="bugtracker">https://github.com/FernandoX7/cosmic-ext-applet-pulse/issues</url>
   <url type="vcs-browser">https://github.com/FernandoX7/cosmic-ext-applet-pulse</url>
+  <url type="contribute">https://github.com/FernandoX7/cosmic-ext-applet-pulse/blob/main/CONTRIBUTING.md</url>
+  <url type="translate">https://github.com/FernandoX7/cosmic-ext-applet-pulse/tree/main/i18n</url>
   <branding>
     <color type="primary" scheme_preference="light">#48b9c7</color>
     <color type="primary" scheme_preference="dark">#1b3043</color>
   </branding>
+  <requires>
+    <display_length compare="ge">360</display_length>
+  </requires>
   <recommends>
-    <control>pointing</control>
-    <control>keyboard</control>
+    <display_length compare="ge">768</display_length>
   </recommends>
+  <supports>
+    <control>keyboard</control>
+    <control>pointing</control>
+    <control>touch</control>
+  </supports>
   <content_rating type="oars-1.1" />
   <screenshots>
     <screenshot type="default">
@@ -73,13 +205,15 @@
     </screenshot>
   </screenshots>
   <releases>
-    <release version="0.1.0" date="2026-12-09">
+    <release version="0.1.0" date="2026-12-10">
       <description>
         <p>Initial release of Pulse for the COSMIC™ desktop.</p>
         <ul>
           <li>Zero-wobble top-bar telemetry pills with horizontal and vertical panel support</li>
           <li>Frosted-Glass Bento overview with live CPU, GPU, thermal, fan, memory, and storage cards</li>
           <li>Seven diagnostic tabs covering CPU, GPU, Sensors, Storage, Memory, Network, and Power</li>
+          <li>Cross-device DeviceCapabilities adaptation across desktops, laptops, fanless systems, and multi-GPU workstations</li>
+          <li>Complete 11-locale support (14,289 Fluent keys) with automatic COSMIC desktop locale negotiation</li>
           <li>Inline Settings and Customization Studio with 3-tier RGBA and WCAG 2.1 theming</li>
           <li>Strictly read-only telemetry with RTD3-safe NVIDIA NVML support and XDG Portal alerts</li>
         </ul>
