@@ -12,7 +12,7 @@ pub(crate) mod tab_power;
 pub(crate) mod tab_sensors;
 pub(crate) mod tab_storage;
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::time::Instant;
 
 use cosmic::iced::widget::scrollable::{Direction, Scrollbar};
@@ -21,14 +21,14 @@ use cosmic::iced::{Alignment, Background, Border, Color, Length, Padding};
 use cosmic::{Element, font, theme, widget};
 use pulse_config::{
     ColorResolver, ColorSpec, FanSensorPillConfig, FanSensorTarget, MetricThresholdInput, ModuleId,
-    PresetSwatch, PulseConfig, ResolvedModuleColors, Rgba8, ThemeContext, TopBarItem,
+    PresetSwatch, PulseConfig, ResolvedModuleColors, Rgba8, TabId, ThemeContext, TopBarItem,
 };
 use pulse_telemetry::{HistoryPoint, NetworkInterfaceSnapshot, SystemSnapshot};
 
 use crate::applet::Message;
 use crate::fl;
 use crate::icons::PulseIcon;
-use crate::widgets::charts::TabChartCaches;
+use crate::widgets::charts::{TabCacheInputs, TabChartCaches, TabInvalidation};
 use crate::widgets::{
     bento_card, bento_card_header, bento_card_with_accent, muted_caption, rgba8_to_color,
 };
@@ -38,6 +38,10 @@ pub(crate) const TAB_SCROLL_MAX_HEIGHT: f32 = 500.0;
 
 /// Maximum per-disk / per-NIC rolling throughput samples retained while the popover is open.
 pub(crate) const TAB_DEVICE_HISTORY_CAPACITY: usize = 60;
+
+/// Device-count threshold above which `TabUiState::record_snapshot` switches from
+/// zero-allocation linear key checks to a borrowed `HashSet<&str>` to avoid O(N²) pruning.
+const LINEAR_RETAIN_THRESHOLD: usize = 16;
 
 /// Selectable time-series window for CPU and Memory detail tab area sparklines.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -112,52 +116,79 @@ impl TabUiState {
     /// Appends per-disk and per-NIC throughput samples from `snap` into bounded 60-sample
     /// rolling queues and captures per-NIC session byte baselines (call only while popover is
     /// open and unpaused).
+    ///
+    /// Steady-state ticks perform zero `String` key clones because existing map entries are
+    /// updated via `&str` lookup (`get_mut`) rather than `.entry(name.clone())`.
     pub(crate) fn record_snapshot(&mut self, snap: &SystemSnapshot) {
         if !snap.storage.disks.is_empty() {
             for disk in &snap.storage.disks {
                 let read = sanitize_rate(disk.read_bytes_per_sec);
                 let write = sanitize_rate(disk.write_bytes_per_sec);
-                let q = self
-                    .disk_histories
-                    .entry(disk.name.clone())
-                    .or_insert_with(|| VecDeque::with_capacity(TAB_DEVICE_HISTORY_CAPACITY));
-                if q.len() >= TAB_DEVICE_HISTORY_CAPACITY {
-                    let _ = q.pop_front();
+                if let Some(q) = self.disk_histories.get_mut(disk.name.as_str()) {
+                    push_bounded_rate(q, read, write);
+                } else {
+                    let mut q = VecDeque::with_capacity(TAB_DEVICE_HISTORY_CAPACITY);
+                    q.push_back((read, write));
+                    self.disk_histories.insert(disk.name.clone(), q);
                 }
-                q.push_back((read, write));
             }
-            self.disk_histories
-                .retain(|name, _| snap.storage.disks.iter().any(|d| d.name == *name));
+            if self.disk_histories.len() <= LINEAR_RETAIN_THRESHOLD
+                && snap.storage.disks.len() <= LINEAR_RETAIN_THRESHOLD
+            {
+                self.disk_histories
+                    .retain(|name, _| snap.storage.disks.iter().any(|d| d.name == *name));
+            } else {
+                let live_disks: HashSet<&str> =
+                    snap.storage.disks.iter().map(|d| d.name.as_str()).collect();
+                self.disk_histories
+                    .retain(|name, _| live_disks.contains(name.as_str()));
+            }
         }
 
         if !snap.network.interfaces.is_empty() {
             for nic in &snap.network.interfaces {
                 let rx = sanitize_rate(nic.rx_bytes_per_sec);
                 let tx = sanitize_rate(nic.tx_bytes_per_sec);
-                let q = self
-                    .nic_histories
-                    .entry(nic.name.clone())
-                    .or_insert_with(|| VecDeque::with_capacity(TAB_DEVICE_HISTORY_CAPACITY));
-                if q.len() >= TAB_DEVICE_HISTORY_CAPACITY {
-                    let _ = q.pop_front();
+                if let Some(q) = self.nic_histories.get_mut(nic.name.as_str()) {
+                    push_bounded_rate(q, rx, tx);
+                } else {
+                    let mut q = VecDeque::with_capacity(TAB_DEVICE_HISTORY_CAPACITY);
+                    q.push_back((rx, tx));
+                    self.nic_histories.insert(nic.name.clone(), q);
                 }
-                q.push_back((rx, tx));
 
-                let baseline = self
-                    .nic_session_baselines
-                    .entry(nic.name.clone())
-                    .or_insert((nic.rx_bytes_total, nic.tx_bytes_total));
-                if nic.rx_bytes_total < baseline.0 {
-                    baseline.0 = nic.rx_bytes_total;
-                }
-                if nic.tx_bytes_total < baseline.1 {
-                    baseline.1 = nic.tx_bytes_total;
+                if let Some(baseline) = self.nic_session_baselines.get_mut(nic.name.as_str()) {
+                    if nic.rx_bytes_total < baseline.0 {
+                        baseline.0 = nic.rx_bytes_total;
+                    }
+                    if nic.tx_bytes_total < baseline.1 {
+                        baseline.1 = nic.tx_bytes_total;
+                    }
+                } else {
+                    self.nic_session_baselines
+                        .insert(nic.name.clone(), (nic.rx_bytes_total, nic.tx_bytes_total));
                 }
             }
-            self.nic_histories
-                .retain(|name, _| snap.network.interfaces.iter().any(|n| n.name == *name));
-            self.nic_session_baselines
-                .retain(|name, _| snap.network.interfaces.iter().any(|n| n.name == *name));
+            if self.nic_histories.len() <= LINEAR_RETAIN_THRESHOLD
+                && self.nic_session_baselines.len() <= LINEAR_RETAIN_THRESHOLD
+                && snap.network.interfaces.len() <= LINEAR_RETAIN_THRESHOLD
+            {
+                self.nic_histories
+                    .retain(|name, _| snap.network.interfaces.iter().any(|n| n.name == *name));
+                self.nic_session_baselines
+                    .retain(|name, _| snap.network.interfaces.iter().any(|n| n.name == *name));
+            } else {
+                let live_nics: HashSet<&str> = snap
+                    .network
+                    .interfaces
+                    .iter()
+                    .map(|n| n.name.as_str())
+                    .collect();
+                self.nic_histories
+                    .retain(|name, _| live_nics.contains(name.as_str()));
+                self.nic_session_baselines
+                    .retain(|name, _| live_nics.contains(name.as_str()));
+            }
         }
     }
 
@@ -172,6 +203,36 @@ impl TabUiState {
                     nic.tx_bytes_total.saturating_sub(base_tx),
                 )
             })
+    }
+
+    /// Selectively invalidates ONLY the mutated `canvas::Cache` slots belonging to `active_tab`,
+    /// keeping unchanged charts and inactive tabs cached across 1 Hz ticks.
+    #[allow(dead_code)]
+    pub(crate) fn invalidate_caches_for_active_tab(
+        &mut self,
+        active_tab: TabId,
+        snap: &SystemSnapshot,
+        history_60s: &[HistoryPoint],
+        history_300s: &[HistoryPoint],
+        config: Option<&PulseConfig>,
+        generation: u64,
+    ) -> TabInvalidation {
+        let inputs = TabCacheInputs {
+            cpu_history_range: self.cpu_history_range,
+            memory_history_range: self.memory_history_range,
+            selected_gpu_key: self.selected_gpu_key.as_deref(),
+            disk_histories: &self.disk_histories,
+            nic_histories: &self.nic_histories,
+            config,
+        };
+        self.caches.invalidate_for_active_tab(
+            active_tab,
+            snap,
+            history_60s,
+            history_300s,
+            inputs,
+            generation,
+        )
     }
 
     /// Drops all transient per-device rolling histories, session baselines, and canvas caches
@@ -334,9 +395,19 @@ pub(crate) fn section_header(
 
 /// Renders a two-column key-value telemetry row with muted left label and monospace right readout.
 #[allow(dead_code)]
+#[inline]
 pub(crate) fn kv_row<'a>(
     label: impl Into<String>,
     value: impl Into<String>,
+    secondary_color: Rgba8,
+    primary_color: Rgba8,
+) -> Element<'a, Message> {
+    kv_row_concrete(label.into(), value.into(), secondary_color, primary_color)
+}
+
+fn kv_row_concrete<'a>(
+    label: String,
+    value: String,
     secondary_color: Rgba8,
     primary_color: Rgba8,
 ) -> Element<'a, Message> {
@@ -345,23 +416,28 @@ pub(crate) fn kv_row<'a>(
         .spacing(8)
         .width(Length::Fill)
         .push(
-            widget::text::caption(label.into())
+            widget::text::caption(label)
                 .size(11.0)
                 .class(theme::Text::Color(rgba8_to_color(secondary_color))),
         )
         .push(widget::space::horizontal().width(Length::Fill))
-        .push(mono_text(value, 11.5, primary_color))
+        .push(mono_text_concrete(value, 11.5, primary_color))
         .into()
 }
 
 /// Renders single-line tabular monospace text colored with `color`.
 #[allow(dead_code)]
+#[inline]
 pub(crate) fn mono_text<'a>(
     text: impl Into<String>,
     size: f32,
     color: Rgba8,
 ) -> Element<'a, Message> {
-    widget::text::caption(text.into())
+    mono_text_concrete(text.into(), size, color)
+}
+
+fn mono_text_concrete<'a>(text: String, size: f32, color: Rgba8) -> Element<'a, Message> {
+    widget::text::caption(text)
         .size(size)
         .font(font::mono())
         .wrapping(Wrapping::None)
@@ -408,36 +484,38 @@ pub(crate) fn history_range_toggle<'a>(
 
     widget::container(row)
         .padding(Padding::from(1))
-        .class(theme::Container::custom(|theme| {
-            let cosmic = theme.cosmic();
-            let bg_layer = cosmic.background(theme.transparent);
-            let base = Color::from(bg_layer.component.base);
-            let fill = if theme.transparent {
-                Color {
-                    a: base.a.min(0.42),
-                    ..base
-                }
-            } else {
-                base.scale_alpha(0.65)
-            };
-            let border = if cosmic.is_high_contrast {
-                Color::from(bg_layer.divider)
-            } else {
-                Color::from(bg_layer.divider).scale_alpha(0.45)
-            };
-            cosmic::iced::widget::container::Style {
-                background: Some(Background::Color(fill)),
-                text_color: Some(bg_layer.on.into()),
-                border: Border {
-                    color: border,
-                    width: 1.0,
-                    radius: cosmic.corner_radii.radius_xs.into(),
-                },
-                snap: true,
-                ..Default::default()
-            }
-        }))
+        .class(theme::Container::custom(history_toggle_container_style))
         .into()
+}
+
+fn history_toggle_container_style(theme: &cosmic::Theme) -> cosmic::iced::widget::container::Style {
+    let cosmic = theme.cosmic();
+    let bg_layer = cosmic.background(theme.transparent);
+    let base = Color::from(bg_layer.component.base);
+    let fill = if theme.transparent {
+        Color {
+            a: base.a.min(0.42),
+            ..base
+        }
+    } else {
+        base.scale_alpha(0.65)
+    };
+    let border = if cosmic.is_high_contrast {
+        Color::from(bg_layer.divider)
+    } else {
+        Color::from(bg_layer.divider).scale_alpha(0.45)
+    };
+    cosmic::iced::widget::container::Style {
+        background: Some(Background::Color(fill)),
+        text_color: Some(bg_layer.on.into()),
+        border: Border {
+            color: border,
+            width: 1.0,
+            radius: cosmic.corner_radii.radius_xs.into(),
+        },
+        snap: true,
+        ..Default::default()
+    }
 }
 
 /// Renders a compact accessible toggle or selector pill button (e.g. GPU picker, NIC filter,
@@ -569,6 +647,14 @@ pub(crate) fn truncate_ellipsis(text: &str, max_chars: usize) -> String {
     out
 }
 
+#[inline]
+fn push_bounded_rate(q: &mut VecDeque<(f64, f64)>, a: f64, b: f64) {
+    if q.len() >= TAB_DEVICE_HISTORY_CAPACITY {
+        let _ = q.pop_front();
+    }
+    q.push_back((a, b));
+}
+
 fn sanitize_rate(bytes_per_sec: f64) -> f64 {
     if bytes_per_sec.is_finite() && bytes_per_sec > 0.0 {
         bytes_per_sec
@@ -577,66 +663,121 @@ fn sanitize_rate(bytes_per_sec: f64) -> f64 {
     }
 }
 
-fn pill_button_class(active: bool) -> theme::Button {
-    let make_style = move |focused: bool, theme: &cosmic::Theme, hovered: bool, pressed: bool| {
-        let cosmic = theme.cosmic();
-        let bg_layer = cosmic.background(theme.transparent);
-        let comp = &bg_layer.component;
+#[derive(Clone, Copy)]
+enum PillPressState {
+    Normal,
+    Hovered,
+    Pressed,
+}
 
-        let mut s = widget::button::Style::new();
-        s.border_radius = cosmic.corner_radii.radius_xs.into();
+fn pill_button_style(
+    active: bool,
+    focused: bool,
+    theme: &cosmic::Theme,
+    press_state: PillPressState,
+) -> widget::button::Style {
+    let cosmic = theme.cosmic();
+    let bg_layer = cosmic.background(theme.transparent);
+    let comp = &bg_layer.component;
+    let hovered = matches!(
+        press_state,
+        PillPressState::Hovered | PillPressState::Pressed
+    );
+    let pressed = matches!(press_state, PillPressState::Pressed);
 
-        if active {
-            s.background = Some(Background::Color(cosmic.accent.base.into()));
-            s.text_color = Some(cosmic.accent.on.into());
-            s.icon_color = Some(cosmic.accent.on.into());
-            s.border_width = if focused { 1.5 } else { 1.0 };
-            s.border_color = if focused {
-                Color::from(cosmic.accent.on)
-            } else {
-                Color::from(cosmic.accent.base)
-            };
+    let mut s = widget::button::Style::new();
+    s.border_radius = cosmic.corner_radii.radius_xs.into();
+
+    if active {
+        s.background = Some(Background::Color(cosmic.accent.base.into()));
+        s.text_color = Some(cosmic.accent.on.into());
+        s.icon_color = Some(cosmic.accent.on.into());
+        s.border_width = if focused { 1.5 } else { 1.0 };
+        s.border_color = if focused {
+            Color::from(cosmic.accent.on)
         } else {
-            let fill = if pressed {
-                Color::from(comp.pressed)
-            } else if hovered {
-                Color::from(comp.hover)
-            } else if theme.transparent {
-                let base = Color::from(comp.base);
-                Color {
-                    a: base.a.min(0.48),
-                    ..base
-                }
-            } else {
-                Color::from(comp.base).scale_alpha(0.75)
-            };
-            let border = if focused {
-                Color::from(cosmic.accent.base)
-            } else if cosmic.is_high_contrast {
-                Color::from(bg_layer.divider)
-            } else {
-                Color::from(bg_layer.divider).scale_alpha(if hovered { 0.80 } else { 0.45 })
-            };
-            s.background = Some(Background::Color(fill));
-            s.text_color = Some(comp.on.into());
-            s.icon_color = Some(comp.on.into());
-            s.border_width = if focused { 1.5 } else { 1.0 };
-            s.border_color = border;
-        }
-        s
-    };
-
-    theme::Button::Custom {
-        active: Box::new(move |focused, theme| make_style(focused, theme, false, false)),
-        disabled: Box::new(move |theme| {
-            let mut style = make_style(false, theme, false, false);
-            if let Some(c) = style.text_color {
-                style.text_color = Some(c.scale_alpha(0.50));
+            Color::from(cosmic.accent.base)
+        };
+    } else {
+        let fill = if pressed {
+            Color::from(comp.pressed)
+        } else if hovered {
+            Color::from(comp.hover)
+        } else if theme.transparent {
+            let base = Color::from(comp.base);
+            Color {
+                a: base.a.min(0.48),
+                ..base
             }
-            style
-        }),
-        hovered: Box::new(move |focused, theme| make_style(focused, theme, true, false)),
-        pressed: Box::new(move |focused, theme| make_style(focused, theme, true, true)),
+        } else {
+            Color::from(comp.base).scale_alpha(0.75)
+        };
+        let border = if focused {
+            Color::from(cosmic.accent.base)
+        } else if cosmic.is_high_contrast {
+            Color::from(bg_layer.divider)
+        } else {
+            Color::from(bg_layer.divider).scale_alpha(if hovered { 0.80 } else { 0.45 })
+        };
+        s.background = Some(Background::Color(fill));
+        s.text_color = Some(comp.on.into());
+        s.icon_color = Some(comp.on.into());
+        s.border_width = if focused { 1.5 } else { 1.0 };
+        s.border_color = border;
+    }
+    s
+}
+
+fn pill_button_disabled_style(active: bool, theme: &cosmic::Theme) -> widget::button::Style {
+    let mut style = pill_button_style(active, false, theme, PillPressState::Normal);
+    if let Some(c) = style.text_color {
+        style.text_color = Some(c.scale_alpha(0.50));
+    }
+    style
+}
+
+fn pill_active_normal(focused: bool, theme: &cosmic::Theme) -> widget::button::Style {
+    pill_button_style(true, focused, theme, PillPressState::Normal)
+}
+fn pill_active_disabled(theme: &cosmic::Theme) -> widget::button::Style {
+    pill_button_disabled_style(true, theme)
+}
+fn pill_active_hovered(focused: bool, theme: &cosmic::Theme) -> widget::button::Style {
+    pill_button_style(true, focused, theme, PillPressState::Hovered)
+}
+fn pill_active_pressed(focused: bool, theme: &cosmic::Theme) -> widget::button::Style {
+    pill_button_style(true, focused, theme, PillPressState::Pressed)
+}
+
+fn pill_inactive_normal(focused: bool, theme: &cosmic::Theme) -> widget::button::Style {
+    pill_button_style(false, focused, theme, PillPressState::Normal)
+}
+fn pill_inactive_disabled(theme: &cosmic::Theme) -> widget::button::Style {
+    pill_button_disabled_style(false, theme)
+}
+fn pill_inactive_hovered(focused: bool, theme: &cosmic::Theme) -> widget::button::Style {
+    pill_button_style(false, focused, theme, PillPressState::Hovered)
+}
+fn pill_inactive_pressed(focused: bool, theme: &cosmic::Theme) -> widget::button::Style {
+    pill_button_style(false, focused, theme, PillPressState::Pressed)
+}
+
+/// Zero-allocation button class using zero-sized `fn` items (avoids 4 `Box` heap allocs/button).
+fn pill_button_class(active: bool) -> theme::Button {
+    if active {
+        theme::Button::Custom {
+            active: Box::new(pill_active_normal),
+            disabled: Box::new(pill_active_disabled),
+            hovered: Box::new(pill_active_hovered),
+            pressed: Box::new(pill_active_pressed),
+        }
+    } else {
+        theme::Button::Custom {
+            active: Box::new(pill_inactive_normal),
+            disabled: Box::new(pill_inactive_disabled),
+            hovered: Box::new(pill_inactive_hovered),
+            pressed: Box::new(pill_inactive_pressed),
+        }
     }
 }
 
@@ -728,6 +869,56 @@ mod tests {
         ));
         assert!(!is_sensor_pinned(&cfg, key));
         assert_eq!(cfg.top_bar.items.len(), initial_len);
+    }
+
+    #[test]
+    fn tab_ui_state_prunes_stale_devices_above_linear_threshold_and_handles_counter_reset() {
+        let mut ui = TabUiState::new();
+        let mut snap = SystemSnapshot::default();
+        for idx in 0..24_u32 {
+            snap.storage.disks.push(DiskIoSnapshot {
+                name: format!("nvme{idx}n1"),
+                read_bytes_per_sec: f64::from(idx) * 1024.0,
+                write_bytes_per_sec: 512.0,
+                ..Default::default()
+            });
+            snap.network.interfaces.push(NetworkInterfaceSnapshot {
+                name: format!("veth{idx}"),
+                rx_bytes_per_sec: 1000.0,
+                tx_bytes_per_sec: 500.0,
+                rx_bytes_total: 10_000,
+                tx_bytes_total: 5_000,
+                ..Default::default()
+            });
+        }
+        ui.record_snapshot(&snap);
+        assert_eq!(ui.disk_histories.len(), 24);
+        assert_eq!(ui.nic_histories.len(), 24);
+        assert_eq!(ui.nic_session_baselines.len(), 24);
+
+        // Steady tick + counter reset on veth0 + remove last 4 disks and last 6 NICs.
+        snap.storage.disks.truncate(20);
+        snap.network.interfaces.truncate(18);
+        snap.network.interfaces[0].rx_bytes_total = 250;
+        snap.network.interfaces[0].tx_bytes_total = 100;
+        ui.record_snapshot(&snap);
+
+        assert_eq!(ui.disk_histories.len(), 20);
+        assert!(!ui.disk_histories.contains_key("nvme23n1"));
+        assert_eq!(ui.nic_histories.len(), 18);
+        assert_eq!(ui.nic_session_baselines.len(), 18);
+        assert!(!ui.nic_histories.contains_key("veth23"));
+        assert_eq!(ui.nic_session_baselines.get("veth0"), Some(&(250, 100)));
+
+        // Delegated selective active-tab invalidation runs cleanly without borrow conflict.
+        let cfg = PulseConfig::default();
+        let hist = vec![HistoryPoint::from_snapshot(&snap)];
+        let first =
+            ui.invalidate_caches_for_active_tab(TabId::Storage, &snap, &hist, &[], Some(&cfg), 0);
+        assert!(first.storage_device_sparklines.iter().all(|&b| b));
+        let steady =
+            ui.invalidate_caches_for_active_tab(TabId::Storage, &snap, &hist, &[], Some(&cfg), 0);
+        assert!(!steady.any());
     }
 
     #[test]
