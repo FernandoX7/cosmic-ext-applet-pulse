@@ -27,18 +27,25 @@ Use this runbook whenever updating metadata, `.desktop` files, icons, dependenci
 - Every `.rs` source file must carry matching `// SPDX-License-Identifier:` and `// Copyright (C) 2026 Fernando Ramirez` headers.
 - Run `cargo deny check` to enforce the GPL-3.0/MPL-2.0 compatible license allowlist in `deny.toml` (`MIT`, `Apache-2.0`, `BSD-2-Clause`, `BSD-3-Clause`, `ISC`, `Zlib`, `MPL-2.0`, `GPL-3.0-only`, `Unicode-3.0`, `BSL-1.0`).
 
-## 3. Desktop Entry & Install Verification
+## 3. Desktop Entry, AppStream, Packaging & Install Verification
 
 - Validate `data/io.github.fernandox7.CosmicExtAppletPulse.desktop`:
-  - Must include `Name=Pulse`, `Exec=cosmic-ext-applet-pulse`, `Icon=io.github.fernandox7.CosmicExtAppletPulse-symbolic`, `NoDisplay=true`, `X-CosmicApplet=true`, `X-CosmicShrinkable=true`, `X-CosmicHoverPopup=Auto`, `X-OverflowPriority=10`.
+  - Must include `Name=Pulse`, `Exec=cosmic-ext-applet-pulse`, `Icon=io.github.fernandox7.CosmicExtAppletPulse`, `Categories=COSMIC;System;Monitor;`, `Keywords=COSMIC;Pulse;Monitor;Sensors;Hardware;CPU;GPU;Temperature;`, `NoDisplay=true`, `X-CosmicApplet=true`, `X-CosmicShrinkable=true`, `X-CosmicHoverPopup=Auto`, `X-OverflowPriority=10`.
   - Must **OMIT** `X-HostWaylandDisplay`.
-  - Run `desktop-file-validate data/io.github.fernandox7.CosmicExtAppletPulse.desktop` when installed.
-- Verify icon path: `data/icons/hicolor/scalable/apps/io.github.fernandox7.CosmicExtAppletPulse-symbolic.svg`.
+  - Run `desktop-file-validate data/io.github.fernandox7.CosmicExtAppletPulse.desktop` (RC=0).
+- Verify icon paths:
+  - Full-color 128×128 COSMIC icon: `data/icons/hicolor/scalable/apps/io.github.fernandox7.CosmicExtAppletPulse.svg`.
+  - Symbolic panel/header icon: `data/icons/hicolor/scalable/apps/io.github.fernandox7.CosmicExtAppletPulse-symbolic.svg`.
+- Validate AppStream metainfo: `appstreamcli validate --pedantic --no-net data/io.github.fernandox7.CosmicExtAppletPulse.metainfo.xml` (`<provides><id>com.system76.CosmicApplet</id><binary>cosmic-ext-applet-pulse</binary></provides>`, no `<binaries>` wrapper).
+- Keep `.cargo/config.toml` portable (no hardcoded `clang`/`mold`); `justfile` auto-enables `clang` + `mold` locally on `x86_64` when both exist.
+- Verify least-privilege Flatpak manifest (`packaging/flatpak/io.github.fernandox7.CosmicExtAppletPulse.json` + `cargo-sources.json`) and COSMIC Orbit JSON (`packaging/cosmic-orbit/applet-github-fernandox7-cosmic-ext-applet-pulse.json`).
 
 ## 4. Release Build Checklist
 
 1. `just verify-agents` (zero drift across agent adapters).
 2. `just lint` (`cargo fmt --check`, `cargo clippy -D warnings`, `cargo deny check`).
-3. `just test` (workspace tests + hook guardrail unit tests).
-4. `just build-release` (verifies `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = "symbols"`, `opt-level = 3` with `clang` + `mold`).
-5. Smoke-test `just install PREFIX=/tmp/pulse-stage` and inspect staged file layout (`bin/`, `share/applications/`, `share/icons/hicolor/scalable/apps/`).
+3. `just test` (workspace tests + `pulse-telemetry --all-features` + hook guardrail unit tests).
+4. `just check-metainfo` (`desktop-file-validate` + `appstreamcli validate --pedantic --no-net`).
+5. `just build-release` (verifies `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = "symbols"`, `opt-level = 3`).
+6. `just deb` and inspect archive via `dpkg-deb -c target/debian/cosmic-ext-applet-pulse_*.deb`.
+7. Smoke-test `just install prefix=/tmp/pulse-stage` and inspect staged file layout (`bin/`, `share/applications/`, `share/icons/hicolor/scalable/apps/`, `share/metainfo/`).

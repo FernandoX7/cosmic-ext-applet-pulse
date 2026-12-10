@@ -27,7 +27,7 @@ Pulse is a strictly read-only hardware telemetry & sensor monitor applet for the
    - Size panel icons/widgets via `suggested_size(bool)` & `suggested_padding(bool)` (horizontal/vertical).
    - Widen popover to `440 px` (`420–460 px`) in `popup_positioner_limits()` & `popup_container(content).limits(...)`; open/close via `Action::Surface(app_popup / destroy_popup)` (never raw `get_popup`) for Frosted Glass blur & `radius_m` clipping.
 5. **Least-Privilege Desktop Entry (Zero `X-HostWaylandDisplay`)**
-   - `data/io.github.fernandox7.CosmicExtAppletPulse.desktop` MUST set `Name=Pulse`, `Exec=cosmic-ext-applet-pulse`, `NoDisplay=true`, `X-CosmicApplet=true`, `X-CosmicShrinkable=true`, `X-CosmicHoverPopup=Auto`, `X-OverflowPriority=10`. **NEVER** add `X-HostWaylandDisplay`.
+   - `data/io.github.fernandox7.CosmicExtAppletPulse.desktop` MUST set `Name=Pulse`, `Exec=cosmic-ext-applet-pulse`, `Icon=io.github.fernandox7.CosmicExtAppletPulse`, `Categories=COSMIC;System;Monitor;`, `NoDisplay=true`, `X-CosmicApplet=true`, `X-CosmicShrinkable=true`, `X-CosmicHoverPopup=Auto`, `X-OverflowPriority=10`. **NEVER** add `X-HostWaylandDisplay`.
 6. **Strictly Read-Only Telemetry, Zero Telemetry Subprocesses, Zero Privilege Escalation**
    - **NEVER** spawn telemetry subprocesses (`std/tokio::process::Command`, shells), request root/`sudo`/Polkit, or write `/sys`/hardware nodes.
    - Read `/proc`, `/sys`, RTD3-gated `libnvidia-ml.so.1` (check PCI `power/runtime_status` pre-`Nvml::init()`, ADR 0003 15s backoff after 3× 0% samples, post-wake spike filter, safe D3cold `mem::forget` drop when all NVIDIA GPUs are `SuspendedD3`), and Tokio-only `zbus 6` D-Bus (incl. `src/alerts.rs`: `org.freedesktop.portal.Notification` w/ `org.freedesktop.Notifications` fallback, zero `notify-rust`).
@@ -35,7 +35,7 @@ Pulse is a strictly read-only hardware telemetry & sensor monitor applet for the
 7. **Strict Crate Boundaries & Bus-Aware 3-Tier Telemetry**
    - `crates/pulse-telemetry`: **ZERO** GUI/`libcosmic`/`iced`/`sysinfo`/`regex` deps. `TelemetryEngine` + `PollMask` (`Hot` `OwnedFd`+`pread` / `Warm` open-on-demand incl. `GPU_NVML_PCIE` decoupled from `HWMON_SLOW` / `ColdPush` D-Bus + 60s SMART `TtlCache` w/ manual refresh) & 60s/300s `RingBuffer`s; no persistent FDs on slow I2C/NVMe/EC `hwmon` buses.
    - `crates/pulse-config`: **ZERO** GUI/`libcosmic`/`iced` deps; **ONLY** `cosmic-config` (`macro`), `serde`, `ron`, `pulse-telemetry`. v1 RON schema (`#[serde(default)]`, per-pill `enabled`, `system_monitor_command`, `hidden_nics`/`show_virtual_nics`/`show_vpn_nics`), 3-tier RGBA/WCAG 2.1 theming (13 palettes + RON/JSON bundles), and top-bar/poll planner (`estimate_slot_width_px`, `required_poll_plan`/`required_poll_mask` w/ active-tab Tier-2 gating).
-   - `crates/cosmic-ext-applet-pulse`: Thin COSMIC applet (`pulse-poller` OS thread, `PanelRenderKey` dirty-gate, zero-wobble bar, debounced/live `cosmic-config` v1 persistence + sync `PanelFrame`/`PollPlan` updates, `440 px` Frosted-Glass Bento `src/views/{header,footer,overview/*}`, 7 tabs `src/views/tabs/tab_{cpu,gpu,sensors,storage,memory,net,power}.rs`, inline Settings & Customization Studio `src/views/settings/{mod,top_bar,colors,sensors,alerts,general}.rs`, `src/widgets/color_studio.rs` 3-tier popover-native RGBA/Hex/WCAG studio w/ zero `ColorPickerModel`, `src/alerts.rs`, `src/sandbox.rs` Flatpak banner, `OverviewChartCaches`/`TabChartCaches` in `src/widgets/charts.rs`, `a11y`).
+   - `crates/cosmic-ext-applet-pulse`: Thin COSMIC applet (`pulse-poller` OS thread, `PanelRenderKey` dirty-gate, zero-wobble bar, debounced/live `cosmic-config` v1 persistence + sync `PanelFrame`/`PollPlan` updates, `440 px` Frosted-Glass Bento `src/views/{header,footer,overview/*}`, 7 tabs `src/views/tabs/tab_{cpu,gpu,sensors,storage,memory,net,power}.rs`, inline Settings Studio `src/views/settings/*`, `src/widgets/color_studio.rs` RGBA/Hex/WCAG studio, `src/alerts.rs`, `src/sandbox.rs`, `src/localize.rs` Fluent i18n, `src/widgets/charts.rs`, `a11y`).
 8. **Clean-Room Originality, Licensing & Trademark (`TRADEMARK.md` §5)**
    - Clean-room original code/assets only; **NEVER** copy System76 repos or GNOME extensions.
    - Licenses: `GPL-3.0-only` (`crates/cosmic-ext-applet-pulse`), `MPL-2.0` (`pulse-telemetry`, `pulse-config`). Every `.rs` starts with `// SPDX-License-Identifier: <id>` and `// Copyright (C) 2026 Fernando Ramirez`.
@@ -48,29 +48,21 @@ Pulse is a strictly read-only hardware telemetry & sensor monitor applet for the
 ```text
 .
 ├── Cargo.toml                  # Workspace (resolver="3", edition="2024", fat LTO release)
-├── .cargo/config.toml          # clang + mold linker (x86_64-unknown-linux-gnu)
+├── .cargo/config.toml          # Portable Cargo config (justfile auto-enables clang+mold)
 ├── deny.toml                   # cargo-deny SPDX license & source policy
-├── justfile                    # Developer & CI task runner
-├── NOTICE                      # COSMIC™ trademark attribution & license summary
-├── LICENSE-GPL-3.0             # GNU GPL v3.0 (applet binary)
-├── LICENSE-MPL-2.0             # MPL 2.0 (library crates)
+├── justfile                    # Dev, packaging & CI runner (prefix/PREFIX)
+├── NOTICE / LICENSE-{GPL-3.0,MPL-2.0}
 ├── opencode.jsonc              # Generated OpenCode config (DeepSeek V4 Pro / Flash)
+├── i18n/en/cosmic_ext_applet_pulse.ftl # Fluent i18n catalog (1,258 keys)
 ├── crates/
 │   ├── pulse-telemetry/        # MPL-2.0 3-tier telemetry (8 domains + examples/dump.rs)
 │   ├── pulse-config/           # MPL-2.0 v1 schema, RGBA/WCAG theming & top-bar model
-│   └── cosmic-ext-applet-pulse/# GPL-3.0-only applet (src/alerts.rs, src/widgets/color_studio.rs,
-│                               #   src/views/settings/{mod,top_bar,colors,sensors,alerts,general}.rs)
-├── data/
-│   ├── io.github.fernandox7.CosmicExtAppletPulse.desktop
-│   └── icons/hicolor/scalable/apps/io.github.fernandox7.CosmicExtAppletPulse-symbolic.svg
-├── .agents/                    # Canonical source of truth for all AI harnesses
-│   ├── skills/<name>/SKILL.md  # Domain runbooks (5 skills)
-│   ├── agents/<name>.md        # Specialist subagents (4 agents, snake_case tools)
-│   ├── hooks.json              # Antigravity lifecycle hooks (CWD = .agents/)
-│   └── hooks/{guard.py,post-edit-fmt.sh}
-├── .claude/                    # Generated adapter (settings.json, skills symlinks, agents)
-├── .codex/                     # Generated adapter (config.toml, hooks.json, agents/*.toml)
-├── .opencode/                  # Generated adapter (agents/*.md)
+│   └── cosmic-ext-applet-pulse/# GPL-3.0-only applet (localize, alerts, color_studio, tabs, settings)
+├── data/                       # .desktop, .metainfo.xml, screenshots/, full-color & symbolic SVGs
+├── packaging/                  # flatpak/ (.json + cargo-sources.json), cosmic-orbit/
+├── docs/                       # PERFORMANCE.md, PUBLISHING.md
+├── .agents/                    # Canonical source: skills/ (5), agents/ (4), hooks/
+├── .{claude,codex,opencode}/   # Generated harness adapters
 └── scripts/sync-agents.sh      # Syncs .agents/ -> .claude/, .codex/, .opencode/, opencode.jsonc
 ```
 
@@ -87,18 +79,21 @@ Pulse is a strictly read-only hardware telemetry & sensor monitor applet for the
 | `just lint` | `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo deny check` |
 | `just build` | Debug workspace binary |
 | `just build-release` | Fat-LTO stripped release binary |
-| `just install` | Install release binary, `.desktop`, & symbolic SVG into `~/.local` (or `PREFIX`) |
-| `just uninstall` | Remove installed binary, `.desktop`, & symbolic SVG |
+| `just install` | Install binary, `.desktop`, both SVGs, & `metainfo.xml` (`prefix`/`PREFIX`) |
+| `just uninstall` | Remove installed binary, `.desktop`, both SVGs, & `metainfo.xml` |
+| `just deb` | Build native `.deb` package via `cargo-deb` |
+| `just check-metainfo` | Run `desktop-file-validate` & `appstreamcli validate --pedantic --no-net` |
+| `just flatpak-sources` | Regenerate `packaging/flatpak/cargo-sources.json` from `Cargo.lock` |
 | `just sync-agents` | Regenerate `.claude/`, `.codex/`, `.opencode/`, `opencode.jsonc` from `.agents/` |
 | `just verify-agents` | Verify zero drift (`scripts/sync-agents.sh --check`), forbid `CLAUDE.md` / `.grok/hooks/` |
 
 ---
 
-## Verified Live Budget (Pop!_OS 26.04 `cosmic-panel`)
+## Verified Live Budget (Pop!_OS 26.04 `cosmic-panel`, `docs/PERFORMANCE.md`)
 
-Measured live in `cosmic-panel` (`M_ARENA_MAX=2` + `malloc_trim(0)`, `TOKIO_WORKER_THREADS=1`):
-- **Closed Idle (60s):** `8` threads (vs. `28–34` stock; `accesskit_unix` adds 2 `zbus 5` threads; active-D0 NVIDIA adds 1 `cuda*` thread + `~21 MB` `.bss`/`.so`), `25.4 MB` RSS (`5.0 MB` anon, `128 kB` shmem; `-26.6 MB` vs. `mimalloc`), `0.033%` single core (`3.98` ctx-sw/s; `1` `timerfd_settime` in 30s `strace`).
-- **Slice 5 Popover & 10× Leak Proof (Bonobo WS, active-D0 RTX 5090):** `10×` open/close hit identical `10` thr / `114` FDs / `10.97 MB` shmem open ↔ `9` thr / `83` FDs / `488 kB` shmem closed (`0` leaks); live `1 Hz` Overview = `3.33%` core (`62.1 MB` RSS), settled closed active-D0 = `0.067%` (`50.0 MB` RSS).
+Measured live on Bonobo WS (`M_ARENA_MAX=2` + `malloc_trim(0)`, `TOKIO_WORKER_THREADS=1`):
+- **Closed Idle (120s):** Non-GPU/RTD3 `8` thr / `27.38 MiB` RSS (`23.10 MiB` PSS) / `0.108%` core; Active-D0 RTX 5090 `9` thr (`+1` `cuda*`) / `47.45 MiB` RSS / `0.125%` core; `0` telemetry `execve`, `0` `timerfd_settime`, `2` NVML `ioctl`s/30s.
+- **20× Leak Proof & Open Popover (200% HiDPI):** `20/20` open/close cycles hit `0` thread/SHM/FD leaks (`9↔10` thr, `488↔10,968 kB` SHM, `83↔114` FDs, `~12 MiB` trimmed/close); Overview `1 Hz` = `2.87%` (Paused `0.58%`), tabs `0.83–2.58%`, Settings `0.60%`.
 
 ---
 
