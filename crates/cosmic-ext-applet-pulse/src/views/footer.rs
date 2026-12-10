@@ -86,7 +86,7 @@ pub(crate) fn view<'a>(props: &FooterProps<'a>) -> Element<'a, Message> {
     .name(customize_label)
     .description(fl!("footer-customize-top-bar-desc"))
     .on_press(Message::OpenCustomizeTopBar)
-    .padding(Padding::from([4, 7]))
+    .padding(Padding::from([5, 7]))
     .class(footer_action_button_class());
 
     let monitor_label = fl!("footer-system-monitor");
@@ -99,7 +99,7 @@ pub(crate) fn view<'a>(props: &FooterProps<'a>) -> Element<'a, Message> {
     .name(monitor_label)
     .description(fl!("footer-system-monitor-desc"))
     .on_press(Message::LaunchSystemMonitor)
-    .padding(Padding::from([4, 7]))
+    .padding(Padding::from([5, 7]))
     .class(footer_action_button_class());
 
     let actions = widget::row::with_capacity(2)
@@ -199,49 +199,56 @@ fn resolve_guarded_swatch(
     }
 }
 
-fn footer_action_button_class() -> theme::Button {
-    let make_style = |focused: bool, theme: &cosmic::Theme, hovered: bool, pressed: bool| {
-        let cosmic = theme.cosmic();
-        let bg_layer = cosmic.background(theme.transparent);
-        let comp = &bg_layer.component;
+fn footer_action_button_style(
+    focused: bool,
+    theme: &cosmic::Theme,
+    hovered: bool,
+    pressed: bool,
+) -> widget::button::Style {
+    let cosmic = theme.cosmic();
+    let bg_layer = cosmic.background(theme.transparent);
+    let comp = &bg_layer.component;
 
-        let fill = if pressed {
-            Color::from(comp.pressed)
-        } else if hovered {
-            Color::from(comp.hover)
-        } else if theme.transparent {
-            let base = Color::from(comp.base);
-            Color {
-                a: base.a.min(0.50),
-                ..base
-            }
-        } else {
-            Color::from(comp.base).scale_alpha(0.80)
-        };
-
-        let border_color = if focused {
-            Color::from(cosmic.accent.base)
-        } else if cosmic.is_high_contrast {
-            Color::from(bg_layer.divider)
-        } else {
-            Color::from(bg_layer.divider).scale_alpha(if hovered { 0.80 } else { 0.45 })
-        };
-
-        let mut s = widget::button::Style::new();
-        s.background = Some(Background::Color(fill));
-        s.text_color = Some(comp.on.into());
-        s.icon_color = Some(comp.on.into());
-        s.border_radius = cosmic.corner_radii.radius_xs.into();
-        s.border_width = if focused { 1.5 } else { 1.0 };
-        s.border_color = border_color;
-        s
+    let fill = if pressed {
+        Color::from(comp.pressed)
+    } else if hovered {
+        Color::from(comp.hover)
+    } else if cosmic.is_high_contrast {
+        Color::from(comp.base)
+    } else if theme.transparent {
+        let base = Color::from(comp.base);
+        Color {
+            a: base.a.min(0.50),
+            ..base
+        }
+    } else {
+        Color::from(comp.base).scale_alpha(0.80)
     };
 
+    let border_color = if focused {
+        Color::from(cosmic.accent.base)
+    } else if cosmic.is_high_contrast {
+        Color::from(bg_layer.divider)
+    } else {
+        Color::from(bg_layer.divider).scale_alpha(if hovered { 0.80 } else { 0.45 })
+    };
+
+    let mut s = widget::button::Style::new();
+    s.background = Some(Background::Color(fill));
+    s.text_color = Some(comp.on.into());
+    s.icon_color = Some(comp.on.into());
+    s.border_radius = cosmic.corner_radii.radius_xs.into();
+    s.border_width = if focused { 1.5 } else { 1.0 };
+    s.border_color = border_color;
+    s
+}
+
+fn footer_action_button_class() -> theme::Button {
     theme::Button::Custom {
-        active: Box::new(move |focused, theme| make_style(focused, theme, false, false)),
-        disabled: Box::new(move |theme| make_style(false, theme, false, false)),
-        hovered: Box::new(move |focused, theme| make_style(focused, theme, true, false)),
-        pressed: Box::new(move |focused, theme| make_style(focused, theme, true, true)),
+        active: Box::new(|focused, theme| footer_action_button_style(focused, theme, false, false)),
+        disabled: Box::new(|theme| footer_action_button_style(false, theme, false, false)),
+        hovered: Box::new(|focused, theme| footer_action_button_style(focused, theme, true, false)),
+        pressed: Box::new(|focused, theme| footer_action_button_style(focused, theme, true, true)),
     }
 }
 
@@ -367,5 +374,22 @@ mod tests {
             total_px <= 416.0,
             "worst-case footer width {total_px:.1}px exceeds 416px inner popup width"
         );
+    }
+
+    #[test]
+    fn footer_view_constructs_across_dark_light_and_paused_states() {
+        let cfg = PulseConfig::default();
+        let snap = SystemSnapshot::default();
+        for theme_ctx in [ThemeContext::cosmic_dark(), ThemeContext::cosmic_light()] {
+            for paused in [false, true] {
+                let _el = view(&FooterProps {
+                    config: &cfg,
+                    snapshot: Some(&snap),
+                    theme_ctx,
+                    active_tab: TabId::Overview,
+                    paused,
+                });
+            }
+        }
     }
 }

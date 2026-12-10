@@ -6,10 +6,11 @@
 
 use std::rc::Rc;
 use std::sync::LazyLock;
+use std::time::Duration;
 
 use cosmic::iced::alignment::Horizontal;
 use cosmic::iced::widget::text::Wrapping;
-use cosmic::iced::{Alignment, Background, Border, Color, Length, Padding};
+use cosmic::iced::{Alignment, Background, Border, Color, Length, Padding, Shadow, Vector};
 use cosmic::{Element, font, theme, widget};
 use pulse_config::{ColorResolver, PresetSwatch, PulseConfig, Rgba8, TabId, ThemeContext};
 use pulse_telemetry::{PowerProfile, SystemSnapshot};
@@ -21,6 +22,21 @@ use crate::widgets::{rgba8_to_color, status_badge, tinted_icon};
 
 /// Maximum display characters for an unrecognized `PowerProfile::Other` label before truncation.
 const MAX_CUSTOM_PROFILE_CHARS: usize = 14;
+
+/// Placement for header action tooltips (`Pause`, `Settings`, `Close`).
+///
+/// Positioned to the left of the right-aligned control cluster so tooltips float inside the
+/// open header whitespace without obscuring the 8-tab navigation strip below or clamping over
+/// the hovered button against the top popover edge.
+pub(crate) const HEADER_TOOLTIP_POSITION: widget::tooltip::Position =
+    widget::tooltip::Position::Left;
+
+/// Logical pixel gap between a header control button and its floating tooltip bubble.
+pub(crate) const HEADER_TOOLTIP_GAP_PX: f32 = 6.0;
+
+/// Hover delay before displaying header tooltips so moving the pointer from the top row down
+/// to the tab bar does not flash transient tooltip bubbles.
+const HEADER_TOOLTIP_DELAY_MS: u64 = 300;
 
 /// Clean-room 16×16 monochrome pause icon (`||`) for the header freeze toggle.
 const PAUSE_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none">
@@ -254,16 +270,11 @@ fn render_pause_toggle<'a>(paused: bool, warn_color: Rgba8) -> Element<'a, Messa
         .name(a11y_name)
         .description(a11y_desc)
         .selected(paused)
-        .padding(Padding::from([4, 7]))
+        .padding(Padding::from([4, 8]))
         .on_press(Message::TogglePause)
         .class(pause_button_class(paused, warn_color));
 
-    widget::tooltip(
-        btn,
-        widget::text::caption(tooltip_text),
-        widget::tooltip::Position::Bottom,
-    )
-    .into()
+    header_tooltip(btn, tooltip_text)
 }
 
 fn render_settings_button<'a>(is_active: bool) -> Element<'a, Message> {
@@ -288,12 +299,7 @@ fn render_settings_button<'a>(is_active: bool) -> Element<'a, Message> {
     } else {
         fl!("header-settings-tooltip")
     };
-    widget::tooltip(
-        btn,
-        widget::text::caption(tip),
-        widget::tooltip::Position::Bottom,
-    )
-    .into()
+    header_tooltip(btn, tip)
 }
 
 fn render_close_button<'a>() -> Element<'a, Message> {
@@ -308,12 +314,52 @@ fn render_close_button<'a>() -> Element<'a, Message> {
         .on_press(Message::ClosePopup)
         .class(header_icon_button_class(false));
 
+    header_tooltip(btn, fl!("header-close-tooltip"))
+}
+
+fn header_tooltip<'a>(
+    content: impl Into<Element<'a, Message>>,
+    tip: String,
+) -> Element<'a, Message> {
     widget::tooltip(
-        btn,
-        widget::text::caption(fl!("header-close-tooltip")),
-        widget::tooltip::Position::Bottom,
+        content,
+        widget::text::caption(tip)
+            .size(11.0)
+            .wrapping(Wrapping::None),
+        HEADER_TOOLTIP_POSITION,
     )
+    .gap(HEADER_TOOLTIP_GAP_PX)
+    .padding(6)
+    .delay(Duration::from_millis(HEADER_TOOLTIP_DELAY_MS))
+    .snap_within_viewport(true)
+    .class(theme::Container::custom(header_tooltip_container_style))
     .into()
+}
+
+fn header_tooltip_container_style(theme: &cosmic::Theme) -> cosmic::iced::widget::container::Style {
+    let cosmic = theme.cosmic();
+    let solid = cosmic.background(false);
+    let border_color = if cosmic.is_high_contrast {
+        Color::from(solid.divider)
+    } else {
+        Color::from(solid.divider).scale_alpha(0.75)
+    };
+    cosmic::iced::widget::container::Style {
+        background: Some(Background::Color(Color::from(solid.base))),
+        text_color: Some(Color::from(solid.on)),
+        icon_color: Some(Color::from(solid.on)),
+        border: Border {
+            color: border_color,
+            width: 1.0,
+            radius: cosmic.corner_radii.radius_xs.into(),
+        },
+        shadow: Shadow {
+            color: Color::from_rgba(0.0, 0.0, 0.0, if cosmic.is_dark { 0.35 } else { 0.16 }),
+            offset: Vector::new(0.0, 2.0),
+            blur_radius: 6.0,
+        },
+        snap: true,
+    }
 }
 
 fn render_tab_bar<'a>(active_tab: TabId) -> Element<'a, Message> {
@@ -358,36 +404,40 @@ fn render_tab_bar<'a>(active_tab: TabId) -> Element<'a, Message> {
     widget::container(row)
         .width(Length::Fill)
         .padding(Padding::from(2))
-        .class(theme::Container::custom(|theme| {
-            let cosmic = theme.cosmic();
-            let bg_layer = cosmic.background(theme.transparent);
-            let base = Color::from(bg_layer.component.base);
-            let fill = if theme.transparent {
-                Color {
-                    a: base.a.min(0.45),
-                    ..base
-                }
-            } else {
-                base.scale_alpha(0.65)
-            };
-            let border = if cosmic.is_high_contrast {
-                Color::from(bg_layer.divider)
-            } else {
-                Color::from(bg_layer.divider).scale_alpha(0.45)
-            };
-            cosmic::iced::widget::container::Style {
-                background: Some(Background::Color(fill)),
-                text_color: Some(bg_layer.on.into()),
-                border: Border {
-                    color: border,
-                    width: 1.0,
-                    radius: cosmic.corner_radii.radius_s.into(),
-                },
-                snap: true,
-                ..Default::default()
-            }
-        }))
+        .class(theme::Container::custom(tab_bar_container_style))
         .into()
+}
+
+fn tab_bar_container_style(theme: &cosmic::Theme) -> cosmic::iced::widget::container::Style {
+    let cosmic = theme.cosmic();
+    let bg_layer = cosmic.background(theme.transparent);
+    let base = Color::from(bg_layer.component.base);
+    let fill = if cosmic.is_high_contrast {
+        base
+    } else if theme.transparent {
+        Color {
+            a: base.a.min(0.45),
+            ..base
+        }
+    } else {
+        base.scale_alpha(0.65)
+    };
+    let border = if cosmic.is_high_contrast {
+        Color::from(bg_layer.divider)
+    } else {
+        Color::from(bg_layer.divider).scale_alpha(0.45)
+    };
+    cosmic::iced::widget::container::Style {
+        background: Some(Background::Color(fill)),
+        text_color: Some(bg_layer.on.into()),
+        border: Border {
+            color: border,
+            width: 1.0,
+            radius: cosmic.corner_radii.radius_s.into(),
+        },
+        snap: true,
+        ..Default::default()
+    }
 }
 
 fn pause_button_class(paused: bool, warn_color: Rgba8) -> theme::Button {
@@ -411,17 +461,23 @@ fn pause_button_class(paused: bool, warn_color: Rgba8) -> theme::Button {
             s.background = Some(Background::Color(warn.scale_alpha(fill_alpha)));
             s.text_color = Some(warn);
             s.icon_color = Some(warn);
-            s.border_width = if focused { 1.5 } else { 1.0 };
+            s.border_width = if focused || cosmic.is_high_contrast {
+                1.5
+            } else {
+                1.0
+            };
             s.border_color = if focused {
                 Color::from(cosmic.accent.base)
             } else {
-                warn.scale_alpha(if cosmic.is_high_contrast { 0.90 } else { 0.55 })
+                warn.scale_alpha(if cosmic.is_high_contrast { 0.95 } else { 0.55 })
             };
         } else {
             let fill = if pressed {
                 Color::from(comp.pressed)
             } else if hovered {
                 Color::from(comp.hover)
+            } else if cosmic.is_high_contrast {
+                Color::from(comp.base)
             } else if theme.transparent {
                 let base = Color::from(comp.base);
                 Color {
@@ -440,7 +496,7 @@ fn pause_button_class(paused: bool, warn_color: Rgba8) -> theme::Button {
             } else if cosmic.is_high_contrast {
                 Color::from(bg_layer.divider)
             } else {
-                Color::from(bg_layer.divider).scale_alpha(0.45)
+                Color::from(bg_layer.divider).scale_alpha(if hovered { 0.78 } else { 0.45 })
             };
         }
         s
@@ -467,21 +523,49 @@ fn header_icon_button_class(is_active: bool) -> theme::Button {
             s.background = Some(Background::Color(cosmic.accent.base.into()));
             s.text_color = Some(cosmic.accent.on.into());
             s.icon_color = Some(cosmic.accent.on.into());
-            s.border_width = if focused { 1.5 } else { 0.0 };
-            s.border_color = Color::from(cosmic.accent.on);
+            s.border_width = if focused {
+                1.5
+            } else if cosmic.is_high_contrast {
+                1.0
+            } else {
+                0.0
+            };
+            s.border_color = if focused {
+                Color::from(cosmic.accent.on)
+            } else {
+                Color::from(bg_layer.divider)
+            };
         } else {
             s.background = if pressed {
                 Some(Background::Color(comp.pressed.into()))
             } else if hovered {
                 Some(Background::Color(comp.hover.into()))
+            } else if cosmic.is_high_contrast {
+                Some(Background::Color(comp.base.into()))
             } else {
                 None
             };
-            let on = Color::from(bg_layer.on);
+            let on = if hovered || pressed || cosmic.is_high_contrast {
+                Color::from(comp.on)
+            } else {
+                Color::from(bg_layer.on)
+            };
             s.text_color = Some(on);
             s.icon_color = Some(on);
-            s.border_width = if focused { 1.5 } else { 0.0 };
-            s.border_color = Color::from(cosmic.accent.base);
+            s.border_width = if focused {
+                1.5
+            } else if cosmic.is_high_contrast || hovered || pressed {
+                1.0
+            } else {
+                0.0
+            };
+            s.border_color = if focused {
+                Color::from(cosmic.accent.base)
+            } else if cosmic.is_high_contrast {
+                Color::from(bg_layer.divider)
+            } else {
+                Color::from(bg_layer.divider).scale_alpha(0.55)
+            };
         }
         s
     };
@@ -505,8 +589,18 @@ fn tab_button_class(is_active: bool) -> theme::Button {
         if is_active {
             s.background = Some(Background::Color(cosmic.accent.base.into()));
             s.text_color = Some(cosmic.accent.on.into());
-            s.border_width = if focused { 1.5 } else { 0.0 };
-            s.border_color = Color::from(cosmic.accent.on);
+            s.border_width = if focused {
+                1.5
+            } else if cosmic.is_high_contrast {
+                1.0
+            } else {
+                0.0
+            };
+            s.border_color = if focused {
+                Color::from(cosmic.accent.on)
+            } else {
+                Color::from(bg_layer.divider)
+            };
         } else {
             s.background = if pressed {
                 Some(Background::Color(comp.pressed.into()))
@@ -521,8 +615,18 @@ fn tab_button_class(is_active: bool) -> theme::Button {
                 Color::from(bg_layer.on)
             };
             s.text_color = Some(text);
-            s.border_width = if focused { 1.5 } else { 0.0 };
-            s.border_color = Color::from(cosmic.accent.base);
+            s.border_width = if focused {
+                1.5
+            } else if cosmic.is_high_contrast && (hovered || pressed) {
+                1.0
+            } else {
+                0.0
+            };
+            s.border_color = if focused {
+                Color::from(cosmic.accent.base)
+            } else {
+                Color::from(bg_layer.divider)
+            };
         }
         s
     };
@@ -631,5 +735,46 @@ mod tests {
         .expect("non-empty custom profile");
         assert!(long.chars().count() <= MAX_CUSTOM_PROFILE_CHARS);
         assert!(long.ends_with('…'));
+    }
+
+    #[test]
+    fn header_tooltips_avoid_tab_bar_collision_and_fit_440px_popover() {
+        assert_eq!(HEADER_TOOLTIP_POSITION, widget::tooltip::Position::Left);
+        const { assert!(HEADER_TOOLTIP_GAP_PX >= 6.0) };
+
+        // Right-aligned control cluster begins around x ≈ 300 px inside the 440 px popover
+        // (12 px right margin + Close ~26 px + 4 + Settings ~26 px + 4 + Pause ~68 px = 140 px).
+        let pause_left_edge_px = 440.0_f32 - 140.0;
+        let longest_tip_chars = [
+            fl!("header-pause-tooltip"),
+            fl!("header-pause-resume-tooltip"),
+            fl!("header-settings-tooltip"),
+            fl!("header-settings-tooltip-active"),
+            fl!("header-close-tooltip"),
+        ]
+        .iter()
+        .map(|s| s.chars().count())
+        .max()
+        .unwrap_or(0);
+
+        #[allow(clippy::cast_precision_loss)]
+        let est_tooltip_w = (longest_tip_chars as f32) * 6.0 + 12.0;
+        assert!(
+            est_tooltip_w + HEADER_TOOLTIP_GAP_PX <= pause_left_edge_px,
+            "tooltip ({est_tooltip_w:.1}px + gap) exceeds space left of controls ({pause_left_edge_px:.1}px)"
+        );
+
+        let cfg = PulseConfig::default();
+        for paused in [false, true] {
+            for active_tab in [TabId::Overview, TabId::Settings] {
+                let _el = view(&HeaderProps {
+                    config: &cfg,
+                    snapshot: None,
+                    theme_ctx: ThemeContext::cosmic_dark(),
+                    active_tab,
+                    paused,
+                });
+            }
+        }
     }
 }
