@@ -150,7 +150,9 @@ fn gpu_d3_sleep_modes_and_custom_hwmon_sensor_pills_work() {
         rpm: 0,
         min_rpm: None,
         max_rpm: Some(5000),
+        target_rpm: None,
         pwm_percent: None,
+        fault: false,
     });
 
     let cfg = Arc::new(PulseConfig {
@@ -476,7 +478,9 @@ fn gpu_both_ten_segments_igpu_only_dedup_and_specific_fan_pwm_work() {
         rpm: 2400,
         min_rpm: None,
         max_rpm: Some(5000),
+        target_rpm: None,
         pwm_percent: Some(52.0),
+        fault: false,
     });
 
     let cfg = Arc::new(PulseConfig {

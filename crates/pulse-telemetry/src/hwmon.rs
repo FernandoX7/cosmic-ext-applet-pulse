@@ -66,6 +66,7 @@ struct ChannelPaths {
     cap: Option<PathBuf>,
     crit: Option<PathBuf>,
     emergency: Option<PathBuf>,
+    target: Option<PathBuf>,
     fault: Option<PathBuf>,
 }
 
@@ -83,6 +84,7 @@ impl ChannelPaths {
             cap: None,
             crit: None,
             emergency: None,
+            target: None,
             fault: None,
         }
     }
@@ -126,7 +128,9 @@ impl HwmonCollector {
     /// `hwmon*/device` symlinks without opening or reading any sensor value attributes.
     pub fn rescan_topology(&mut self) {
         self.topology_scanned = true;
-        self.chips = discover_topology(&self.sys_root.join("class/hwmon"));
+        let mut chips = discover_topology(&self.sys_root.join("class/hwmon"));
+        append_missing_thermal_zones(&self.sys_root.join("class/thermal"), &mut chips);
+        self.chips = chips;
     }
 
     /// Polls `hwmon` sensors and fan RPMs.
@@ -193,11 +197,21 @@ pub fn classify_bus_class(chip_name: &str, device_path: Option<&str>) -> HwmonBu
             | "k10temp"
             | "k8temp"
             | "zenpower"
+            | "zenpower3"
+            | "zenpower5"
             | "fam15h_power"
+            | "amd_energy"
             | "acpitz"
             | "x86_pkg_temp"
             | "cpu_thermal"
             | "soc_thermal"
+            | "ampere_smpro"
+            | "smpro_hwmon"
+            | "scmi_sensors"
+            | "scpi_sensors"
+            | "brcm_avs_thermal"
+            | "raspberrypi_hwmon"
+            | "macsmc_hwmon"
     ) || chip_name.starts_with("pch_")
         || chip_name.starts_with("int340")
     {
@@ -284,9 +298,14 @@ fn is_known_slow_bus_driver(chip_name: &str) -> bool {
             | "thinkpad"
             | "dell_smm"
             | "dell_ddv"
+            | "hp"
             | "hp_wmi"
+            | "asus"
             | "asus_ec_sensors"
             | "asus-ec-sensors"
+            | "asus_wmi_sensors"
+            | "asus-wmi-sensors"
+            | "asusec"
             | "gigabyte_wmi"
             | "msi_ec"
             | "system76"
@@ -295,13 +314,24 @@ fn is_known_slow_bus_driver(chip_name: &str) -> bool {
             | "applesmc"
             | "acer_wmi"
             | "uniwill"
-            | "tuxedo"
+            | "lenovo_ec"
+            | "legion_hwmon"
+            | "ideapad"
+            | "samsung"
+            | "lg_laptop"
+            | "clevo"
             | "corsaircpro"
+            | "corsair-cpro"
             | "corsairpsu"
+            | "kraken2"
             | "nzxt_kraken2"
             | "nzxt_kraken3"
+            | "nzxtkraken3"
             | "nzxt_smart2"
             | "aquacomputer_d5next"
+            | "steamdeck_hwmon"
+            | "oxp_sensors"
+            | "gpd_fan"
             | "ath10k_hwmon"
             | "ath11k_hwmon"
             | "ath12k_hwmon"
@@ -310,10 +340,12 @@ fn is_known_slow_bus_driver(chip_name: &str) -> bool {
         || chip_name.starts_with("rtw88")
         || chip_name.starts_with("rtw89")
         || chip_name.starts_with("nct6")
+        || chip_name.starts_with("nct7")
         || chip_name.starts_with("it86")
         || chip_name.starts_with("it87")
         || chip_name.starts_with("f718")
         || chip_name.starts_with("w83627")
+        || chip_name.starts_with("tuxedo")
 }
 
 fn discover_topology(hwmon_root: &Path) -> Vec<CachedChip> {
@@ -470,6 +502,7 @@ fn discover_channels(hwmon_path: &Path) -> Vec<ChannelPaths> {
             (SensorKind::Power, "cap") => ch.cap = Some(path),
             (_, "crit") => ch.crit = Some(path),
             (SensorKind::Temperature, "emergency") => ch.emergency = Some(path),
+            (SensorKind::Fan, "target") => ch.target = Some(path),
             (_, "fault") => ch.fault = Some(path),
             _ => {}
         }
@@ -569,9 +602,13 @@ fn poll_chip_channels(chip: &CachedChip) -> (Vec<HwmonSensor>, Vec<FanReading>) 
     (sensors, fans)
 }
 
+/// Maximum plausible tachometer RPM before treating a Super-I/O register glitch as invalid.
+const MAX_PLAUSIBLE_FAN_RPM: u64 = 50_000;
+
 fn poll_temperature_channel(id: SensorId, ch: &ChannelPaths) -> Option<HwmonSensor> {
     let raw_input = ch.input.as_deref().and_then(fd_reader::read_sysfs_i64)?;
-    let value = milli_to_unit(raw_input);
+    // Discard unwired Super-I/O thermistor sentinels (e.g. -128 °C / 255 °C on AUXTIN pins).
+    let value = filter_temp_bound_millidegrees(raw_input)?;
 
     let label = read_channel_label(ch.label.as_deref(), id.kind, id.channel);
     let min = ch
@@ -614,6 +651,9 @@ fn poll_fan_channel(
     ch: &ChannelPaths,
 ) -> Option<(HwmonSensor, FanReading)> {
     let raw_rpm = ch.input.as_deref().and_then(fd_reader::read_sysfs_u64)?;
+    if raw_rpm > MAX_PLAUSIBLE_FAN_RPM {
+        return None;
+    }
     let rpm = u32::try_from(raw_rpm).unwrap_or(u32::MAX);
 
     let label = read_channel_label(ch.label.as_deref(), id.kind, id.channel);
@@ -621,11 +661,19 @@ fn poll_fan_channel(
         .min
         .as_deref()
         .and_then(fd_reader::read_sysfs_u64)
+        .filter(|&v| v <= MAX_PLAUSIBLE_FAN_RPM)
         .map(|v| u32::try_from(v).unwrap_or(u32::MAX));
     let max_rpm = ch
         .max
         .as_deref()
         .and_then(fd_reader::read_sysfs_u64)
+        .filter(|&v| v <= MAX_PLAUSIBLE_FAN_RPM)
+        .map(|v| u32::try_from(v).unwrap_or(u32::MAX));
+    let target_rpm = ch
+        .target
+        .as_deref()
+        .and_then(fd_reader::read_sysfs_u64)
+        .filter(|&v| v <= MAX_PLAUSIBLE_FAN_RPM)
         .map(|v| u32::try_from(v).unwrap_or(u32::MAX));
     let fault = read_fault_flag(ch.fault.as_deref());
 
@@ -648,7 +696,9 @@ fn poll_fan_channel(
         rpm,
         min_rpm,
         max_rpm,
+        target_rpm,
         pwm_percent: None,
+        fault,
     };
 
     Some((sensor, fan))
@@ -767,7 +817,90 @@ fn is_pci_device_suspended(device_path: Option<&str>) -> bool {
     let Some(raw) = fd_reader::read_sysfs_trimmed(&status_path, &mut buf) else {
         return false;
     };
-    matches!(raw, "suspended" | "suspending")
+    matches!(raw, "suspended" | "suspending" | "resuming")
+}
+
+/// Appends `/sys/class/thermal/thermal_zone*` temperature sensors that are NOT already bridged
+/// into `/sys/class/hwmon` (notably Linux `x86_pkg_temp` which sets `no_hwmon = true`, plus
+/// ARM64/ACPI thermal zones on kernels without `CONFIG_THERMAL_HWMON`).
+fn append_missing_thermal_zones(thermal_root: &Path, chips: &mut Vec<CachedChip>) {
+    let Ok(entries) = fs::read_dir(thermal_root) else {
+        return;
+    };
+
+    let mut zones: Vec<(u32, String, PathBuf)> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let os_name = entry.file_name();
+            let dir_name = os_name.to_str()?;
+            let idx = dir_name.strip_prefix("thermal_zone")?.parse::<u32>().ok()?;
+            let path = entry.path();
+            if !path.is_dir() {
+                return None;
+            }
+            Some((idx, dir_name.to_owned(), path))
+        })
+        .collect();
+    zones.sort_by_key(|(idx, _, _)| *idx);
+
+    let mut type_buf = [0_u8; 128];
+    let mut added_any = false;
+
+    for (idx, zone_dir_name, zone_path) in zones {
+        let temp_path = zone_path.join("temp");
+        if !temp_path.is_file() {
+            continue;
+        }
+        let Some(zone_type) = fd_reader::read_sysfs_trimmed(zone_path.join("type"), &mut type_buf)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+
+        // Skip thermal zones whose driver/type is already bridged into `/sys/class/hwmon`.
+        let already_bridged = chips.iter().any(|c| {
+            c.chip_name.eq_ignore_ascii_case(zone_type)
+                || c.device_id == zone_dir_name
+                || c.device_path
+                    .as_deref()
+                    .is_some_and(|p| p.ends_with(&zone_dir_name))
+        });
+        if already_bridged {
+            continue;
+        }
+
+        let mut ch = ChannelPaths::new(SensorKind::Temperature, 1);
+        ch.input = Some(temp_path);
+        ch.label = Some(zone_path.join("type"));
+        let mut trip_buf = [0_u8; 64];
+        for i in 0..8_u32 {
+            let Some(trip_type) = fd_reader::read_sysfs_trimmed(
+                zone_path.join(format!("trip_point_{i}_type")),
+                &mut trip_buf,
+            ) else {
+                break;
+            };
+            if trip_type.eq_ignore_ascii_case("critical") {
+                ch.crit = Some(zone_path.join(format!("trip_point_{i}_temp")));
+                break;
+            }
+        }
+
+        let bus_class = classify_bus_class(zone_type, None);
+        chips.push(CachedChip {
+            hwmon_dir: zone_dir_name.clone(),
+            chip_name: zone_type.to_owned(),
+            device_id: format!("tz{idx}"),
+            device_path: Some(zone_path.to_string_lossy().into_owned()),
+            bus_class,
+            channels: vec![ch],
+        });
+        added_any = true;
+    }
+
+    if added_any {
+        sort_and_disambiguate_chips(chips);
+    }
 }
 
 fn milli_to_unit(milli: i64) -> f32 {

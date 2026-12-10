@@ -35,7 +35,9 @@ fn make_fan(
         rpm,
         min_rpm: Some(0),
         max_rpm,
+        target_rpm: None,
         pwm_percent,
+        fault: false,
     }
 }
 

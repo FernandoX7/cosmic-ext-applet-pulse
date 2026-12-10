@@ -181,7 +181,9 @@ fn overview_chart_caches_invalidate_selectively_per_mutated_card() {
             rpm: 2000 + chan * 200,
             min_rpm: Some(0),
             max_rpm: Some(5000),
+            target_rpm: None,
             pwm_percent: Some(40.0),
+            fault: false,
         });
     }
     snap.memory.total_kib = 32 * 1024 * 1024;
@@ -440,7 +442,9 @@ fn overview_chart_caches_invalidate_when_overflow_fan_or_mount_mutates() {
             rpm: 1200 + chan * 100,
             min_rpm: Some(0),
             max_rpm: Some(4000),
+            target_rpm: None,
             pwm_percent: Some(30.0),
+            fault: false,
         });
         #[allow(clippy::cast_precision_loss)]
         let pct = 15.0 + (idx as f32) * 8.0;
@@ -547,7 +551,9 @@ fn tab_chart_caches_invalidate_selectively_by_active_tab_and_mutated_slot() {
             rpm: 1500 + idx * 300,
             min_rpm: Some(0),
             max_rpm: Some(5000),
+            target_rpm: None,
             pwm_percent: Some(35.0),
+            fault: false,
         });
     }
     // Memory

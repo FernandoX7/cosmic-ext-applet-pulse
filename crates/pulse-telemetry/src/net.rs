@@ -278,7 +278,12 @@ impl NetCollector {
                 now,
                 current_gen,
             );
-            let wifi = merge_wifi_info(self.wifi_cache.get(row.name), proc_wireless.get(row.name));
+            let cached_wifi = if meta.link_state == LinkState::Down {
+                None
+            } else {
+                self.wifi_cache.get(row.name)
+            };
+            let wifi = merge_wifi_info(cached_wifi, proc_wireless.get(row.name));
 
             if !meta.is_virtual {
                 agg_receive_bps += rates.rx_bps;
@@ -294,12 +299,16 @@ impl NetCollector {
             ));
         }
 
-        // Evict disappeared/ephemeral interfaces (e.g. stopped container `veth*`) so state maps
-        // stay bounded over long desktop sessions without allocating a per-tick HashSet.
+        // Evict disappeared/ephemeral interfaces (e.g. stopped container `veth*` or unplugged USB
+        // Wi-Fi dongles) so state maps stay bounded and never replay stale SSIDs on replug.
         self.prev_counters
             .retain(|_, v| v.last_seen_gen == current_gen);
         self.meta_cache
             .retain(|_, v| v.last_seen_gen == current_gen);
+        self.wifi_cache
+            .retain(|name, _| self.meta_cache.contains_key(name));
+        self.wifi_bssid_cache
+            .retain(|name, _| self.meta_cache.contains_key(name));
 
         interfaces.sort_by(|a, b| {
             interface_sort_rank(a.kind)
@@ -881,8 +890,12 @@ fn classify_interface(name: &str, hints: SysfsClassHints) -> (InterfaceKind, boo
     }
 
     // 2. VPN / tunnel interfaces (`tailscale*`, `wg*`, `tun*`, `tap*`, `utun*`, `nordlynx*`,
-    //    `mullvad*`, `proton*`, `ARPHRD_NONE == 65534`, PPP/GRE/IPIP tunnels).
-    if is_vpn_name(name) || is_vpn_arphrd_type(hints.arphrd_type) {
+    //    `mullvad*`, `proton*`, `zt*`, `ARPHRD_NONE == 65534` on virtual backing, PPP/GRE/IPIP).
+    //    Exclude `DeviceBacking::Physical` from `ARPHRD_NONE` so physical 4G/5G WWAN modems
+    //    (`wwan0`, `wwp*` using `qmi_wwan` raw_ip / `cdc_mbim`) stay physical.
+    if is_vpn_name(name)
+        || (hints.backing != DeviceBacking::Physical && is_vpn_arphrd_type(hints.arphrd_type))
+    {
         return (InterfaceKind::Vpn, true, true);
     }
 
@@ -949,6 +962,8 @@ fn is_vpn_name(name: &str) -> bool {
         "ppp",
         "cscotun",
         "cloudflarewarp",
+        "zt",
+        "ham",
     ];
     let lower = name.to_ascii_lowercase();
     VPN_PREFIXES.iter().any(|p| lower.starts_with(p))
@@ -956,7 +971,7 @@ fn is_vpn_name(name: &str) -> bool {
 
 fn is_bridge_name(name: &str) -> bool {
     const BRIDGE_PREFIXES: &[&str] = &[
-        "docker", "br-", "virbr", "podman", "lxcbr", "lxdbr", "incusbr", "vmbr",
+        "docker", "br-", "virbr", "podman", "lxcbr", "lxdbr", "incusbr", "vmbr", "waydroid",
     ];
     BRIDGE_PREFIXES.iter().any(|p| name.starts_with(p))
 }
@@ -991,12 +1006,18 @@ const fn interface_sort_rank(kind: InterfaceKind) -> u8 {
     }
 }
 
-/// Selects the best active physical interface name when at least one physical link is up.
+/// Selects the best active physical interface name when at least one physical link is up
+/// (or reports `operstate == "unknown"` with active physical carrier, as on USB gadget/RNDIS NICs).
 fn select_primary_interface(interfaces: &[NetworkInterfaceSnapshot]) -> Option<String> {
     interfaces
         .iter()
-        .filter(|iface| !iface.is_virtual && iface.link_state == LinkState::Up)
+        .filter(|iface| {
+            !iface.is_virtual
+                && (iface.link_state == LinkState::Up
+                    || (iface.link_state == LinkState::Unknown && iface.carrier == Some(true)))
+        })
         .max_by(|a, b| {
+            let up_rank = |i: &NetworkInterfaceSnapshot| u8::from(i.link_state == LinkState::Up);
             let carrier_rank = |i: &NetworkInterfaceSnapshot| u8::from(i.carrier != Some(false));
             let kind_rank = |i: &NetworkInterfaceSnapshot| match i.kind {
                 InterfaceKind::Ethernet => 2_u8,
@@ -1006,8 +1027,9 @@ fn select_primary_interface(interfaces: &[NetworkInterfaceSnapshot]) -> Option<S
             let total_bytes =
                 |i: &NetworkInterfaceSnapshot| i.rx_bytes_total.saturating_add(i.tx_bytes_total);
 
-            carrier_rank(a)
-                .cmp(&carrier_rank(b))
+            up_rank(a)
+                .cmp(&up_rank(b))
+                .then_with(|| carrier_rank(a).cmp(&carrier_rank(b)))
                 .then_with(|| kind_rank(a).cmp(&kind_rank(b)))
                 .then_with(|| a.speed_mbps.unwrap_or(0).cmp(&b.speed_mbps.unwrap_or(0)))
                 .then_with(|| total_bytes(a).cmp(&total_bytes(b)))
@@ -1029,9 +1051,11 @@ fn build_nm_wifi_info(
     let ssid = ssid_raw.and_then(decode_ssid_bytes);
     let signal_percent = strength.map(|s| s.min(100));
     let frequency_mhz = frequency_mhz.filter(|&f| f > 0);
-    let bitrate_kbps = max_bitrate_kbps
+    // Prefer the interface's actual current negotiated bitrate (`Device.Wireless.Bitrate`),
+    // falling back to the AP's advertised ceiling (`AccessPoint.MaxBitrate`) when unavailable.
+    let bitrate_kbps = dev_bitrate_kbps
         .filter(|&b| b > 0)
-        .or_else(|| dev_bitrate_kbps.filter(|&b| b > 0));
+        .or_else(|| max_bitrate_kbps.filter(|&b| b > 0));
     let bssid = hw_address
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -1111,6 +1135,7 @@ fn is_nm_absent_error(err: &zbus::Error) -> bool {
                 | "org.freedesktop.DBus.Error.NameHasNoOwner"
                 | "org.freedesktop.DBus.Error.UnknownObject"
                 | "org.freedesktop.DBus.Error.UnknownInterface"
+                | "org.freedesktop.DBus.Error.AccessDenied"
         ),
         zbus::Error::FDO(fdo_err) => matches!(
             fdo_err.as_ref(),
@@ -1118,6 +1143,7 @@ fn is_nm_absent_error(err: &zbus::Error) -> bool {
                 | zbus::fdo::Error::NameHasNoOwner(_)
                 | zbus::fdo::Error::UnknownObject(_)
                 | zbus::fdo::Error::UnknownInterface(_)
+                | zbus::fdo::Error::AccessDenied(_)
         ),
         _ => false,
     }
@@ -1678,8 +1704,14 @@ Inter-| sta-|   Quality        |   Discarded packets               | Missed | WE
         assert_eq!(nm_wifi.signal_percent, Some(56));
         assert_eq!(nm_wifi.signal_dbm, None);
         assert_eq!(nm_wifi.frequency_mhz, Some(5320));
-        assert_eq!(nm_wifi.bitrate_kbps, Some(1_170_000));
+        // Prefers actual negotiated Device.Wireless.Bitrate over AP MaxBitrate.
+        assert_eq!(nm_wifi.bitrate_kbps, Some(245_000));
         assert_eq!(bssid.as_deref(), Some("78:BB:5C:87:F1:48"));
+
+        // Falls back to AP MaxBitrate when negotiated bitrate is 0 / unavailable.
+        let (fallback_wifi, _) =
+            build_nm_wifi_info(None, Some(70), Some(2437), Some(300_000), Some(0), None);
+        assert_eq!(fallback_wifi.bitrate_kbps, Some(300_000));
 
         // End-to-end fixture merge: procfs supplies `signal_dbm`, NM cache supplies SSID/freq/bitrate.
         let dir = tempfile::tempdir().expect("tempdir");
@@ -1722,7 +1754,7 @@ Inter-| sta-|   Quality        |   Discarded packets               | Missed | WE
         assert_eq!(merged.signal_percent, Some(56));
         assert_eq!(merged.signal_dbm, Some(-58));
         assert_eq!(merged.frequency_mhz, Some(5320));
-        assert_eq!(merged.bitrate_kbps, Some(1_170_000));
+        assert_eq!(merged.bitrate_kbps, Some(245_000));
 
         // Primary interface falls back to Wi-Fi when it is the only active physical NIC.
         assert_eq!(snap.primary_interface.as_deref(), Some("wlp131s0f0"));
@@ -1758,7 +1790,7 @@ Inter-| sta-|   Quality        |   Discarded packets               | Missed | WE
         assert_eq!(wifi.signal_percent, Some(59));
         assert_eq!(wifi.signal_dbm, None);
         assert_eq!(wifi.frequency_mhz, Some(5320));
-        assert_eq!(wifi.bitrate_kbps, Some(1_170_000));
+        assert_eq!(wifi.bitrate_kbps, Some(245_000));
         assert_eq!(bssid.as_deref(), Some("78:BB:5C:87:F1:48"));
     }
 

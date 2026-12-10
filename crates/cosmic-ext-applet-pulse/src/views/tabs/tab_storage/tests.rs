@@ -77,6 +77,8 @@ fn make_disk(name: &str, kind: DiskKind, read_bps: f64, write_bps: f64) -> DiskI
         busy_percent: Some(28.0),
         total_bytes_read: 500_000_000_000,
         total_bytes_written: 250_000_000_000,
+        dm_name: None,
+        backing_disks: Vec::new(),
     }
 }
 

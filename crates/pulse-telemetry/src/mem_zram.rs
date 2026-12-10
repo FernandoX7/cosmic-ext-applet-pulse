@@ -94,7 +94,7 @@ impl ZramDeviceHandle {
 
     fn poll(&mut self) -> Result<Option<ZramSnapshot>, ()> {
         let mut mm_buf = [0_u8; SMALL_SYSFS_BUF_SIZE];
-        let Ok(mm_bytes) = self.mm_stat.read_into(&mut mm_buf) else {
+        let Ok(mm_bytes) = self.mm_stat.read_single_into(&mut mm_buf) else {
             return Err(());
         };
         let Some(stat) = parse_zram_mm_stat(mm_bytes) else {
@@ -104,7 +104,7 @@ impl ZramDeviceHandle {
         let mut size_buf = [0_u8; TINY_SYSFS_BUF_SIZE];
         let disksize_bytes = self
             .disksize
-            .read_into(&mut size_buf)
+            .read_single_into(&mut size_buf)
             .ok()
             .and_then(parse_u64_ascii)
             .unwrap_or(0);
@@ -112,7 +112,7 @@ impl ZramDeviceHandle {
         let mut alg_buf = [0_u8; SMALL_SYSFS_BUF_SIZE];
         let algorithm = self
             .comp_algorithm
-            .read_into(&mut alg_buf)
+            .read_single_into(&mut alg_buf)
             .ok()
             .and_then(parse_zram_comp_algorithm)
             .map(str::to_owned);
@@ -211,6 +211,14 @@ impl MemZramCollector {
 
     fn poll_zram(&mut self, swap_devices: &[SwapDeviceSnapshot]) -> Vec<ZramSnapshot> {
         if self.zram_scanned {
+            // Prune removed swap ZRAM names so remove-and-readd hotplug triggers a rescan cleanly.
+            self.seen_swap_zrams.retain(|seen| {
+                swap_devices.iter().any(|dev| {
+                    dev.kind == SwapDeviceKind::Zram
+                        && extract_zram_name_from_swap_path(&dev.path) == Some(seen.as_str())
+                })
+            });
+
             let mut newly_seen_swap_zram = false;
             for dev in swap_devices {
                 if dev.kind != SwapDeviceKind::Zram {
@@ -234,9 +242,14 @@ impl MemZramCollector {
 
         let (mut snapshots, had_io_error) = self.poll_zram_handles();
         if had_io_error {
-            // A previously discovered ZRAM device disappeared or was recreated; rescan once.
+            // A previously discovered ZRAM device disappeared or was recreated; rescan once
+            // and drop any permanently unreadable handles so broken nodes cannot spin every tick.
             self.rescan_zram();
-            let (refreshed, _) = self.poll_zram_handles();
+            let (refreshed, still_errored) = self.poll_zram_handles();
+            if still_errored {
+                self.zram_handles
+                    .retain(|h| refreshed.iter().any(|s| s.name == h.name));
+            }
             snapshots = refreshed;
         }
         snapshots
@@ -276,6 +289,8 @@ pub fn parse_meminfo_bytes(bytes: &[u8]) -> MemorySnapshot {
     let mut slab = 0_u64;
     let mut sreclaimable: Option<u64> = None;
     let mut kreclaimable: Option<u64> = None;
+    let mut zswap = 0_u64;
+    let mut zswapped = 0_u64;
 
     for line in split_lines(bytes) {
         let Some(colon_pos) = line.iter().position(|&b| b == b':') else {
@@ -307,6 +322,8 @@ pub fn parse_meminfo_bytes(bytes: &[u8]) -> MemorySnapshot {
             b"Slab" => slab = val,
             b"SReclaimable" => sreclaimable = Some(val),
             b"KReclaimable" => kreclaimable = Some(val),
+            b"Zswap" => zswap = val,
+            b"Zswapped" => zswapped = val,
             _ => {}
         }
     }
@@ -345,6 +362,8 @@ pub fn parse_meminfo_bytes(bytes: &[u8]) -> MemorySnapshot {
         swap_free_kib: swap_free,
         swap_used_kib,
         swap_cached_kib: swap_cached,
+        zswap_kib: zswap,
+        zswapped_kib: zswapped,
         swap_usage_percent: percent_u64(swap_used_kib, swap_total),
         swap_devices: Vec::new(),
         zram_devices: Vec::new(),
@@ -490,8 +509,12 @@ fn discover_zram_devices(sys_root: &Path) -> Vec<ZramDeviceHandle> {
         let Some(index) = parse_zram_index(fname.as_encoded_bytes()) else {
             continue;
         };
+        let dir = entry.path();
+        if !dir.join("mm_stat").is_file() {
+            continue;
+        }
         let name = fname.to_string_lossy().into_owned();
-        handles.push(ZramDeviceHandle::new(index, name, &entry.path()));
+        handles.push(ZramDeviceHandle::new(index, name, &dir));
     }
 
     handles.sort_by_key(|h| h.index);

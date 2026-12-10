@@ -44,6 +44,8 @@ fn make_full_snapshot() -> SystemSnapshot {
         swap_used_kib: 3 * GIB_KIB,
         swap_cached_kib: 128 * MIB_KIB,
         swap_usage_percent: 15.0,
+        zswap_kib: 0,
+        zswapped_kib: 0,
         swap_devices: vec![
             SwapDeviceSnapshot {
                 path: String::from("/dev/zram0"),

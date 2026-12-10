@@ -59,6 +59,8 @@ struct DiskStatSample {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct DiskStaticMeta {
     model: Option<String>,
+    dm_name: Option<String>,
+    backing_disks: Vec<String>,
     kind: DiskKind,
     size_bytes: u64,
     is_partition: bool,
@@ -383,6 +385,8 @@ fn build_disk_io_snapshot(
     DiskIoSnapshot {
         name: name.to_owned(),
         model: meta.model.clone(),
+        dm_name: meta.dm_name.clone(),
+        backing_disks: meta.backing_disks.clone(),
         kind: meta.kind,
         size_bytes: meta.size_bytes,
         read_bytes_per_sec,
@@ -484,19 +488,113 @@ fn read_disk_static_meta(sys_root: &Path, name: &str) -> DiskStaticMeta {
         .map_or(0, |sectors| sectors.saturating_mul(SECTOR_BYTES));
 
     let mut model_buf = [0_u8; 256];
+    let dm_name = if name.starts_with("dm-") {
+        read_sysfs_trimmed(block_dir.join("dm/name"), &mut model_buf)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    } else {
+        None
+    };
+
     let model = read_sysfs_trimmed(block_dir.join("device/model"), &mut model_buf)
         .filter(|s| !s.is_empty())
-        .map(str::to_owned);
+        .map(str::to_owned)
+        .or_else(|| {
+            read_sysfs_trimmed(block_dir.join("device/name"), &mut model_buf)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        })
+        .or_else(|| dm_name.clone());
 
     let rotational = read_sysfs_u64(block_dir.join("queue/rotational"));
     let kind = classify_disk_kind(name, rotational);
+    let backing_disks = if kind == DiskKind::Virtual {
+        resolve_backing_physical_disks(sys_root, name)
+    } else {
+        Vec::new()
+    };
 
     DiskStaticMeta {
         model,
+        dm_name,
+        backing_disks,
         kind,
         size_bytes,
         is_partition,
     }
+}
+
+/// Recursively resolves `<sys_root>/block/<name>/slaves/*` for stacked virtual volumes
+/// (Pop!_OS LUKS + LVM `dm-1` -> `dm-0` -> `nvme0n1p3` -> `nvme0n1`, MD RAID, bcache) into
+/// deduplicated, sorted underlying whole-disk names.
+fn resolve_backing_physical_disks(sys_root: &Path, root_name: &str) -> Vec<String> {
+    const MAX_SLAVE_DEPTH: usize = 8;
+    let mut visited = Vec::new();
+    let mut stack = vec![(root_name.to_owned(), 0_usize)];
+    let mut backing = Vec::new();
+
+    while let Some((curr, depth)) = stack.pop() {
+        if depth >= MAX_SLAVE_DEPTH || visited.iter().any(|v| v == &curr) {
+            continue;
+        }
+        visited.push(curr.clone());
+
+        let slaves_dir = sys_root.join("block").join(&curr).join("slaves");
+        let Ok(entries) = std::fs::read_dir(&slaves_dir) else {
+            continue;
+        };
+
+        for entry in entries.flatten() {
+            let os_name = entry.file_name();
+            let Some(slave_name) = os_name.to_str() else {
+                continue;
+            };
+            if slave_name.is_empty() {
+                continue;
+            }
+            let whole = strip_partition_suffix_to_whole_disk(slave_name);
+            let slave_has_slaves = sys_root
+                .join("block")
+                .join(whole)
+                .join("slaves")
+                .read_dir()
+                .ok()
+                .and_then(|mut it| it.next())
+                .is_some();
+
+            if slave_has_slaves {
+                stack.push((whole.to_owned(), depth + 1));
+            } else if !whole.starts_with("dm-")
+                && !whole.starts_with("md")
+                && !backing.iter().any(|b| b == whole)
+            {
+                backing.push(whole.to_owned());
+            }
+        }
+    }
+
+    backing.sort_unstable();
+    backing
+}
+
+/// Strips a Linux partition suffix from a block device name (`nvme0n1p3` -> `nvme0n1`,
+/// `mmcblk0p2` -> `mmcblk0`, `sda2` -> `sda`, `vda1` -> `vda`).
+fn strip_partition_suffix_to_whole_disk(name: &str) -> &str {
+    if has_p_digit_partition_suffix(name)
+        && let Some(p_idx) = name.rfind('p')
+    {
+        return &name[..p_idx];
+    }
+    if (name.starts_with("sd")
+        || name.starts_with("vd")
+        || name.starts_with("xvd")
+        || name.starts_with("hd"))
+        && let Some(idx) = name.bytes().rposition(|b| !b.is_ascii_digit())
+        && idx + 1 < name.len()
+    {
+        return &name[..=idx];
+    }
+    name
 }
 
 /// Classifies a block device into [`DiskKind`] from its name and `queue/rotational` sysfs flag.
@@ -506,9 +604,11 @@ fn classify_disk_kind(name: &str, rotational: Option<u64>) -> DiskKind {
     }
     if name.starts_with("dm-")
         || name.starts_with("md")
+        || name.starts_with("bcache")
         || name.starts_with("loop")
         || name.starts_with("zram")
         || name.starts_with("ram")
+        || name.strip_prefix("zd").is_some_and(is_non_empty_digits)
     {
         return DiskKind::Virtual;
     }
@@ -531,16 +631,26 @@ fn is_running_in_flatpak() -> bool {
 }
 
 /// Returns `true` when `mount_point` is an internal Flatpak sandbox bind-mount target
-/// (`/app`, `/app/*`, `/usr`, `/usr/*`, `/etc`, `/etc/*`, `/run/host`, `/run/host/*`)
-/// that should be hidden so host block devices do not appear as container system directories.
+/// (`/app`, `/usr`, `/etc`, `/run/host`, `/run/flatpak`, or `--filesystem=xdg-config/cosmic`
+/// config bind mounts under `/.config/cosmic` / `/.var/app`) that should be hidden so host
+/// block devices do not leak as read-only container directories.
 fn is_flatpak_internal_mount(mount_point: &str) -> bool {
-    const INTERNAL_PREFIXES: &[&str] = &["/app", "/usr", "/etc", "/run/host"];
-    INTERNAL_PREFIXES.iter().any(|&prefix| {
+    const INTERNAL_PREFIXES: &[&str] = &["/app", "/usr", "/etc", "/run/host", "/run/flatpak"];
+    if INTERNAL_PREFIXES.iter().any(|&prefix| {
         mount_point == prefix
             || mount_point
                 .strip_prefix(prefix)
                 .is_some_and(|rest| rest.starts_with('/'))
-    })
+    }) {
+        return true;
+    }
+
+    // Flatpak `--filesystem=xdg-config/cosmic:ro` and app data mounts bind host config subdirs
+    // directly under `$HOME/.config/cosmic` and `$HOME/.var/app`.
+    mount_point.ends_with("/.config/cosmic")
+        || mount_point.contains("/.config/cosmic/")
+        || mount_point.ends_with("/.var/app")
+        || mount_point.contains("/.var/app/")
 }
 
 /// Parses `/proc/self/mounts` or `/proc/mounts` bytes, decoding octal escapes and filtering out
@@ -650,6 +760,19 @@ fn is_pseudo_filesystem(fs_type: &str) -> bool {
             | "fuse.revokefs-fuse"
             | "fuse.rofiles-fuse"
             | "fuse.AppImage"
+            | "fuse.squashfuse"
+            | "fuse.fuse-overlayfs"
+            | "erofs"
+            // Network/remote filesystems must be skipped so synchronous `statvfs()` on a stale
+            // or disconnected NAS/VPN share never freezes the `pulse-poller` OS thread.
+            | "nfs"
+            | "nfs4"
+            | "cifs"
+            | "smb3"
+            | "smbfs"
+            | "fuse.sshfs"
+            | "fuse.rclone"
+            | "fuse.kio-fuse"
     )
 }
 
@@ -995,10 +1118,13 @@ fn parse_nvme_smart_snapshot(
         attrs.and_then(|m| m.get("unsafe_shutdowns").and_then(|v| variant_as_u64(v)));
     let media_errors = attrs.and_then(|m| m.get("media_errors").and_then(|v| variant_as_u64(v)));
 
+    // Require genuine SMART telemetry (non-zero SmartUpdated, temperature, warnings, or non-empty
+    // attribute payload) rather than treating UDisks2's always-present empty `SmartCriticalWarning`
+    // array on QEMU/USB drives as a false-positive "SMART OK".
     let has_smart_data = updated_unix_secs.is_some()
-        || ctrl_props.contains_key("SmartCriticalWarning")
         || temperature_celsius.is_some()
-        || attrs.is_some();
+        || !critical_warnings.is_empty()
+        || attrs.is_some_and(|m| !m.is_empty());
 
     let healthy = has_smart_data.then_some(critical_warnings.is_empty());
 
@@ -1114,7 +1240,7 @@ fn parse_ata_smart_snapshot(
         None
     } else if smart_failing == Some(true) || attrs_failing.is_some() {
         Some(false)
-    } else if smart_failing == Some(false) || updated_unix_secs.is_some() {
+    } else if updated_unix_secs.is_some() {
         Some(true)
     } else {
         None

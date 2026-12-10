@@ -108,6 +108,8 @@ struct BatteryStaticInfo {
 #[derive(Debug)]
 struct BatteryEntry {
     name: String,
+    dir: PathBuf,
+    was_present: bool,
     static_info: BatteryStaticInfo,
     status: Option<PersistentFile>,
     present: Option<PersistentFile>,
@@ -208,6 +210,7 @@ impl PowerCollector {
 
         let mut type_buf = [0_u8; 64];
         let mut scope_buf = [0_u8; 64];
+        let mut usb_pd_mains_candidates: Vec<PathBuf> = Vec::new();
 
         for (name, dir) in entries {
             let Some(supply_type) = read_sysfs_trimmed(dir.join("type"), &mut type_buf) else {
@@ -215,7 +218,7 @@ impl PowerCollector {
             };
             let scope = read_sysfs_trimmed(dir.join("scope"), &mut scope_buf);
 
-            match classify_power_supply(supply_type, scope) {
+            match classify_power_supply(&name, supply_type, scope) {
                 SupplyKind::Mains => {
                     if let Some(online) = open_persistent_if_present(&dir.join("online")) {
                         self.mains.push(MainsEntry { online });
@@ -223,8 +226,12 @@ impl PowerCollector {
                 }
                 SupplyKind::SystemBattery => {
                     let static_info = read_battery_static_info(&dir);
+                    let initial_present =
+                        read_sysfs_u64(dir.join("present")).is_none_or(|v| v != 0);
                     self.batteries.push(BatteryEntry {
                         name,
+                        dir: dir.clone(),
+                        was_present: initial_present,
                         static_info,
                         status: open_persistent_if_present(&dir.join("status")),
                         present: open_persistent_if_present(&dir.join("present")),
@@ -236,7 +243,21 @@ impl PowerCollector {
                         energy_now: open_persistent_if_present(&dir.join("energy_now")),
                     });
                 }
-                SupplyKind::Ignored => {}
+                SupplyKind::Ignored => {
+                    if is_system_usb_pd_charger(&name, supply_type, scope) {
+                        usb_pd_mains_candidates.push(dir);
+                    }
+                }
+            }
+        }
+
+        // On USB-C-only laptops/Chromebooks/ARM64 boards without a legacy ACPI `Mains` node
+        // (e.g. `cros-usbpd-charger`, `qcom-smbchg`), fall back to system-scoped USB-PD chargers.
+        if self.mains.is_empty() {
+            for dir in usb_pd_mains_candidates {
+                if let Some(online) = open_persistent_if_present(&dir.join("online")) {
+                    self.mains.push(MainsEntry { online });
+                }
             }
         }
     }
@@ -296,7 +317,18 @@ impl PowerCollector {
         let mut status_changed = self.last_bat_statuses.len() != self.batteries.len();
 
         for (idx, entry) in self.batteries.iter_mut().enumerate() {
-            let sample = poll_battery_entry(entry, &mut buf);
+            let mut sample = poll_battery_entry(entry, &mut buf);
+            // If a removable battery bay transitioned from absent to present (e.g. ThinkPad BAT1
+            // snapped in after boot), reload static metadata and open newly populated sysfs nodes.
+            if sample.present && !entry.was_present {
+                reopen_battery_entry_after_insert(entry);
+                sample = poll_battery_entry(entry, &mut buf);
+            } else if force_ac_refresh && sample.present {
+                // Refresh mutable firmware charge thresholds when detail/Power views are open.
+                refresh_battery_thresholds(&entry.dir, &mut entry.static_info);
+            }
+            entry.was_present = sample.present;
+
             let bat_snap = compute_battery_snapshot(
                 &entry.name,
                 &entry.static_info,
@@ -343,6 +375,21 @@ impl PowerCollector {
             ..Default::default()
         };
         self.sync_cached_profiles(&mut snap);
+        // Mirror per-battery sysfs thresholds into `PowerSnapshot.charge_thresholds` when no
+        // daemon-provided thresholds exist (non-System76 ThinkPad/Framework/ASUS/Dell laptops).
+        if snap.charge_thresholds.is_none()
+            && let Some(pair) = snap.batteries.iter().find_map(|b| {
+                if !b.present {
+                    return None;
+                }
+                match (b.charge_start_threshold, b.charge_end_threshold) {
+                    (Some(start), Some(end)) => Some((start, end)),
+                    _ => None,
+                }
+            })
+        {
+            snap.charge_thresholds = Some(pair);
+        }
         snap
     }
 
@@ -450,16 +497,21 @@ impl PowerCollector {
     }
 }
 
-/// Classifies a `power_supply` entry by `type` and optional `scope`.
+/// Classifies a `power_supply` entry by `name`, `type`, and optional `scope`.
 ///
 /// Entries explicitly scoped to a peripheral or connected device (`scope == "Device"`,
-/// such as USB-C UCSI ports or Bluetooth/HID peripheral batteries) are ignored.
-fn classify_power_supply(supply_type: &str, scope: Option<&str>) -> SupplyKind {
+/// such as USB-C UCSI ports or Bluetooth/HID peripheral batteries) or matching known
+/// wireless peripheral prefixes are ignored.
+fn classify_power_supply(name: &str, supply_type: &str, scope: Option<&str>) -> SupplyKind {
     if let Some(scope_val) = scope {
         let trimmed = scope_val.trim();
         if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("System") {
             return SupplyKind::Ignored;
         }
+    }
+
+    if is_known_peripheral_battery_name(name) {
+        return SupplyKind::Ignored;
     }
 
     match supply_type.trim() {
@@ -469,14 +521,88 @@ fn classify_power_supply(supply_type: &str, scope: Option<&str>) -> SupplyKind {
     }
 }
 
-/// Opens a [`PersistentFile`] eagerly if `path` exists; returns `None` on `NotFound` so
-/// absent sysfs attributes (e.g. `power_now`/`energy_now` on `BAT0`) incur zero per-tick syscalls.
+fn is_known_peripheral_battery_name(name: &str) -> bool {
+    const PREFIXES: &[&str] = &[
+        "hidpp_battery",
+        "hid-",
+        "wacom_battery",
+        "ps-controller",
+        "sony_controller",
+        "nintendo_switch_controller",
+    ];
+    let lower = name.to_ascii_lowercase();
+    PREFIXES.iter().any(|p| lower.starts_with(p))
+}
+
+fn is_system_usb_pd_charger(name: &str, supply_type: &str, scope: Option<&str>) -> bool {
+    if let Some(scope_val) = scope {
+        let trimmed = scope_val.trim();
+        if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("System") {
+            return false;
+        }
+    }
+    let lower = name.to_ascii_lowercase();
+    if lower.starts_with("ucsi-source-psy") || lower.starts_with("ucsi_source_psy") {
+        return false;
+    }
+    matches!(
+        supply_type.trim(),
+        "USB" | "USB_PD" | "USB_PD_DRP" | "USB_DCP" | "USB_CDP"
+    )
+}
+
+/// Opens a [`PersistentFile`] eagerly if `path` exists; returns `None` on `NotFound` or
+/// `PermissionDenied` so absent/restricted sysfs attributes incur zero per-tick syscalls.
 fn open_persistent_if_present(path: &Path) -> Option<PersistentFile> {
     match PersistentFile::open(path) {
         Ok(pf) => Some(pf),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => None,
+        Err(err)
+            if matches!(
+                err.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
+            ) =>
+        {
+            None
+        }
         Err(_) => Some(PersistentFile::new_lazy(path)),
     }
+}
+
+fn reopen_battery_entry_after_insert(entry: &mut BatteryEntry) {
+    entry.static_info = read_battery_static_info(&entry.dir);
+    if entry.status.is_none() {
+        entry.status = open_persistent_if_present(&entry.dir.join("status"));
+    }
+    if entry.capacity.is_none() {
+        entry.capacity = open_persistent_if_present(&entry.dir.join("capacity"));
+    }
+    if entry.voltage_now.is_none() {
+        entry.voltage_now = open_persistent_if_present(&entry.dir.join("voltage_now"));
+    }
+    if entry.current_now.is_none() {
+        entry.current_now = open_persistent_if_present(&entry.dir.join("current_now"));
+    }
+    if entry.power_now.is_none() {
+        entry.power_now = open_persistent_if_present(&entry.dir.join("power_now"));
+    }
+    if entry.charge_now.is_none() {
+        entry.charge_now = open_persistent_if_present(&entry.dir.join("charge_now"));
+    }
+    if entry.energy_now.is_none() {
+        entry.energy_now = open_persistent_if_present(&entry.dir.join("energy_now"));
+    }
+}
+
+fn refresh_battery_thresholds(dir: &Path, static_info: &mut BatteryStaticInfo) {
+    static_info.charge_start_threshold = read_threshold_percent(&[
+        &dir.join("charge_control_start_threshold"),
+        &dir.join("charge_start_threshold"),
+    ]);
+    static_info.charge_end_threshold = read_threshold_percent(&[
+        &dir.join("charge_control_end_threshold"),
+        &dir.join("charge_end_threshold"),
+        &dir.join("charge_stop_threshold"),
+    ]);
 }
 
 /// Reads static battery attributes once during topology discovery.
@@ -489,14 +615,15 @@ fn read_battery_static_info(dir: &Path) -> BatteryStaticInfo {
 
     let cycle_count = read_sysfs_i64(dir.join("cycle_count")).and_then(|v| u32::try_from(v).ok());
 
-    let charge_start_threshold = read_threshold_percent(
+    let charge_start_threshold = read_threshold_percent(&[
         &dir.join("charge_control_start_threshold"),
         &dir.join("charge_start_threshold"),
-    );
-    let charge_end_threshold = read_threshold_percent(
+    ]);
+    let charge_end_threshold = read_threshold_percent(&[
         &dir.join("charge_control_end_threshold"),
         &dir.join("charge_end_threshold"),
-    );
+        &dir.join("charge_stop_threshold"),
+    ]);
 
     BatteryStaticInfo {
         charge_full_uah: read_sysfs_u64(dir.join("charge_full")),
@@ -519,9 +646,10 @@ fn read_non_empty_sysfs_string(path: &Path, buf: &mut [u8]) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn read_threshold_percent(primary: &Path, fallback: &Path) -> Option<u8> {
-    read_sysfs_u64(primary)
-        .or_else(|| read_sysfs_u64(fallback))
+fn read_threshold_percent(candidates: &[&Path]) -> Option<u8> {
+    candidates
+        .iter()
+        .find_map(read_sysfs_u64)
         .and_then(|v| u8::try_from(v).ok())
         .filter(|&pct| pct <= 100)
 }
@@ -529,7 +657,7 @@ fn read_threshold_percent(primary: &Path, fallback: &Path) -> Option<u8> {
 fn poll_mains_online(mains: &mut [MainsEntry], buf: &mut [u8; 64]) -> Option<bool> {
     let mut saw_any = false;
     for entry in mains {
-        let Ok(bytes) = entry.online.read_into(buf) else {
+        let Ok(bytes) = entry.online.read_single_into(buf) else {
             continue;
         };
         let Some(val) = parse_u64_ascii(bytes) else {
@@ -547,7 +675,7 @@ fn poll_battery_entry(entry: &mut BatteryEntry, buf: &mut [u8; 64]) -> RawBatter
     let explicit_present = entry
         .present
         .as_mut()
-        .map(|pf| pf.read_into(buf).ok().and_then(parse_u64_ascii));
+        .map(|pf| pf.read_single_into(buf).ok().and_then(parse_u64_ascii));
 
     if matches!(explicit_present, Some(Some(0) | None)) {
         return RawBatterySample {
@@ -607,6 +735,7 @@ fn read_pf_str<'a>(pf: &mut Option<PersistentFile>, buf: &'a mut [u8; 64]) -> Op
 /// Computes a complete [`BatterySnapshot`] from static sysfs metadata and a raw Hot-Tier sample,
 /// applying `voltage * current` and `charge * voltage` fallbacks when `power_now`/`energy_*`
 /// attributes are absent.
+#[allow(clippy::too_many_lines)]
 fn compute_battery_snapshot(
     name: &str,
     static_info: &BatteryStaticInfo,
@@ -635,24 +764,33 @@ fn compute_battery_snapshot(
         };
     }
 
-    // Prefer instantaneous voltage_now when non-zero; fall back to voltage_min_design otherwise.
-    let voltage_ref_uv = sample
+    // Instantaneous power uses live `voltage_now` (fallback `voltage_min_design`), while
+    // `charge_* -> Wh` capacities prefer nominal `voltage_min_design` (matching UPower) so
+    // full/design Wh values do not drift ~20-25% as Li-ion terminal voltage sags during discharge.
+    let power_voltage_uv = sample
         .voltage_now_uv
         .filter(|&v| v > 0)
         .or_else(|| static_info.voltage_min_design_uv.filter(|&v| v > 0));
+    let energy_voltage_uv = static_info
+        .voltage_min_design_uv
+        .filter(|&v| v > 0)
+        .or_else(|| sample.voltage_now_uv.filter(|&v| v > 0));
 
-    let power_watts_f64 = compute_power_watts(sample, voltage_ref_uv);
-    let energy_now_wh_f64 =
-        compute_energy_wh(sample.energy_now_uwh, sample.charge_now_uah, voltage_ref_uv);
+    let power_watts_f64 = compute_power_watts(sample, power_voltage_uv);
+    let energy_now_wh_f64 = compute_energy_wh(
+        sample.energy_now_uwh,
+        sample.charge_now_uah,
+        energy_voltage_uv,
+    );
     let energy_full_wh_f64 = compute_energy_wh(
         static_info.energy_full_uwh,
         static_info.charge_full_uah,
-        voltage_ref_uv,
+        energy_voltage_uv,
     );
     let energy_full_design_wh_f64 = compute_energy_wh(
         static_info.energy_full_design_uwh,
         static_info.charge_full_design_uah,
-        voltage_ref_uv,
+        energy_voltage_uv,
     );
 
     let health_percent = compute_ratio_percent(
@@ -889,7 +1027,18 @@ fn is_service_unavailable(err: &zbus::Error) -> bool {
         zbus::Error::FDO(fdo_err)
             if matches!(
                 fdo_err.as_ref(),
-                zbus::fdo::Error::ServiceUnknown(_) | zbus::fdo::Error::NameHasNoOwner(_)
+                zbus::fdo::Error::ServiceUnknown(_)
+                    | zbus::fdo::Error::NameHasNoOwner(_)
+                    | zbus::fdo::Error::AccessDenied(_)
+            )
+    ) || matches!(
+        err,
+        zbus::Error::MethodError(name, _, _)
+            if matches!(
+                name.as_str(),
+                "org.freedesktop.DBus.Error.ServiceUnknown"
+                    | "org.freedesktop.DBus.Error.NameHasNoOwner"
+                    | "org.freedesktop.DBus.Error.AccessDenied"
             )
     )
 }
@@ -1054,24 +1203,25 @@ mod tests {
         assert_approx(b.voltage_volts, 16.0, 1e-4, "voltage_volts");
         assert_approx(b.current_amps, 1.5, 1e-4, "current_amps");
 
-        // (16_000_000 * 1_500_000) / 1e12 = 24.0 W
+        // (16_000_000 * 1_500_000) / 1e12 = 24.0 W (live voltage_now * |current_now|)
         assert_approx(b.power_watts, 24.0, 1e-4, "power_watts");
-        // (4_719_100 * 16_000_000) / 1e12 = 75.5056 Wh
-        assert_approx(b.energy_now_wh, 75.5056, 1e-3, "energy_now_wh");
-        // (5_755_000 * 16_000_000) / 1e12 = 92.08 Wh
-        assert_approx(b.energy_full_wh, 92.08, 1e-3, "energy_full_wh");
-        // (6_280_000 * 16_000_000) / 1e12 = 100.48 Wh
+        // Charge -> Wh uses nominal voltage_min_design (15.2 V, matching UPower) to avoid ~25% Wh drift:
+        // (4_719_100 * 15_200_000) / 1e12 = 71.73032 Wh
+        assert_approx(b.energy_now_wh, 71.73032, 1e-3, "energy_now_wh");
+        // (5_755_000 * 15_200_000) / 1e12 = 87.476 Wh
+        assert_approx(b.energy_full_wh, 87.476, 1e-3, "energy_full_wh");
+        // (6_280_000 * 15_200_000) / 1e12 = 95.456 Wh
         assert_approx(
             b.energy_full_design_wh,
-            100.48,
+            95.456,
             1e-3,
             "energy_full_design_wh",
         );
         // 5_755_000 / 6_280_000 * 100 = 91.64013 %
         assert_approx(b.health_percent, 91.64013, 1e-3, "health_percent");
 
-        // 75.5056 / 24.0 * 3600 = 11325.84 -> 11326 s
-        assert_eq!(b.time_to_empty_secs, Some(11_326));
+        // 71.73032 / 24.0 * 3600 = 10759.548 -> 10760 s
+        assert_eq!(b.time_to_empty_secs, Some(10_760));
         assert_eq!(b.time_to_full_secs, None);
         assert_eq!(b.cycle_count, Some(0));
         assert_eq!(b.manufacturer.as_deref(), Some("Notebook"));
@@ -1092,8 +1242,9 @@ mod tests {
         assert_eq!(b2.status, BatteryStatus::Full);
         assert_approx(b2.capacity_percent, 100.0, 1e-4, "capacity full");
         assert_approx(b2.power_watts, 0.0, 1e-5, "power full");
-        // (5_755_000 * 16_662_000) / 1e12 = 95.88981 Wh
-        assert_approx(b2.energy_now_wh, 95.88981, 1e-3, "energy_now full");
+        // Uses nominal voltage_min_design (15.2 V) so Wh stays stable across voltage swings:
+        // (5_755_000 * 15_200_000) / 1e12 = 87.476 Wh (matching energy_full_wh).
+        assert_approx(b2.energy_now_wh, 87.476, 1e-3, "energy_now full");
         assert_eq!(b2.time_to_empty_secs, None);
         assert_eq!(b2.time_to_full_secs, None);
     }
@@ -1280,29 +1431,42 @@ mod tests {
 
     #[test]
     fn classify_power_supply_handles_types_and_scopes() {
-        assert_eq!(classify_power_supply("Mains", None), SupplyKind::Mains);
         assert_eq!(
-            classify_power_supply("Mains\n", Some("System\n")),
+            classify_power_supply("AC", "Mains", None),
             SupplyKind::Mains
         );
         assert_eq!(
-            classify_power_supply("Battery", None),
+            classify_power_supply("ACAD", "Mains\n", Some("System\n")),
+            SupplyKind::Mains
+        );
+        assert_eq!(
+            classify_power_supply("BAT0", "Battery", None),
             SupplyKind::SystemBattery
         );
         assert_eq!(
-            classify_power_supply("Battery", Some("system")),
+            classify_power_supply("BAT1", "Battery", Some("system")),
             SupplyKind::SystemBattery
         );
         assert_eq!(
-            classify_power_supply("Battery", Some("Device")),
+            classify_power_supply("BAT_DEV", "Battery", Some("Device")),
             SupplyKind::Ignored
         );
         assert_eq!(
-            classify_power_supply("USB", Some("Device")),
+            classify_power_supply("hidpp_battery_0", "Battery", None),
             SupplyKind::Ignored
         );
-        assert_eq!(classify_power_supply("USB", None), SupplyKind::Ignored);
-        assert_eq!(classify_power_supply("UPS", None), SupplyKind::Ignored);
+        assert_eq!(
+            classify_power_supply("ucsi-source-psy", "USB", Some("Device")),
+            SupplyKind::Ignored
+        );
+        assert_eq!(
+            classify_power_supply("usb0", "USB", None),
+            SupplyKind::Ignored
+        );
+        assert_eq!(
+            classify_power_supply("ups0", "UPS", None),
+            SupplyKind::Ignored
+        );
     }
 
     #[test]

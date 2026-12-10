@@ -57,8 +57,11 @@ struct CachedDrmCard {
     vendor_id: u16,
     device_id: u16,
     driver: String,
+    is_software_or_virtual: bool,
     has_hwmon: bool,
     runtime_status_fd: Option<PersistentFile>,
+    /// Cached previous cumulative microjoule reading (`energy1_input`) for Intel `xe`/`i915` power delta.
+    prev_energy_uj: Option<(u64, Instant)>,
     /// Lazily populated ONLY on the first awake read (never touches GPU sysfs while D3-suspended).
     i915_cache: Option<CachedI915>,
 }
@@ -126,9 +129,15 @@ impl DrmGpuCollector {
             self.topology_discovered = true;
         }
 
+        // Detect hot-unplugged DRM cards (e.g. Thunderbolt eGPU detached) before polling so
+        // removed cards never linger as phantom "Active" GPUs.
+        if self.cards.iter().any(|card| !card.card_dir.exists()) {
+            self.cards = discover_drm_cards(&self.sys_root);
+        }
+
         let mut gpus = Vec::with_capacity(self.cards.len());
         for card in &mut self.cards {
-            gpus.push(poll_cached_drm_card(card));
+            gpus.push(poll_cached_drm_card(card, now));
         }
 
         if !include_fdinfo {
@@ -263,6 +272,7 @@ fn probe_drm_card(card_name: &str, card_dir: &Path) -> Option<CachedDrmCard> {
     let device_id = device_id.unwrap_or(0);
     let vendor = GpuVendor::from_pci_id(vendor_id);
     let pci_bus_id = pci_bus_id.map_or_else(String::new, |bdf| normalize_pci_bdf(&bdf));
+    let is_software_or_virtual = is_virtual_drm_driver(&driver);
     let has_hwmon = device_dir.join("hwmon").is_dir();
     let runtime_status_fd = PersistentFile::open(device_dir.join("power/runtime_status")).ok();
 
@@ -275,14 +285,16 @@ fn probe_drm_card(card_name: &str, card_dir: &Path) -> Option<CachedDrmCard> {
         vendor_id,
         device_id,
         driver,
+        is_software_or_virtual,
         has_hwmon,
         runtime_status_fd,
+        prev_energy_uj: None,
         i915_cache: None,
     })
 }
 
 /// Polls runtime PM state and (when awake) Tier-1 metrics for a cached DRM card.
-fn poll_cached_drm_card(card: &mut CachedDrmCard) -> DrmGpuSnapshot {
+fn poll_cached_drm_card(card: &mut CachedDrmCard, now: Instant) -> DrmGpuSnapshot {
     // Check PCI runtime PM state BEFORE touching any GPU frequency/VRAM/hwmon sysfs files.
     let mut pm_buf = [0_u8; 64];
     let power_state = card
@@ -299,23 +311,43 @@ fn poll_cached_drm_card(card: &mut CachedDrmCard) -> DrmGpuSnapshot {
         vendor_id: card.vendor_id,
         device_id: card.device_id,
         driver: card.driver.clone(),
+        is_software_or_virtual: card.is_software_or_virtual,
         power_state,
         ..Default::default()
     };
 
     if is_suspended_state(power_state) {
+        card.prev_energy_uj = None;
+        snap.is_integrated = classify_drm_integrated(
+            &card.driver,
+            &card.pci_bus_id,
+            &card.device_dir,
+            None,
+            None,
+            false,
+        );
         return snap;
     }
 
-    // Read embedded DRM hwmon (temp, power, fan, optional sclk) only when hwmon directory exists.
+    // Read embedded DRM hwmon (temp, hotspot/mem temp, power, power cap, fan, PWM, optional sclk)
+    // only when hwmon directory exists.
     let hwmon = if card.has_hwmon {
         read_drm_hwmon(&card.device_dir)
     } else {
         DrmHwmonReadings::default()
     };
     snap.temperature_celsius = hwmon.temperature_celsius;
-    snap.power_watts = hwmon.power_watts;
+    snap.hotspot_temp_celsius = hwmon.hotspot_temp_celsius;
+    snap.memory_temp_celsius = hwmon.memory_temp_celsius;
+    snap.power_watts = hwmon
+        .power_watts
+        .or_else(|| compute_energy_delta_watts(&mut card.prev_energy_uj, hwmon.energy_uj, now));
+    if hwmon.power_watts.is_some() {
+        card.prev_energy_uj = None;
+    }
+    snap.power_limit_watts = hwmon.power_limit_watts;
     snap.fan_rpm = hwmon.fan_rpm;
+    snap.fan_pwm_percent = hwmon.fan_pwm_percent;
 
     match card.driver.as_str() {
         "i915" => {
@@ -329,7 +361,150 @@ fn poll_cached_drm_card(card: &mut CachedDrmCard) -> DrmGpuSnapshot {
         _ => {}
     }
 
+    snap.is_integrated = classify_drm_integrated(
+        &card.driver,
+        &card.pci_bus_id,
+        &card.device_dir,
+        snap.vram_total_bytes,
+        snap.gtt_total_bytes,
+        true,
+    );
+
     snap
+}
+
+fn is_virtual_drm_driver(driver: &str) -> bool {
+    matches!(
+        driver,
+        "simpledrm"
+            | "vkms"
+            | "virtio_gpu"
+            | "virtio-gpu"
+            | "vmwgfx"
+            | "qxl"
+            | "bochs"
+            | "bochs-drm"
+            | "cirrus"
+            | "evdi"
+            | "udl"
+            | "ast"
+            | "mgag200"
+            | "hyperv_drm"
+            | "vboxvideo"
+    )
+}
+
+/// Distinguishes integrated GPUs/APUs from discrete GPUs using non-waking sysfs topology and
+/// driver attributes (`device/apu`, `mem_info_vram_vendor`, PCI root bus, VRAM presence).
+fn classify_drm_integrated(
+    driver: &str,
+    pci_bus_id: &str,
+    device_dir: &Path,
+    vram_total_bytes: Option<u64>,
+    gtt_total_bytes: Option<u64>,
+    allow_device_sysfs: bool,
+) -> Option<bool> {
+    if is_virtual_drm_driver(driver) {
+        return None;
+    }
+
+    if matches!(
+        driver,
+        "vc4"
+            | "v3d"
+            | "panfrost"
+            | "panthor"
+            | "msm"
+            | "asahi"
+            | "etnaviv"
+            | "lima"
+            | "freedreno"
+            | "rockchip"
+            | "meson"
+            | "sun4i-drm"
+            | "tegra"
+    ) {
+        return Some(true);
+    }
+
+    if matches!(driver, "nouveau" | "nova" | "nova_core" | "radeon") {
+        return Some(false);
+    }
+
+    if matches!(driver, "i915" | "xe") {
+        if vram_total_bytes.is_some_and(|v| v > 0) {
+            return Some(false);
+        }
+        if !pci_bus_id.is_empty() {
+            return Some(pci_bus_id.starts_with("0000:00:"));
+        }
+        return Some(true);
+    }
+
+    if driver == "amdgpu" {
+        const FOUR_GIB: u64 = 4 * 1024 * 1024 * 1024;
+        if allow_device_sysfs {
+            // Linux 7.x+ explicit `amdgpu` APU flag (`1` = APU, `0` = dGPU).
+            if let Some(apu_flag) = read_sysfs_u64(device_dir.join("apu")) {
+                return Some(apu_flag != 0);
+            }
+            // Dedicated GDDR/HBM Radeon cards report a physical VRAM vendor (`samsung`, `hynix`, `micron`).
+            let mut vbuf = [0_u8; 64];
+            if let Some(vendor_str) =
+                read_sysfs_trimmed(device_dir.join("mem_info_vram_vendor"), &mut vbuf)
+                && !vendor_str.is_empty()
+                && !vendor_str.eq_ignore_ascii_case("unknown")
+            {
+                return Some(false);
+            }
+        }
+
+        // Heuristic fallback when `apu` and `mem_info_vram_vendor` are absent:
+        // AMD APUs carve out <= 4 GiB UMA alongside a larger GTT pool, whereas discrete
+        // Radeon cards expose > 4 GiB VRAM (or dedicated VRAM without UMA GTT dominance).
+        if let Some(vram) = vram_total_bytes {
+            if vram > FOUR_GIB {
+                return Some(false);
+            }
+            if let Some(gtt) = gtt_total_bytes
+                && gtt > 0
+                && gtt >= vram
+            {
+                return Some(true);
+            }
+            return Some(false);
+        }
+        if gtt_total_bytes.is_some_and(|g| g > 0) {
+            return Some(true);
+        }
+    }
+
+    None
+}
+
+fn compute_energy_delta_watts(
+    prev: &mut Option<(u64, Instant)>,
+    curr_uj: Option<u64>,
+    now: Instant,
+) -> Option<f32> {
+    let curr = curr_uj?;
+    let watts = if let Some((prev_uj, prev_at)) = *prev {
+        let dt_secs = now.saturating_duration_since(prev_at).as_secs_f64();
+        let delta_uj = curr.checked_sub(prev_uj);
+        match delta_uj {
+            Some(duj) if dt_secs > 0.01 => {
+                #[allow(clippy::cast_precision_loss)]
+                let w = (duj as f64 / 1_000_000.0) / dt_secs;
+                #[allow(clippy::cast_possible_truncation)]
+                (w.is_finite() && (0.0..=1_000.0).contains(&w)).then_some(w as f32)
+            }
+            _ => None,
+        }
+    } else {
+        None
+    };
+    *prev = Some((curr, now));
+    watts
 }
 
 /// Resolves the kernel driver name from `<device_dir>/driver` symlink basename.
@@ -343,15 +518,32 @@ fn resolve_driver_name(device_dir: &Path) -> Option<String> {
     }
 }
 
-/// Resolves the PCI BDF from the `<card_dir>/device` symlink basename (e.g. `../../../0000:00:02.0`).
+/// Resolves the PCI BDF from the `<card_dir>/device` symlink basename (e.g. `../../../0000:00:02.0`),
+/// rejecting non-PCI ARM64 OF/ACPI platform names such as `soc:gpu` or `fb0:simple-framebuffer.0`.
 fn resolve_pci_bus_id(device_dir: &Path) -> Option<String> {
     let target = fs::read_link(device_dir).ok()?;
     let name = target.file_name()?.to_str()?;
-    if name.contains(':') {
+    if looks_like_pci_bdf(name) {
         Some(name.to_owned())
     } else {
         None
     }
+}
+
+fn looks_like_pci_bdf(s: &str) -> bool {
+    let mut parts = s.split(':');
+    let (Some(domain), Some(bus), Some(dev_fn), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    let Some((dev, func)) = dev_fn.split_once('.') else {
+        return false;
+    };
+    let is_hex = |seg: &str, min: usize, max: usize| {
+        (min..=max).contains(&seg.len()) && seg.bytes().all(|b| b.is_ascii_hexdigit())
+    };
+    is_hex(domain, 4, 8) && is_hex(bus, 2, 2) && is_hex(dev, 2, 2) && is_hex(func, 1, 1)
 }
 
 /// Fallback metadata parsed from `<device_dir>/uevent`.
@@ -536,9 +728,13 @@ fn poll_intel_i915_cached(cache: &mut CachedI915, snap: &mut DrmGpuSnapshot) {
 // Intel `xe` Driver Reader (Tile / GT / Freq Hierarchy)
 // ============================================================================
 
-/// Populates Intel `xe` frequencies from `device/tile*/gt*/freq*/{act,cur,min,max,rp0,rpn}_freq`.
+/// Populates Intel `xe` frequencies (`device/tile*/gt*/freq*`) and discrete Arc VRAM total
+/// (`device/tile*/memory/physical_vram_size_bytes`).
 fn populate_intel_xe(device_dir: &Path, snap: &mut DrmGpuSnapshot) {
     let mut gt_entries: Vec<(u32, u32, DrmGtFreq)> = Vec::new();
+    let mut total_vram_bytes: u64 = 0;
+    let mut saw_vram = false;
+    let mut tile_count: u32 = 0;
 
     if let Ok(tile_entries) = fs::read_dir(device_dir) {
         for tile_entry in tile_entries.flatten() {
@@ -549,7 +745,15 @@ fn populate_intel_xe(device_dir: &Path, snap: &mut DrmGpuSnapshot) {
             let Some(tile_idx) = parse_prefixed_u32(tile_str, "tile") else {
                 continue;
             };
-            collect_xe_gts_under(&tile_entry.path(), tile_idx, &mut gt_entries);
+            tile_count = tile_count.saturating_add(1);
+            let tile_path = tile_entry.path();
+            if let Some(vram) = read_sysfs_u64(tile_path.join("memory/physical_vram_size_bytes"))
+                && vram > 0
+            {
+                total_vram_bytes = total_vram_bytes.saturating_add(vram);
+                saw_vram = true;
+            }
+            collect_xe_gts_under(&tile_path, tile_idx, &mut gt_entries);
         }
     }
 
@@ -560,8 +764,22 @@ fn populate_intel_xe(device_dir: &Path, snap: &mut DrmGpuSnapshot) {
 
     gt_entries.sort_by_key(|(tile_idx, gt_idx, _)| (*tile_idx, *gt_idx));
 
-    let gt_freqs: Vec<DrmGtFreq> = gt_entries.into_iter().map(|(_, _, freq)| freq).collect();
+    // Avoid duplicate `gt_index: 0` labels on multi-tile discrete `xe` GPUs.
+    let multi_tile = tile_count > 1;
+    let gt_freqs: Vec<DrmGtFreq> = gt_entries
+        .into_iter()
+        .enumerate()
+        .map(|(seq, (_, _, mut freq))| {
+            if multi_tile {
+                freq.gt_index = u32::try_from(seq).unwrap_or(freq.gt_index);
+            }
+            freq
+        })
+        .collect();
 
+    if saw_vram {
+        snap.vram_total_bytes = Some(total_vram_bytes);
+    }
     snap.act_freq_mhz = gt_freqs.iter().filter_map(|g| g.act_freq_mhz).max();
     snap.cur_freq_mhz = gt_freqs.iter().filter_map(|g| g.cur_freq_mhz).max();
     snap.min_freq_mhz = gt_freqs.iter().filter_map(|g| g.min_freq_mhz).min();
@@ -671,6 +889,10 @@ fn populate_amdgpu(device_dir: &Path, hwmon_sclk_mhz: Option<u32>, snap: &mut Dr
         snap.cur_freq_mhz = Some(freq_mhz);
         snap.act_freq_mhz = Some(freq_mhz);
     }
+
+    if let Ok(bytes) = read_file_into(device_dir.join("pp_dpm_mclk"), &mut buf) {
+        snap.memory_clock_mhz = parse_amdgpu_pp_dpm(bytes).active;
+    }
 }
 
 /// Parses `amdgpu` `pp_dpm_sclk` / `pp_dpm_mclk` lines (e.g. `"1: 1850Mhz *"`).
@@ -738,12 +960,18 @@ fn parse_mhz_token(bytes: &[u8]) -> Option<u32> {
 #[derive(Debug, Default)]
 struct DrmHwmonReadings {
     temperature_celsius: Option<f32>,
+    hotspot_temp_celsius: Option<f32>,
+    memory_temp_celsius: Option<f32>,
     power_watts: Option<f32>,
+    power_limit_watts: Option<f32>,
+    energy_uj: Option<u64>,
     fan_rpm: Option<u32>,
+    fan_pwm_percent: Option<u8>,
     sclk_mhz: Option<u32>,
 }
 
-/// Reads temperature, power draw, fan RPM, and optional SCLK from `<device_dir>/hwmon/hwmon*`.
+/// Reads temperature (edge/junction/mem), power draw/cap/energy, fan RPM/PWM, and optional SCLK
+/// from `<device_dir>/hwmon/hwmon*`.
 fn read_drm_hwmon(device_dir: &Path) -> DrmHwmonReadings {
     let mut out = DrmHwmonReadings::default();
     let hwmon_root = device_dir.join("hwmon");
@@ -764,14 +992,36 @@ fn read_drm_hwmon(device_dir: &Path) -> DrmHwmonReadings {
     hwmon_dirs.sort_by_key(|(idx, _)| *idx);
 
     for (_, hwmon_dir) in hwmon_dirs {
-        if out.temperature_celsius.is_none() {
-            out.temperature_celsius = read_hwmon_primary_temp(&hwmon_dir);
+        if out.temperature_celsius.is_none()
+            || out.hotspot_temp_celsius.is_none()
+            || out.memory_temp_celsius.is_none()
+        {
+            let (edge, hotspot, mem) = read_hwmon_temps(&hwmon_dir);
+            if out.temperature_celsius.is_none() {
+                out.temperature_celsius = edge;
+            }
+            if out.hotspot_temp_celsius.is_none() {
+                out.hotspot_temp_celsius = hotspot;
+            }
+            if out.memory_temp_celsius.is_none() {
+                out.memory_temp_celsius = mem;
+            }
         }
         if out.power_watts.is_none() {
             out.power_watts = read_hwmon_power_watts(&hwmon_dir);
         }
+        if out.power_limit_watts.is_none() {
+            out.power_limit_watts = read_hwmon_power_limit_watts(&hwmon_dir);
+        }
+        if out.energy_uj.is_none() {
+            out.energy_uj = read_sysfs_u64(hwmon_dir.join("energy1_input"))
+                .or_else(|| read_first_numbered_hwmon_u64(&hwmon_dir, "energy", "_input"));
+        }
         if out.fan_rpm.is_none() {
             out.fan_rpm = read_hwmon_fan_rpm(&hwmon_dir);
+        }
+        if out.fan_pwm_percent.is_none() {
+            out.fan_pwm_percent = read_hwmon_fan_pwm_percent(&hwmon_dir);
         }
         if out.sclk_mhz.is_none() {
             out.sclk_mhz = read_hwmon_sclk_mhz(&hwmon_dir);
@@ -781,9 +1031,12 @@ fn read_drm_hwmon(device_dir: &Path) -> DrmHwmonReadings {
     out
 }
 
-/// Reads the preferred GPU temperature channel (preferring `"edge"`/`"gpu"`/`"pkg"`, else lowest `temp<N>_input`).
-fn read_hwmon_primary_temp(hwmon_dir: &Path) -> Option<f32> {
-    let entries = fs::read_dir(hwmon_dir).ok()?;
+/// Reads primary GPU edge/die temperature plus optional `junction`/`hotspot` and `mem`/`vram`
+/// temperatures from `<hwmon_dir>/temp*_input`.
+fn read_hwmon_temps(hwmon_dir: &Path) -> (Option<f32>, Option<f32>, Option<f32>) {
+    let Ok(entries) = fs::read_dir(hwmon_dir) else {
+        return (None, None, None);
+    };
     let mut channels: Vec<(u32, PathBuf)> = Vec::new();
     for entry in entries.flatten() {
         let name = entry.file_name();
@@ -800,7 +1053,10 @@ fn read_hwmon_primary_temp(hwmon_dir: &Path) -> Option<f32> {
     }
     channels.sort_by_key(|(idx, _)| *idx);
 
+    let mut primary: Option<f32> = None;
     let mut fallback: Option<f32> = None;
+    let mut hotspot: Option<f32> = None;
+    let mut memory: Option<f32> = None;
     let mut label_buf = [0_u8; 64];
 
     for (idx, path) in channels {
@@ -814,13 +1070,23 @@ fn read_hwmon_primary_temp(hwmon_dir: &Path) -> Option<f32> {
         let celsius = milli as f32 / 1_000.0;
 
         let label_path = hwmon_dir.join(format!("temp{idx}_label"));
-        if let Some(label) = read_sysfs_trimmed(&label_path, &mut label_buf)
-            && (label.eq_ignore_ascii_case("edge")
-                || label.eq_ignore_ascii_case("gpu")
-                || label.eq_ignore_ascii_case("pkg")
-                || label.eq_ignore_ascii_case("composite"))
-        {
-            return Some(celsius);
+        if let Some(label) = read_sysfs_trimmed(&label_path, &mut label_buf) {
+            if primary.is_none()
+                && (label.eq_ignore_ascii_case("edge")
+                    || label.eq_ignore_ascii_case("gpu")
+                    || label.eq_ignore_ascii_case("pkg")
+                    || label.eq_ignore_ascii_case("composite"))
+            {
+                primary = Some(celsius);
+            } else if hotspot.is_none()
+                && (label.eq_ignore_ascii_case("junction") || label.eq_ignore_ascii_case("hotspot"))
+            {
+                hotspot = Some(celsius);
+            } else if memory.is_none()
+                && (label.eq_ignore_ascii_case("mem") || label.eq_ignore_ascii_case("vram"))
+            {
+                memory = Some(celsius);
+            }
         }
 
         if fallback.is_none() {
@@ -828,15 +1094,35 @@ fn read_hwmon_primary_temp(hwmon_dir: &Path) -> Option<f32> {
         }
     }
 
-    fallback
+    (primary.or(fallback), hotspot, memory)
 }
 
 /// Reads GPU power draw in Watts from `power1_input`, `power1_average`, or lowest `power<N>_*`.
+///
+/// When `power1_input` reads `0` alongside a non-zero `power1_average` (common on certain
+/// `amdgpu` SMU firmwares), falls through to the non-zero average rather than reporting `0 W`.
 fn read_hwmon_power_watts(hwmon_dir: &Path) -> Option<f32> {
-    let microwatts = read_sysfs_u64(hwmon_dir.join("power1_input"))
-        .or_else(|| read_sysfs_u64(hwmon_dir.join("power1_average")))
+    let p1_input = read_sysfs_u64(hwmon_dir.join("power1_input"));
+    let p1_avg = read_sysfs_u64(hwmon_dir.join("power1_average"));
+    let microwatts = p1_input
+        .filter(|&v| v > 0)
+        .or_else(|| p1_avg.filter(|&v| v > 0))
+        .or(p1_input)
+        .or(p1_avg)
         .or_else(|| read_first_numbered_hwmon_u64(hwmon_dir, "power", "_input"))
         .or_else(|| read_first_numbered_hwmon_u64(hwmon_dir, "power", "_average"))?;
+
+    #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+    Some((microwatts as f64 / 1_000_000.0) as f32)
+}
+
+/// Reads GPU board power limit in Watts from `power1_cap` or `power1_max`.
+fn read_hwmon_power_limit_watts(hwmon_dir: &Path) -> Option<f32> {
+    let microwatts = read_sysfs_u64(hwmon_dir.join("power1_cap"))
+        .filter(|&v| v > 0)
+        .or_else(|| read_sysfs_u64(hwmon_dir.join("power1_max")).filter(|&v| v > 0))
+        .or_else(|| read_first_numbered_hwmon_u64(hwmon_dir, "power", "_cap").filter(|&v| v > 0))
+        .or_else(|| read_first_numbered_hwmon_u64(hwmon_dir, "power", "_max").filter(|&v| v > 0))?;
 
     #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
     Some((microwatts as f64 / 1_000_000.0) as f32)
@@ -847,6 +1133,18 @@ fn read_hwmon_fan_rpm(hwmon_dir: &Path) -> Option<u32> {
     let rpm = read_sysfs_u64(hwmon_dir.join("fan1_input"))
         .or_else(|| read_first_numbered_hwmon_u64(hwmon_dir, "fan", "_input"))?;
     u32::try_from(rpm).ok()
+}
+
+/// Reads GPU fan PWM duty cycle `[0, 100]` % from `pwm1`.
+fn read_hwmon_fan_pwm_percent(hwmon_dir: &Path) -> Option<u8> {
+    let raw = read_sysfs_u64(hwmon_dir.join("pwm1"))?;
+    let clamped = raw.min(255);
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss
+    )]
+    Some(((clamped as f64 / 255.0) * 100.0).round() as u8)
 }
 
 /// Reads `freq1_input` (Hz -> MHz) if it represents `sclk` (or is unlabeled).
@@ -1160,6 +1458,17 @@ fn parse_drm_fdinfo_line(line: &[u8], acc: &mut FdinfoParseAcc) {
         {
             acc.stats.memory_bytes.insert(region.to_owned(), mem_bytes);
         }
+    } else if let Some(region_bytes) = key.strip_prefix(b"drm-total-") {
+        if let (Ok(region), Some(mem_bytes)) = (
+            std::str::from_utf8(region_bytes),
+            parse_fdinfo_memory_bytes(val),
+        ) && !region.is_empty()
+        {
+            acc.stats
+                .memory_bytes
+                .entry(region.to_owned())
+                .or_insert(mem_bytes);
+        }
     } else if let Some(region_bytes) = key.strip_prefix(b"drm-resident-")
         && let (Ok(region), Some(mem_bytes)) = (
             std::str::from_utf8(region_bytes),
@@ -1216,6 +1525,28 @@ fn parse_fdinfo_memory_bytes(val: &[u8]) -> Option<u64> {
     }
 }
 
+/// Recognizes dedicated VRAM region names across `amdgpu` (`vram`), Intel `xe` (`vram0`, `vram1`),
+/// and Intel `i915` (`local0`, `local1`).
+fn is_fdinfo_vram_region(region: &str) -> bool {
+    region == "vram"
+        || region
+            .strip_prefix("vram")
+            .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+        || region
+            .strip_prefix("local")
+            .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Recognizes system/GTT memory region names across `amdgpu` (`gtt`), Intel `xe` (`system`),
+/// and Intel `i915` (`system0`).
+fn is_fdinfo_gtt_region(region: &str) -> bool {
+    region == "gtt"
+        || region == "system"
+        || region
+            .strip_prefix("system")
+            .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// Attaches Tier-2 per-engine utilization deltas (and optional memory fallbacks) to awake GPUs.
 fn apply_fdinfo_to_gpus(
     gpus: &mut [DrmGpuSnapshot],
@@ -1254,13 +1585,14 @@ fn apply_fdinfo_to_gpus(
                 continue;
             }
 
-            if let Some(&vram) = curr_client.memory_bytes.get("vram") {
-                fdinfo_vram_bytes = fdinfo_vram_bytes.saturating_add(vram);
-                saw_vram = true;
-            }
-            if let Some(&gtt) = curr_client.memory_bytes.get("gtt") {
-                fdinfo_gtt_bytes = fdinfo_gtt_bytes.saturating_add(gtt);
-                saw_gtt = true;
+            for (region, &bytes) in &curr_client.memory_bytes {
+                if is_fdinfo_vram_region(region) {
+                    fdinfo_vram_bytes = fdinfo_vram_bytes.saturating_add(bytes);
+                    saw_vram = true;
+                } else if is_fdinfo_gtt_region(region) {
+                    fdinfo_gtt_bytes = fdinfo_gtt_bytes.saturating_add(bytes);
+                    saw_gtt = true;
+                }
             }
 
             let Some(prev_baseline) = prev else {
@@ -1993,7 +2325,7 @@ drm-memory-gtt:\t64 MiB
         write_file(&hwmon_dir.join("temp1_input"), "65261850\n");
         write_file(&hwmon_dir.join("temp2_input"), "-273150\n");
         write_file(&hwmon_dir.join("temp3_input"), "47500\n");
-        assert_eq!(read_hwmon_primary_temp(&hwmon_dir), Some(47.5));
+        assert_eq!(read_hwmon_temps(&hwmon_dir).0, Some(47.5));
     }
 
     #[test]

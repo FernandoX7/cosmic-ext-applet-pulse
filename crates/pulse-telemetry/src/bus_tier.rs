@@ -431,14 +431,10 @@ impl TelemetryEngine {
         let include_top_procs = mask.contains(PollMask::TOP_PROCS);
         let include_slow_hwmon = mask.contains(PollMask::HWMON_SLOW);
 
-        // Domain 1: CPU (Hot core + optional Warm cpufreq / top procs / AllCores coretemp)
+        // Domain 1: CPU (Hot core + optional Warm cpufreq / top procs / configured coretemp mode)
         if mask.intersects(PollMask::CPU | PollMask::CPU_FREQ | PollMask::TOP_PROCS) {
             let t0 = Instant::now();
-            let effective_coretemp = if include_slow_hwmon {
-                CoretempMode::AllCores
-            } else {
-                self.coretemp_mode
-            };
+            let effective_coretemp = self.coretemp_mode;
             self.latest.cpu = self.cpu.poll(
                 mask.contains(PollMask::CPU_FREQ),
                 include_top_procs,
@@ -449,7 +445,9 @@ impl TelemetryEngine {
             add_tier_timing(
                 &mut timings,
                 us,
-                include_top_procs || mask.contains(PollMask::CPU_FREQ) || include_slow_hwmon,
+                include_top_procs
+                    || mask.contains(PollMask::CPU_FREQ)
+                    || effective_coretemp == CoretempMode::AllCores,
             );
         }
 
@@ -513,7 +511,8 @@ impl TelemetryEngine {
         // Domain 8: Power supplies (BAT*/AC) + cached system76-power/UPower profiles
         if mask.contains(PollMask::POWER_BATTERY) {
             let t0 = Instant::now();
-            self.latest.power = self.power.poll_fast(include_slow_hwmon);
+            let force_ac_refresh = include_slow_hwmon || mask.contains(PollMask::POWER_PROFILES);
+            self.latest.power = self.power.poll_fast(force_ac_refresh);
             let us = elapsed_us(t0);
             timings.power_us = us;
             add_tier_timing(&mut timings, us, false);
@@ -593,6 +592,11 @@ impl TelemetryEngine {
         &mut self.cpu
     }
 
+    /// Mutable access to the memory & ZRAM collector for rescanning.
+    pub const fn memory_mut(&mut self) -> &mut MemZramCollector {
+        &mut self.memory
+    }
+
     /// Mutable access to the hwmon collector for topology rescanning.
     pub const fn hwmon_mut(&mut self) -> &mut HwmonCollector {
         &mut self.hwmon
@@ -601,6 +605,11 @@ impl TelemetryEngine {
     /// Mutable access to the NVIDIA NVML GPU collector.
     pub const fn nvidia_gpu_mut(&mut self) -> &mut NvmlGpuCollector {
         &mut self.nvidia_gpu
+    }
+
+    /// Mutable access to the DRM multi-GPU collector for topology rescanning.
+    pub const fn drm_gpu_mut(&mut self) -> &mut DrmGpuCollector {
+        &mut self.drm_gpu
     }
 
     /// Mutable access to the storage collector (e.g. SMART cache TTL or test injection).
@@ -617,34 +626,99 @@ impl TelemetryEngine {
     pub const fn power_mut(&mut self) -> &mut PowerCollector {
         &mut self.power
     }
+
+    /// Rescans hardware topology across all cached collectors (CPU/thermal, ZRAM, `hwmon`,
+    /// NVIDIA PCI, DRM cards, and `power_supply`) to pick up hotplugged or resumed hardware.
+    pub fn rescan_topology(&mut self) {
+        self.cpu.rescan_topology();
+        self.memory.rescan_zram();
+        self.hwmon.rescan_topology();
+        self.nvidia_gpu.rescan_devices();
+        self.drm_gpu.rescan_topology();
+        self.power.rescan_topology();
+    }
 }
 
-/// Subscribes to `com.system76.PowerDaemon.PowerProfileSwitch` D-Bus signals over a Tokio-only
-/// `zbus::Connection` and forwards [`ColdPushEvent`]s to `tx` until the channel or bus closes.
+/// Subscribes to `com.system76.PowerDaemon.PowerProfileSwitch` AND
+/// `org.freedesktop.DBus.Properties.PropertiesChanged` on `UPower.PowerProfiles` /
+/// `net.hadess.PowerProfiles` over a Tokio-only `zbus::Connection` and forwards
+/// [`ColdPushEvent`]s to `tx` until the channel or bus closes.
 #[cfg(feature = "dbus")]
 pub async fn watch_power_profile_signals(
     conn: &zbus::Connection,
     tx: tokio::sync::mpsc::Sender<ColdPushEvent>,
 ) -> Result<(), crate::TelemetryError> {
+    use std::collections::HashMap;
+
     use futures_util::StreamExt;
 
-    let rule = zbus::MatchRule::builder()
+    let s76_rule = zbus::MatchRule::builder()
         .msg_type(zbus::message::Type::Signal)
         .interface("com.system76.PowerDaemon")
         .member("PowerProfileSwitch")
         .build()?;
 
-    let mut stream =
-        zbus::MessageStream::for_match_rule(rule, conn, std::num::NonZeroUsize::new(16)).await?;
-    while let Some(msg) = stream.next().await {
+    let upower_rule = zbus::MatchRule::builder()
+        .msg_type(zbus::message::Type::Signal)
+        .interface("org.freedesktop.DBus.Properties")
+        .member("PropertiesChanged")
+        .path("/org/freedesktop/UPower/PowerProfiles")
+        .build()?;
+
+    let hadess_rule = zbus::MatchRule::builder()
+        .msg_type(zbus::message::Type::Signal)
+        .interface("org.freedesktop.DBus.Properties")
+        .member("PropertiesChanged")
+        .path("/net/hadess/PowerProfiles")
+        .build()?;
+
+    let s76_stream =
+        zbus::MessageStream::for_match_rule(s76_rule, conn, std::num::NonZeroUsize::new(16))
+            .await?;
+    let upower_stream =
+        zbus::MessageStream::for_match_rule(upower_rule, conn, std::num::NonZeroUsize::new(16))
+            .await?;
+    let hadess_stream =
+        zbus::MessageStream::for_match_rule(hadess_rule, conn, std::num::NonZeroUsize::new(16))
+            .await?;
+
+    let mut merged = futures_util::stream::select(
+        s76_stream,
+        futures_util::stream::select(upower_stream, hadess_stream),
+    );
+
+    while let Some(msg) = merged.next().await {
         let Ok(msg) = msg else {
             continue;
         };
-        let event = match msg.body().deserialize::<String>() {
-            Ok(profile) => {
-                ColdPushEvent::PowerProfileChanged(crate::snapshot::PowerProfile::parse(&profile))
+        let event = if msg.header().member().map(zbus::names::MemberName::as_str)
+            == Some("PowerProfileSwitch")
+        {
+            match msg.body().deserialize::<String>() {
+                Ok(profile) => ColdPushEvent::PowerProfileChanged(
+                    crate::snapshot::PowerProfile::parse(&profile),
+                ),
+                Err(_) => ColdPushEvent::RefreshRequested,
             }
-            Err(_) => ColdPushEvent::RefreshRequested,
+        } else {
+            match msg
+                .body()
+                .deserialize::<(String, HashMap<String, zbus::OwnedVariant>, Vec<String>)>()
+            {
+                Ok((_, mut changed, _)) => {
+                    if let Some(val) = changed.remove("ActiveProfile")
+                        && let Ok(profile) = String::try_from(val)
+                        && !profile.trim().is_empty()
+                    {
+                        ColdPushEvent::PowerProfileChanged(crate::snapshot::PowerProfile::parse(
+                            &profile,
+                        ))
+                    } else {
+                        ColdPushEvent::RefreshRequested
+                    }
+                }
+                Err(_) => ColdPushEvent::RefreshRequested,
+            }
         };
         if tx.send(event).await.is_err() {
             break;

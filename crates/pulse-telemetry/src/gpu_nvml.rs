@@ -144,10 +144,14 @@ struct GpuIdleBackoffState {
     cached_snapshot: Option<NvidiaGpuSnapshot>,
 }
 
+/// Allowed transient boost headroom above `power_limit_watts` (15%) for desktop NVIDIA cards
+/// and Dynamic Boost laptops, while still rejecting gross post-wake NVML power register spikes.
+const POWER_LIMIT_HEADROOM_FACTOR: f32 = 1.15;
+
 /// Filters implausible post-wake NVML board power readings.
 ///
 /// Discards (`None`) values that are non-finite, negative, above `1000.0 W`, or exceed
-/// the GPU's positive `power_limit_watts`.
+/// `115%` of the GPU's positive `power_limit_watts`.
 fn sanitize_power_draw_watts(
     power_draw_watts: Option<f32>,
     power_limit_watts: Option<f32>,
@@ -159,7 +163,7 @@ fn sanitize_power_draw_watts(
     if let Some(limit) = power_limit_watts
         && limit.is_finite()
         && limit > 0.0
-        && watts > limit
+        && watts > limit * POWER_LIMIT_HEADROOM_FACTOR
     {
         return None;
     }
@@ -334,6 +338,9 @@ struct RealNvmlBackend {
     nvml: Option<Nvml>,
     driver_version: Option<String>,
     last_init_failure: Option<Instant>,
+    /// Latched when `libnvidia-ml.so.1` cannot be loaded (`LibloadingError`), avoiding
+    /// repeated `dlopen` attempts every 30 s on systems without the proprietary NVML library.
+    lib_missing: bool,
     static_cache: BTreeMap<String, CachedNvmlStatic>,
     last_pcie_sample: BTreeMap<String, Instant>,
 }
@@ -344,6 +351,7 @@ impl RealNvmlBackend {
             nvml: None,
             driver_version: None,
             last_init_failure: None,
+            lib_missing: false,
             static_cache: BTreeMap::new(),
             last_pcie_sample: BTreeMap::new(),
         }
@@ -361,6 +369,7 @@ impl RealNvmlBackend {
         }
         self.driver_version = None;
         self.last_init_failure = None;
+        self.lib_missing = false;
         self.static_cache.clear();
         self.last_pcie_sample.clear();
     }
@@ -384,6 +393,9 @@ impl NvmlBackend for RealNvmlBackend {
         if self.nvml.is_some() {
             return true;
         }
+        if self.lib_missing {
+            return false;
+        }
         if let Some(failed_at) = self.last_init_failure
             && failed_at.elapsed() < INIT_RETRY_COOLDOWN
         {
@@ -394,14 +406,23 @@ impl NvmlBackend for RealNvmlBackend {
         // subsequent `device_by_pci_bus_id` lookups (returning `NotFound` with count 0 on
         // Linux NVIDIA drivers). The pre-init sysfs RTD3 guard ensures `ensure_init()` is
         // never called while all detected NVIDIA GPUs are suspended in D3cold.
-        if let Ok(nvml) = Nvml::init() {
-            self.driver_version = nvml.sys_driver_version().ok();
-            self.nvml = Some(nvml);
-            self.last_init_failure = None;
-            true
-        } else {
-            self.last_init_failure = Some(Instant::now());
-            false
+        match Nvml::init() {
+            Ok(nvml) => {
+                self.driver_version = nvml.sys_driver_version().ok();
+                self.nvml = Some(nvml);
+                self.last_init_failure = None;
+                self.lib_missing = false;
+                true
+            }
+            Err(NvmlError::LibloadingError(_)) => {
+                self.lib_missing = true;
+                self.last_init_failure = Some(Instant::now());
+                false
+            }
+            Err(_) => {
+                self.last_init_failure = Some(Instant::now());
+                false
+            }
         }
     }
 
@@ -917,14 +938,20 @@ impl NvmlGpuCollector {
             .pci_devices
             .iter()
             .zip(gates.iter())
-            .any(|(dev, gate)| {
-                matches!(gate, Rtd3Gate::AllowQuery(_))
-                    && !should_serve_idle_cached(
+            .any(|(dev, gate)| match *gate {
+                // Only apply ADR 0003 15s idle backoff to GPUs with active PCI runtime PM
+                // (`power_state == Active`); desktop PCIe GPUs with `runtime_status == "unsupported"`
+                // (`Unknown`) never enter D3cold and should always poll live.
+                Rtd3Gate::AllowQuery(power_state) => {
+                    let device_backoff = backoff_enabled && power_state == GpuPowerState::Active;
+                    !should_serve_idle_cached(
                         &self.idle_backoff,
                         &dev.pci_bus_id,
-                        backoff_enabled,
+                        device_backoff,
                         now,
                     )
+                }
+                Rtd3Gate::SkipNvml(_) => false,
             });
 
         // Lazily initialize NVML only when at least one active GPU actually needs a live query.
@@ -955,12 +982,13 @@ impl NvmlGpuCollector {
                     ));
                 }
                 Rtd3Gate::AllowQuery(power_state) => {
+                    let device_backoff = backoff_enabled && power_state == GpuPowerState::Active;
                     if let Some(snap) = self.poll_active_device(
                         pci_idx,
                         &pci_bus_id,
                         power_state,
                         include_pcie,
-                        backoff_enabled,
+                        device_backoff,
                         now,
                         &mut session_invalidated,
                     ) {
@@ -2267,7 +2295,12 @@ mod tests {
             sanitize_power_draw_watts(Some(150.0), Some(150.0)),
             Some(150.0)
         );
-        assert_eq!(sanitize_power_draw_watts(Some(150.1), Some(150.0)), None);
+        // Transient desktop / Dynamic Boost excursions up to 115% of TGP are preserved.
+        assert_eq!(
+            sanitize_power_draw_watts(Some(172.5), Some(150.0)),
+            Some(172.5)
+        );
+        assert_eq!(sanitize_power_draw_watts(Some(172.6), Some(150.0)), None);
         // Zero/negative/NaN power limits are ignored (do not discard valid power draw).
         assert_eq!(sanitize_power_draw_watts(Some(42.5), Some(0.0)), Some(42.5));
         assert_eq!(

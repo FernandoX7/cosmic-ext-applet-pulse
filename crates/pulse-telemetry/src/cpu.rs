@@ -99,12 +99,19 @@ struct ParsedProcPidStat<'a> {
     starttime: u64,
 }
 
-/// Recognized CPU die/package thermal `hwmon` drivers.
+/// Recognized CPU die/package thermal `hwmon` or `thermal_zone` drivers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CpuThermalDriver {
     Coretemp,
     Zenpower,
     K10temp,
+    /// ARM64, older AMD (`k8temp`), or platform CPU thermal `hwmon` drivers.
+    PlatformCpuHwmon,
+    /// ACPI thermal zone bridged into `hwmon` (`acpitz`).
+    AcpitzHwmon,
+    /// Fallback `/sys/class/thermal/thermal_zone*` (e.g. `x86_pkg_temp` with `no_hwmon=true`,
+    /// ARM64 `cpu-thermal` / `soc-thermal`).
+    ThermalZone,
 }
 
 impl CpuThermalDriver {
@@ -113,6 +120,10 @@ impl CpuThermalDriver {
             "coretemp" => Some(Self::Coretemp),
             "zenpower" | "zenpower3" | "zenpower5" => Some(Self::Zenpower),
             "k10temp" => Some(Self::K10temp),
+            "k8temp" | "x86_pkg_temp" | "cpu_thermal" | "soc_thermal" | "ampere_smpro"
+            | "smpro_hwmon" | "scmi_sensors" | "scpi_sensors" | "brcm_avs_thermal"
+            | "raspberrypi_hwmon" | "macsmc_hwmon" => Some(Self::PlatformCpuHwmon),
+            "acpitz" => Some(Self::AcpitzHwmon),
             _ => None,
         }
     }
@@ -122,6 +133,9 @@ impl CpuThermalDriver {
             Self::Coretemp => 0,
             Self::Zenpower => 1,
             Self::K10temp => 2,
+            Self::PlatformCpuHwmon => 3,
+            Self::AcpitzHwmon => 4,
+            Self::ThermalZone => 5,
         }
     }
 
@@ -199,6 +213,10 @@ pub struct CpuCollector {
     coretemp_mode: CoretempMode,
     topology_discovered: bool,
     known_core_ids: BTreeSet<u32>,
+    /// Cached probe of whether `/sys/devices/system/cpu/cpu*/cpufreq` exists on this host,
+    /// avoiding repeated per-core `openat` storms on VMs/containers without cpufreq.
+    cpufreq_checked: bool,
+    cpufreq_available: bool,
     stat_file: PersistentFile,
     stat_buf: Vec<u8>,
     parsed_cores_scratch: Vec<(u32, CpuJiffies)>,
@@ -240,6 +258,8 @@ impl CpuCollector {
             coretemp_mode: CoretempMode::PackageOnly,
             topology_discovered: false,
             known_core_ids: BTreeSet::new(),
+            cpufreq_checked: false,
+            cpufreq_available: false,
             stat_file,
             stat_buf: Vec::with_capacity(DEFAULT_STACK_BUF_SIZE),
             parsed_cores_scratch: Vec::new(),
@@ -279,6 +299,8 @@ impl CpuCollector {
     pub fn rescan_topology(&mut self) {
         self.topology_discovered = false;
         self.known_core_ids.clear();
+        self.cpufreq_checked = false;
+        self.cpufreq_available = false;
         self.coretemp.reset();
     }
 
@@ -335,6 +357,11 @@ impl CpuCollector {
         if include_top_procs {
             let curr_agg_total = self.prev_aggregate.map(CpuJiffies::total);
             snapshot.top_processes = self.poll_top_processes(curr_agg_total);
+        } else if !self.prev_procs.is_empty() || self.prev_proc_total_jiffies.is_some() {
+            // Clear stale baselines when top-proc polling turns off so reopening the popup
+            // minutes later does not emit a stale multi-minute average on the first tick.
+            self.prev_procs.clear();
+            self.prev_proc_total_jiffies = None;
         }
 
         snapshot
@@ -347,7 +374,7 @@ impl CpuCollector {
         self.topology_discovered = true;
 
         let cpu_dir = self.sys_root.join("devices/system/cpu");
-        let mut buf = [0_u8; 256];
+        let mut buf = [0_u8; 1024];
 
         if let Ok(bytes) = read_file_into(cpu_dir.join("present"), &mut buf) {
             parse_cpu_list(bytes, &mut self.known_core_ids);
@@ -443,6 +470,8 @@ impl CpuCollector {
         let mut freq_count: u32 = 0;
         let mut freq_max_khz: u64 = 0;
 
+        let poll_freq = include_freq && self.has_cpufreq();
+
         for &core_id in &self.known_core_ids {
             let (online, usage_percent) = if stat_read_ok {
                 if let Ok(idx) = self
@@ -471,8 +500,9 @@ impl CpuCollector {
                 (is_online, None)
             };
 
-            let (freq_khz, min_freq_khz, max_freq_khz) = if include_freq && online {
-                self.read_cpufreq_for_core(core_id)
+            let (freq_khz, min_freq_khz, max_freq_khz) = if poll_freq && online {
+                let (cur, min, max) = self.read_cpufreq_for_core(core_id);
+                (cur.filter(|&khz| khz > 0), min, max)
             } else {
                 (None, None, None)
             };
@@ -495,7 +525,7 @@ impl CpuCollector {
             });
         }
 
-        if include_freq {
+        if poll_freq {
             if freq_count > 0 {
                 #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
                 {
@@ -511,6 +541,20 @@ impl CpuCollector {
         }
 
         snapshot.cores = cores;
+    }
+
+    fn has_cpufreq(&mut self) -> bool {
+        if !self.cpufreq_checked {
+            self.cpufreq_checked = true;
+            let cpu_root = self.sys_root.join("devices/system/cpu");
+            self.cpufreq_available = cpu_root.join("cpufreq").is_dir()
+                || self
+                    .known_core_ids
+                    .iter()
+                    .take(4)
+                    .any(|&id| cpu_root.join(format!("cpu{id}/cpufreq")).is_dir());
+        }
+        self.cpufreq_available
     }
 
     fn read_cpufreq_for_core(&self, core_id: u32) -> (Option<u64>, Option<u64>, Option<u64>) {
@@ -587,7 +631,7 @@ impl CpuCollector {
             if let Some(pkg) = self.coretemp.package.as_mut() {
                 snap.package_max_celsius = pkg.max_celsius;
                 snap.package_crit_celsius = pkg.crit_celsius;
-                if let Ok(bytes) = pkg.input.read_into(&mut temp_buf) {
+                if let Ok(bytes) = pkg.input.read_single_into(&mut temp_buf) {
                     snap.package_celsius = parse_millidegrees_bytes(bytes);
                 }
             }
@@ -608,7 +652,7 @@ impl CpuCollector {
                     self.coretemp.core_fds_open = true;
                     snap.core_temps.reserve(channels.len());
                     for ch in channels {
-                        if let Ok(bytes) = ch.input.read_into(&mut temp_buf)
+                        if let Ok(bytes) = ch.input.read_single_into(&mut temp_buf)
                             && let Some(celsius) = parse_millidegrees_bytes(bytes)
                         {
                             snap.core_temps.push(CoreTempReading {
@@ -632,6 +676,9 @@ impl CpuCollector {
         else {
             return false;
         };
+        if expected_driver == CpuThermalDriver::ThermalZone {
+            return dir.join("temp").is_file();
+        }
         let mut name_buf = [0_u8; 64];
         read_sysfs_trimmed(dir.join("name"), &mut name_buf)
             .and_then(CpuThermalDriver::from_chip_name)
@@ -642,42 +689,58 @@ impl CpuCollector {
         self.coretemp.discovered = true;
 
         let hwmon_root = self.sys_root.join("class/hwmon");
-        let Ok(entries) = fs::read_dir(&hwmon_root) else {
-            return;
-        };
+        if let Ok(entries) = fs::read_dir(&hwmon_root) {
+            let mut dirs: Vec<(Option<u32>, PathBuf)> = entries
+                .flatten()
+                .map(|e| {
+                    let idx = e
+                        .file_name()
+                        .to_str()
+                        .and_then(|s| s.strip_prefix("hwmon"))
+                        .and_then(|n| n.parse::<u32>().ok());
+                    (idx, e.path())
+                })
+                .collect();
+            dirs.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
 
-        let mut dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
-        dirs.sort();
+            let mut name_buf = [0_u8; 64];
+            let mut best: Option<(CpuThermalDriver, PathBuf)> = None;
 
-        let mut name_buf = [0_u8; 64];
-        let mut best: Option<(CpuThermalDriver, PathBuf)> = None;
-
-        for dir in dirs {
-            let Some(name) = read_sysfs_trimmed(dir.join("name"), &mut name_buf) else {
-                continue;
-            };
-            let Some(driver) = CpuThermalDriver::from_chip_name(name) else {
-                continue;
-            };
-            let replace = best
-                .as_ref()
-                .is_none_or(|(cur, _)| driver.priority() < cur.priority());
-            if replace {
-                best = Some((driver, dir));
-                if driver.priority() == 0 {
-                    break;
+            for (_, dir) in dirs {
+                let Some(name) = read_sysfs_trimmed(dir.join("name"), &mut name_buf) else {
+                    continue;
+                };
+                let Some(driver) = CpuThermalDriver::from_chip_name(name) else {
+                    continue;
+                };
+                let replace = best
+                    .as_ref()
+                    .is_none_or(|(cur, _)| driver.priority() < cur.priority());
+                if replace {
+                    best = Some((driver, dir));
+                    if driver.priority() == 0 {
+                        break;
+                    }
                 }
+            }
+
+            if let Some((driver, hwmon_dir)) = best
+                && let Some(package) = discover_package_channel(driver, &hwmon_dir)
+            {
+                self.coretemp.driver = Some(driver);
+                self.coretemp.hwmon_dir = Some(hwmon_dir);
+                self.coretemp.package = Some(package);
+                return;
             }
         }
 
-        let Some((driver, hwmon_dir)) = best else {
-            return;
-        };
-
-        let package = discover_package_channel(driver, &hwmon_dir);
-        self.coretemp.driver = Some(driver);
-        self.coretemp.hwmon_dir = Some(hwmon_dir);
-        self.coretemp.package = package;
+        // Fallback for kernels/platforms where CPU thermal zones set `no_hwmon = true`
+        // (notably Intel `x86_pkg_temp`, ARM64 `cpu-thermal`/`soc-thermal`, and ACPI-only hosts).
+        if let Some((zone_dir, package)) = discover_thermal_zone_cpu(&self.sys_root) {
+            self.coretemp.driver = Some(CpuThermalDriver::ThermalZone);
+            self.coretemp.hwmon_dir = Some(zone_dir);
+            self.coretemp.package = Some(package);
+        }
     }
 
     fn discover_coretemp_core_channels(&mut self) {
@@ -686,8 +749,21 @@ impl CpuCollector {
         else {
             return;
         };
+        if matches!(
+            driver,
+            CpuThermalDriver::ThermalZone | CpuThermalDriver::AcpitzHwmon
+        ) {
+            self.coretemp.core_channels = Some(Vec::new());
+            return;
+        }
 
-        let pkg_index = self.coretemp.package.as_ref().map(|p| p.index);
+        // On older Intel CPUs lacking a `Package id` sensor, `package` falls back to `Core 0`;
+        // keep that channel visible in `AllCores` so Core 0 is not hidden.
+        let pkg_index = self.coretemp.package.as_ref().and_then(|p| {
+            let is_fallback_core = driver == CpuThermalDriver::Coretemp
+                && p.label.as_deref().is_some_and(|l| !is_package_label(l));
+            (!is_fallback_core).then_some(p.index)
+        });
         let skip_tctl = driver.is_amd()
             && self
                 .coretemp
@@ -872,6 +948,7 @@ fn compare_proc_entries(a: &ProcessCpuUsage, b: &ProcessCpuUsage) -> Ordering {
 
 /// Discovers ONLY the package thermal channel (`Package id 0` / `Tdie` / `Tctl`)
 /// without ever opening any per-core `temp*_input` files.
+#[allow(clippy::too_many_lines)]
 fn discover_package_channel(
     driver: CpuThermalDriver,
     hwmon_dir: &Path,
@@ -925,6 +1002,17 @@ fn discover_package_channel(
             {
                 chosen = Some((1, None));
             }
+            // Older Intel Core 2 / Nehalem / Atom expose only `Core 0`..`Core N` with no package channel.
+            if chosen.is_none() {
+                let first_idx = indices[0];
+                let lbl = read_sysfs_trimmed(
+                    hwmon_dir.join(format!("temp{first_idx}_label")),
+                    &mut label_buf,
+                )
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+                chosen = Some((first_idx, lbl));
+            }
         }
         CpuThermalDriver::Zenpower | CpuThermalDriver::K10temp => {
             let mut tctl_fallback: Option<(u32, String)> = None;
@@ -950,6 +1038,35 @@ fn discover_package_channel(
                 }
             }
         }
+        CpuThermalDriver::PlatformCpuHwmon | CpuThermalDriver::AcpitzHwmon => {
+            // Prefer labels mentioning CPU / package / SoC / die; else take lowest channel index.
+            for &idx in &indices {
+                if let Some(lbl) =
+                    read_sysfs_trimmed(hwmon_dir.join(format!("temp{idx}_label")), &mut label_buf)
+                {
+                    let lower = lbl.to_ascii_lowercase();
+                    if lower.contains("cpu")
+                        || lower.contains("package")
+                        || lower.contains("soc")
+                        || lower.contains("die")
+                    {
+                        chosen = Some((idx, Some(lbl.to_owned())));
+                        break;
+                    }
+                }
+            }
+            if chosen.is_none() {
+                let first_idx = indices[0];
+                let lbl = read_sysfs_trimmed(
+                    hwmon_dir.join(format!("temp{first_idx}_label")),
+                    &mut label_buf,
+                )
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+                chosen = Some((first_idx, lbl));
+            }
+        }
+        CpuThermalDriver::ThermalZone => return None,
     }
 
     let (index, label) = chosen?;
@@ -960,6 +1077,101 @@ fn discover_package_channel(
         crit_celsius: read_valid_threshold_c(&hwmon_dir.join(format!("temp{index}_crit"))),
         input: PersistentFile::new_lazy(hwmon_dir.join(format!("temp{index}_input"))),
     })
+}
+
+/// Fallback CPU package temperature discovery via `/sys/class/thermal/thermal_zone*` for
+/// kernels/platforms where CPU zones set `no_hwmon = true` (`x86_pkg_temp`, ARM64 `cpu-thermal`).
+fn discover_thermal_zone_cpu(sys_root: &Path) -> Option<(PathBuf, PackageTempChannel)> {
+    let thermal_root = sys_root.join("class/thermal");
+    let entries = fs::read_dir(&thermal_root).ok()?;
+
+    let mut zones: Vec<(u32, PathBuf)> = entries
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name();
+            let idx = name
+                .to_str()?
+                .strip_prefix("thermal_zone")?
+                .parse::<u32>()
+                .ok()?;
+            Some((idx, e.path()))
+        })
+        .collect();
+    zones.sort_by_key(|(idx, _)| *idx);
+
+    let mut type_buf = [0_u8; 64];
+    let mut temp_buf = [0_u8; 64];
+    let mut best: Option<(u8, u32, PathBuf, String)> = None;
+
+    for (idx, zone_dir) in zones {
+        let Some(zone_type) = read_sysfs_trimmed(zone_dir.join("type"), &mut type_buf) else {
+            continue;
+        };
+        let lower = zone_type.to_ascii_lowercase();
+        let rank = if lower == "x86_pkg_temp" {
+            0_u8
+        } else if matches!(
+            lower.as_str(),
+            "cpu-thermal" | "cpu_thermal" | "tcpu" | "soc-thermal" | "soc_thermal"
+        ) {
+            1_u8
+        } else if lower.starts_with("cpu") || lower.starts_with("soc") {
+            2_u8
+        } else if lower == "acpitz" {
+            3_u8
+        } else {
+            continue;
+        };
+
+        let temp_path = zone_dir.join("temp");
+        let Ok(bytes) = read_file_into(&temp_path, &mut temp_buf) else {
+            continue;
+        };
+        let Some(c) = parse_millidegrees_bytes(bytes) else {
+            continue;
+        };
+        if !(-40.0..=150.0).contains(&c) {
+            continue;
+        }
+
+        if best
+            .as_ref()
+            .is_none_or(|(best_rank, ..)| rank < *best_rank)
+        {
+            best = Some((rank, idx, zone_dir, zone_type.to_owned()));
+            if rank == 0 {
+                break;
+            }
+        }
+    }
+
+    let (_, idx, zone_dir, zone_type) = best?;
+    let crit_celsius = read_thermal_zone_crit_c(&zone_dir);
+    Some((
+        zone_dir.clone(),
+        PackageTempChannel {
+            index: idx,
+            label: Some(zone_type),
+            max_celsius: None,
+            crit_celsius,
+            input: PersistentFile::new_lazy(zone_dir.join("temp")),
+        },
+    ))
+}
+
+fn read_thermal_zone_crit_c(zone_dir: &Path) -> Option<f32> {
+    let mut buf = [0_u8; 64];
+    for i in 0..8_u32 {
+        let Some(trip_type) =
+            read_sysfs_trimmed(zone_dir.join(format!("trip_point_{i}_type")), &mut buf)
+        else {
+            break;
+        };
+        if trip_type.eq_ignore_ascii_case("critical") {
+            return read_valid_threshold_c(&zone_dir.join(format!("trip_point_{i}_temp")));
+        }
+    }
+    None
 }
 
 fn is_package_label(label: &str) -> bool {

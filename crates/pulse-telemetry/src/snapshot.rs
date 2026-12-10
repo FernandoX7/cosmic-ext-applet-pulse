@@ -217,6 +217,10 @@ pub struct MemorySnapshot {
     pub swap_used_kib: u64,
     /// Swap cache (`SwapCached`) in KiB.
     pub swap_cached_kib: u64,
+    /// Compressed memory pool currently held by Linux `zswap` (`Zswap`), in KiB.
+    pub zswap_kib: u64,
+    /// Uncompressed swap pages currently stored inside Linux `zswap` (`Zswapped`), in KiB.
+    pub zswapped_kib: u64,
     /// Derived swap utilization percentage in `[0.0, 100.0]`.
     pub swap_usage_percent: f32,
     /// Per-device swap usage parsed from `/proc/swaps`.
@@ -489,8 +493,12 @@ pub struct FanReading {
     pub min_rpm: Option<u32>,
     /// Optional maximum RPM threshold.
     pub max_rpm: Option<u32>,
+    /// Optional target RPM requested by the controller (`fan*_target`).
+    pub target_rpm: Option<u32>,
     /// Optional paired PWM duty cycle percentage `[0.0, 100.0]`.
     pub pwm_percent: Option<f32>,
+    /// Whether the kernel reported a tachometer fault (`fan*_fault == 1`).
+    pub fault: bool,
 }
 
 /// Complete `hwmon` sensor tree snapshot plus flattened fan summary.
@@ -674,6 +682,11 @@ pub struct DrmGpuSnapshot {
     pub device_id: u16,
     /// Active kernel DRM driver name (e.g. `"i915"`, `"xe"`, `"amdgpu"`).
     pub driver: String,
+    /// Whether this DRM card is an integrated GPU/APU (`Some(true)`) or discrete GPU (`Some(false)`),
+    /// determined from sysfs topology/VRAM attributes when available.
+    pub is_integrated: Option<bool>,
+    /// `true` for software, virtualized, USB display, or BMC framebuffers (`simpledrm`, `virtio_gpu`, `vmwgfx`, `ast`, etc.).
+    pub is_software_or_virtual: bool,
     /// PCI runtime power state (`SuspendedD3` skips sysfs frequency/hwmon reads).
     pub power_state: GpuPowerState,
     /// Aggregate GPU busy percentage `[0.0, 100.0]` (`amdgpu` `gpu_busy_percent` or fdinfo-derived).
@@ -686,24 +699,96 @@ pub struct DrmGpuSnapshot {
     pub min_freq_mhz: Option<u32>,
     /// Maximum GPU frequency in MHz.
     pub max_freq_mhz: Option<u32>,
+    /// Current GPU memory clock in MHz (e.g. `amdgpu` `pp_dpm_mclk`), when available.
+    pub memory_clock_mhz: Option<u32>,
     /// Per-GT frequencies for multi-GT GPUs (e.g. Intel `gt0` render + `gt1` media).
     pub gt_freqs: Vec<DrmGtFreq>,
     /// Used dedicated VRAM in bytes (`amdgpu` `mem_info_vram_used`).
     pub vram_used_bytes: Option<u64>,
-    /// Total dedicated VRAM in bytes (`amdgpu` `mem_info_vram_total`).
+    /// Total dedicated VRAM in bytes (`amdgpu` `mem_info_vram_total`, `xe` `physical_vram_size_bytes`).
     pub vram_total_bytes: Option<u64>,
     /// Used GTT (system-backed GPU) memory in bytes (`amdgpu` `mem_info_gtt_used`).
     pub gtt_used_bytes: Option<u64>,
     /// Total GTT memory in bytes (`amdgpu` `mem_info_gtt_total`).
     pub gtt_total_bytes: Option<u64>,
-    /// GPU temperature from embedded DRM `hwmon` in degrees Celsius.
+    /// GPU edge/die temperature from embedded DRM `hwmon` in degrees Celsius.
     pub temperature_celsius: Option<f32>,
+    /// GPU junction/hotspot temperature from embedded DRM `hwmon` in degrees Celsius (e.g. `amdgpu` `junction`).
+    pub hotspot_temp_celsius: Option<f32>,
+    /// GPU VRAM/memory temperature from embedded DRM `hwmon` in degrees Celsius (e.g. `amdgpu` `mem`).
+    pub memory_temp_celsius: Option<f32>,
     /// GPU power draw from embedded DRM `hwmon` in Watts.
     pub power_watts: Option<f32>,
+    /// GPU board power cap/limit from embedded DRM `hwmon` (`power*_cap` / `power*_max`) in Watts.
+    pub power_limit_watts: Option<f32>,
     /// GPU fan speed from embedded DRM `hwmon` in RPM.
     pub fan_rpm: Option<u32>,
+    /// GPU fan PWM duty cycle `[0, 100]` % from embedded DRM `hwmon` (`pwm1`), when available.
+    pub fan_pwm_percent: Option<u8>,
     /// Optional Tier-2 per-engine utilization from `/proc/<pid>/fdinfo`.
     pub fdinfo_engines: Vec<DrmEngineUsage>,
+}
+
+impl DrmGpuSnapshot {
+    /// Returns `true` when this DRM GPU is classified as an integrated GPU / APU rather than
+    /// a discrete graphics card.
+    pub fn is_integrated_gpu(&self) -> bool {
+        if let Some(integrated) = self.is_integrated {
+            return integrated;
+        }
+        if matches!(
+            self.driver.as_str(),
+            "vc4"
+                | "v3d"
+                | "panfrost"
+                | "panthor"
+                | "msm"
+                | "asahi"
+                | "etnaviv"
+                | "lima"
+                | "freedreno"
+                | "rockchip"
+                | "meson"
+                | "sun4i-drm"
+                | "tegra"
+        ) {
+            return true;
+        }
+        if matches!(self.driver.as_str(), "i915" | "xe") {
+            if self.vram_total_bytes.is_some_and(|v| v > 0) {
+                return false;
+            }
+            if !self.pci_bus_id.is_empty() {
+                return self.pci_bus_id.starts_with("0000:00:");
+            }
+            return true;
+        }
+        false
+    }
+
+    /// Returns `true` for software, virtualized, USB display, or BMC framebuffer cards that do not
+    /// represent hardware-accelerated desktop/laptop GPUs.
+    pub fn is_virtual_display(&self) -> bool {
+        self.is_software_or_virtual
+            || matches!(
+                self.driver.as_str(),
+                "simpledrm"
+                    | "vkms"
+                    | "virtio_gpu"
+                    | "virtio-gpu"
+                    | "vmwgfx"
+                    | "qxl"
+                    | "bochs"
+                    | "bochs-drm"
+                    | "cirrus"
+                    | "evdi"
+                    | "udl"
+                    | "ast"
+                    | "mgag200"
+                    | "hyperv_drm"
+                    | "vboxvideo"
+            )
+    }
 }
 
 // ============================================================================
@@ -731,8 +816,13 @@ pub enum DiskKind {
 pub struct DiskIoSnapshot {
     /// Kernel block device name (e.g. `"nvme1n1"`, `"nvme0n1"`, `"sda"`).
     pub name: String,
-    /// Hardware model string from `/sys/block/<name>/device/model`, if readable.
+    /// Hardware model string from `/sys/block/<name>/device/model` (or eMMC `device/name`), if readable.
     pub model: Option<String>,
+    /// Device-mapper volume name from `/sys/block/<name>/dm/name` (e.g. `"data-root"`, `"cryptdata"`).
+    pub dm_name: Option<String>,
+    /// Underlying physical whole-disk names resolved from `/sys/block/<name>/slaves/*`
+    /// (e.g. `["nvme0n1"]` for stacked LUKS + LVM `dm-*` or MD RAID volumes).
+    pub backing_disks: Vec<String>,
     /// Storage media classification.
     pub kind: DiskKind,
     /// Total device capacity in bytes (`size_sectors * 512`).
@@ -1193,12 +1283,18 @@ impl HistoryPoint {
         let swap_percent =
             (snap.memory.swap_total_kib > 0).then_some(snap.memory.swap_usage_percent);
 
-        // Prefer non-suspended NVIDIA GPU metrics, else fall back to first non-suspended DRM GPU
-        // (includes `GpuPowerState::Unknown` for desktop GPUs reporting `"unsupported"` runtime PM).
+        // Prefer awake NVIDIA GPU metrics (skipping both `SuspendedD3` and `Transitioning` so a
+        // mid-resume dGPU with `None` fields never shadows an awake DRM GPU), else fall back to
+        // first awake hardware DRM GPU (preferring real hardware over virtual/software displays).
         let (gpu_percent, gpu_temp_celsius) = snap
             .nvidia_gpus
             .iter()
-            .find(|g| g.power_state != GpuPowerState::SuspendedD3)
+            .find(|g| {
+                !matches!(
+                    g.power_state,
+                    GpuPowerState::SuspendedD3 | GpuPowerState::Transitioning
+                )
+            })
             .map(|g| {
                 #[allow(clippy::cast_precision_loss)]
                 (g.gpu_util_percent.map(|v| v as f32), g.temperature_celsius)
@@ -1206,25 +1302,43 @@ impl HistoryPoint {
             .or_else(|| {
                 snap.drm_gpus
                     .iter()
-                    .find(|g| g.power_state != GpuPowerState::SuspendedD3)
+                    .find(|g| {
+                        !g.is_virtual_display()
+                            && !matches!(
+                                g.power_state,
+                                GpuPowerState::SuspendedD3 | GpuPowerState::Transitioning
+                            )
+                    })
+                    .or_else(|| {
+                        snap.drm_gpus.iter().find(|g| {
+                            !matches!(
+                                g.power_state,
+                                GpuPowerState::SuspendedD3 | GpuPowerState::Transitioning
+                            )
+                        })
+                    })
                     .map(|g| (g.gpu_busy_percent, g.temperature_celsius))
             })
             .unwrap_or((None, None));
 
-        let disk_read_bytes_per_sec = snap
+        // Aggregate physical disks only when present so stacked LUKS/LVM/RAID (`dm-*`/`md*`)
+        // virtual layers never double- or triple-count storage throughput.
+        let has_physical_disks = snap
             .storage
             .disks
             .iter()
-            .map(|d| d.read_bytes_per_sec)
-            .sum();
-        let disk_write_bytes_per_sec = snap
+            .any(|d| d.kind != DiskKind::Virtual);
+        let (disk_read_bytes_per_sec, disk_write_bytes_per_sec) = snap
             .storage
             .disks
             .iter()
-            .map(|d| d.write_bytes_per_sec)
-            .sum();
+            .filter(|d| !has_physical_disks || d.kind != DiskKind::Virtual)
+            .fold((0.0_f64, 0.0_f64), |(r, w), d| {
+                (r + d.read_bytes_per_sec, w + d.write_bytes_per_sec)
+            });
 
-        let primary_bat = snap.power.batteries.first();
+        let (battery_percent, battery_power_watts) =
+            aggregate_present_batteries(&snap.power.batteries);
 
         Self {
             timestamp_us: snap.timestamp_us,
@@ -1238,10 +1352,70 @@ impl HistoryPoint {
             net_tx_bytes_per_sec: snap.network.total_tx_bytes_per_sec,
             disk_read_bytes_per_sec,
             disk_write_bytes_per_sec,
-            battery_percent: primary_bat.and_then(|b| b.capacity_percent),
-            battery_power_watts: primary_bat.and_then(|b| b.power_watts),
+            battery_percent,
+            battery_power_watts,
         }
     }
+}
+
+/// Combines state-of-charge percentage (energy-weighted when available) and total power flow
+/// across all physically present system batteries (handles dual-battery laptops like `ThinkPad`
+/// Power Bridge and detached removable bays cleanly).
+fn aggregate_present_batteries(batteries: &[BatterySnapshot]) -> (Option<f32>, Option<f32>) {
+    let mut present_count = 0_u32;
+    let mut energy_now_sum = 0.0_f64;
+    let mut energy_full_sum = 0.0_f64;
+    let mut all_have_energy = true;
+    let mut pct_sum = 0.0_f64;
+    let mut pct_count = 0_u32;
+    let mut power_sum = 0.0_f64;
+    let mut any_power = false;
+
+    for bat in batteries {
+        if !bat.present {
+            continue;
+        }
+        present_count = present_count.saturating_add(1);
+        match (bat.energy_now_wh, bat.energy_full_wh) {
+            (Some(now), Some(full)) if now.is_finite() && full.is_finite() && full > 0.0 => {
+                energy_now_sum += f64::from(now.max(0.0));
+                energy_full_sum += f64::from(full);
+            }
+            _ => {
+                all_have_energy = false;
+            }
+        }
+        if let Some(pct) = bat.capacity_percent
+            && pct.is_finite()
+        {
+            pct_sum += f64::from(pct.clamp(0.0, 100.0));
+            pct_count = pct_count.saturating_add(1);
+        }
+        if let Some(w) = bat.power_watts
+            && w.is_finite()
+        {
+            power_sum += f64::from(w.max(0.0));
+            any_power = true;
+        }
+    }
+
+    if present_count == 0 {
+        return (None, None);
+    }
+
+    #[allow(clippy::cast_possible_truncation)]
+    let combined_pct = if all_have_energy && energy_full_sum > 0.0 {
+        Some(((energy_now_sum / energy_full_sum) * 100.0).clamp(0.0, 100.0) as f32)
+    } else if pct_count > 0 {
+        Some((pct_sum / f64::from(pct_count)).clamp(0.0, 100.0) as f32)
+    } else {
+        None
+    };
+
+    #[allow(clippy::cast_possible_truncation)]
+    let combined_power = any_power.then_some(power_sum as f32);
+
+    (combined_pct, combined_power)
 }
 
 #[cfg(test)]
@@ -1329,6 +1503,7 @@ mod tests {
         snap.network.total_rx_bytes_per_sec = 500.0;
         snap.network.total_tx_bytes_per_sec = 300.0;
         snap.power.batteries.push(BatterySnapshot {
+            present: true,
             capacity_percent: Some(98.0),
             power_watts: Some(14.2),
             ..Default::default()
@@ -1345,6 +1520,89 @@ mod tests {
         assert!((pt.disk_write_bytes_per_sec - 250.0).abs() < f64::EPSILON);
         assert_eq!(pt.battery_percent, Some(98.0));
         assert_eq!(pt.battery_power_watts, Some(14.2));
+    }
+
+    #[test]
+    fn history_point_excludes_virtual_luks_lvm_disks_and_combines_dual_batteries() {
+        let mut snap = SystemSnapshot::default();
+        // Pop!_OS default LUKS + LVM stack: physical nvme0n1 + dm-0 + dm-1
+        snap.storage.disks.push(DiskIoSnapshot {
+            name: String::from("nvme0n1"),
+            kind: DiskKind::Nvme,
+            read_bytes_per_sec: 120.0,
+            write_bytes_per_sec: 80.0,
+            ..Default::default()
+        });
+        snap.storage.disks.push(DiskIoSnapshot {
+            name: String::from("dm-0"),
+            kind: DiskKind::Virtual,
+            read_bytes_per_sec: 120.0,
+            write_bytes_per_sec: 80.0,
+            ..Default::default()
+        });
+        snap.storage.disks.push(DiskIoSnapshot {
+            name: String::from("dm-1"),
+            kind: DiskKind::Virtual,
+            read_bytes_per_sec: 120.0,
+            write_bytes_per_sec: 80.0,
+            ..Default::default()
+        });
+
+        // ThinkPad dual-battery: detached bay + internal 24Wh @ 100% + external 48Wh @ 50%
+        snap.power.batteries.push(BatterySnapshot {
+            name: String::from("BAT_EMPTY"),
+            present: false,
+            capacity_percent: None,
+            power_watts: None,
+            ..Default::default()
+        });
+        snap.power.batteries.push(BatterySnapshot {
+            name: String::from("BAT0"),
+            present: true,
+            capacity_percent: Some(100.0),
+            energy_now_wh: Some(24.0),
+            energy_full_wh: Some(24.0),
+            power_watts: Some(0.0),
+            ..Default::default()
+        });
+        snap.power.batteries.push(BatterySnapshot {
+            name: String::from("BAT1"),
+            present: true,
+            capacity_percent: Some(50.0),
+            energy_now_wh: Some(24.0),
+            energy_full_wh: Some(48.0),
+            power_watts: Some(12.5),
+            ..Default::default()
+        });
+
+        // Transitioning NVIDIA GPU + simpledrm virtual display + real AMD GPU
+        snap.nvidia_gpus.push(NvidiaGpuSnapshot {
+            power_state: GpuPowerState::Transitioning,
+            ..Default::default()
+        });
+        snap.drm_gpus.push(DrmGpuSnapshot {
+            driver: String::from("simpledrm"),
+            is_software_or_virtual: true,
+            power_state: GpuPowerState::Unknown,
+            ..Default::default()
+        });
+        snap.drm_gpus.push(DrmGpuSnapshot {
+            driver: String::from("amdgpu"),
+            power_state: GpuPowerState::Active,
+            gpu_busy_percent: Some(42.0),
+            temperature_celsius: Some(55.0),
+            ..Default::default()
+        });
+
+        let pt = HistoryPoint::from_snapshot(&snap);
+        assert!((pt.disk_read_bytes_per_sec - 120.0).abs() < f64::EPSILON);
+        assert!((pt.disk_write_bytes_per_sec - 80.0).abs() < f64::EPSILON);
+        // (24 + 24) / (24 + 48) = 48 / 72 = 66.67%
+        let bat_pct = pt.battery_percent.expect("combined battery pct");
+        assert!((bat_pct - 66.666_664).abs() < 0.05);
+        assert_eq!(pt.battery_power_watts, Some(12.5));
+        assert_eq!(pt.gpu_percent, Some(42.0));
+        assert_eq!(pt.gpu_temp_celsius, Some(55.0));
     }
 
     #[test]
