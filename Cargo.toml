@@ -9,8 +9,10 @@ members = [
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.93"
 authors = ["Fernando Ramirez"]
 repository = "https://github.com/FernandoX7/cosmic-ext-applet-pulse"
+readme = "README.md"
 
 [workspace.dependencies]
 libcosmic = { git = "https://github.com/pop-os/libcosmic", rev = "3479b2fdd44c91d573628afd28888beefbb62ddc", default-features = false, features = ["applet", "applet-token", "dbus-config", "multi-window", "tokio", "wayland", "winit", "a11y"] }

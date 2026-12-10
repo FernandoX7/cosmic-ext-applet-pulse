@@ -3,9 +3,13 @@ name = "pulse-telemetry"
 description = "Headless, strictly read-only Linux hardware telemetry library for Pulse"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 authors.workspace = true
 repository.workspace = true
+readme.workspace = true
 license = "MPL-2.0"
+keywords = ["linux", "telemetry", "sensors", "hwmon", "hardware"]
+categories = ["hardware-support", "os::linux-apis"]
 
 [features]
 default = []

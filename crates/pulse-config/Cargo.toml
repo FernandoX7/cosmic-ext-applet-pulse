@@ -3,9 +3,13 @@ name = "pulse-config"
 description = "Versioned cosmic-config schema, 3-tier RGBA theming engine, and composable top-bar model for Pulse"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 authors.workspace = true
 repository.workspace = true
+readme.workspace = true
 license = "MPL-2.0"
+keywords = ["cosmic", "config", "theme", "wcag", "ron"]
+categories = ["config", "os::linux-apis"]
 
 [dependencies]
 cosmic-config.workspace = true

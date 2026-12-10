@@ -149,7 +149,7 @@ pub(crate) fn compute_top_bar_fit_for_frame(
     let icon_cross = if is_horizontal { icon_h } else { icon_w };
     let cross_axis_px = f32::from(icon_cross.saturating_add(pad_minor.saturating_mul(2)));
 
-    let runtime_hidden = frame.map_or_default(|f| f.runtime_hidden_flags(config));
+    let runtime_hidden = frame.map_or_else(Default::default, |f| f.runtime_hidden_flags(config));
 
     config.top_bar.fit_to_budget_with_visibility(
         &config.units,

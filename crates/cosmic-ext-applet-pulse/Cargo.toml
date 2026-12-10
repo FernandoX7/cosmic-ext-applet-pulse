@@ -3,9 +3,13 @@ name = "cosmic-ext-applet-pulse"
 description = "Hardware telemetry and sensor monitor for the COSMIC™ desktop"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 authors.workspace = true
 repository.workspace = true
+readme.workspace = true
 license = "GPL-3.0-only"
+keywords = ["cosmic", "applet", "telemetry", "sensors", "monitor"]
+categories = ["gui", "hardware-support", "os::linux-apis"]
 
 [[bin]]
 name = "cosmic-ext-applet-pulse"
