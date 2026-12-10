@@ -9,6 +9,12 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::color::Rgba8;
 use crate::config::{NetUnit, SizeStandard, TempUnit, UnitsConfig};
+use crate::palettes::ModuleId;
+
+/// Default helper for serde boolean fields whose default is `true`.
+const fn default_true() -> bool {
+    true
+}
 
 /// Maximum number of deduplicated MRU custom hex colors retained in [`TopBarConfig`].
 pub const MAX_RECENT_HEX_COLORS: usize = 8;
@@ -119,6 +125,9 @@ pub enum CpuTempDisplay {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CpuPillConfig {
+    /// Whether this pill is enabled on the top bar without deleting its configuration.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
     /// Show symbolic CPU icon.
     pub show_icon: bool,
     /// Optional short text prefix (e.g. `Some("CPU")`).
@@ -142,6 +151,7 @@ pub struct CpuPillConfig {
 impl Default for CpuPillConfig {
     fn default() -> Self {
         Self {
+            enabled: true,
             show_icon: true,
             label: None,
             show_usage: true,
@@ -186,6 +196,9 @@ pub enum D3SleepMode {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GpuPillConfig {
+    /// Whether this pill is enabled on the top bar without deleting its configuration.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
     /// Show symbolic GPU icon.
     pub show_icon: bool,
     /// Optional short text prefix (e.g. `Some("GPU")`).
@@ -215,6 +228,7 @@ pub struct GpuPillConfig {
 impl Default for GpuPillConfig {
     fn default() -> Self {
         Self {
+            enabled: true,
             show_icon: true,
             label: None,
             selector: GpuSelector::Auto,
@@ -252,6 +266,9 @@ pub enum MemoryDisplayMode {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MemoryPillConfig {
+    /// Whether this pill is enabled on the top bar without deleting its configuration.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
     /// Show symbolic memory icon.
     pub show_icon: bool,
     /// Optional short text prefix (e.g. `Some("RAM")`).
@@ -273,6 +290,7 @@ pub struct MemoryPillConfig {
 impl Default for MemoryPillConfig {
     fn default() -> Self {
         Self {
+            enabled: true,
             show_icon: true,
             label: None,
             display_mode: MemoryDisplayMode::Percent,
@@ -310,6 +328,9 @@ impl FanSensorTarget {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FanSensorPillConfig {
+    /// Whether this pill is enabled on the top bar without deleting its configuration.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
     /// Show symbolic fan/sensor icon.
     pub show_icon: bool,
     /// Optional short text prefix (e.g. `Some("FAN")` or `Some("DIMM")`).
@@ -331,6 +352,7 @@ pub struct FanSensorPillConfig {
 impl Default for FanSensorPillConfig {
     fn default() -> Self {
         Self {
+            enabled: true,
             show_icon: true,
             label: None,
             target: FanSensorTarget::MaxFan,
@@ -348,6 +370,9 @@ impl Default for FanSensorPillConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct StoragePillConfig {
+    /// Whether this pill is enabled on the top bar without deleting its configuration.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
     /// Show symbolic storage icon.
     pub show_icon: bool,
     /// Optional short text prefix (e.g. `Some("SSD")`).
@@ -373,6 +398,7 @@ pub struct StoragePillConfig {
 impl Default for StoragePillConfig {
     fn default() -> Self {
         Self {
+            enabled: true,
             show_icon: true,
             label: None,
             show_read: true,
@@ -392,6 +418,9 @@ impl Default for StoragePillConfig {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NetworkPillConfig {
+    /// Whether this pill is enabled on the top bar without deleting its configuration.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
     /// Show symbolic network icon.
     pub show_icon: bool,
     /// Optional short text prefix (e.g. `Some("NET")`).
@@ -417,6 +446,7 @@ pub struct NetworkPillConfig {
 impl Default for NetworkPillConfig {
     fn default() -> Self {
         Self {
+            enabled: true,
             show_icon: true,
             label: None,
             show_down: true,
@@ -445,6 +475,9 @@ impl NetworkPillConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BatteryPillConfig {
+    /// Whether this pill is enabled on the top bar without deleting its configuration.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
     /// Show symbolic battery/power icon.
     pub show_icon: bool,
     /// Optional short text prefix (e.g. `Some("BAT")`).
@@ -468,6 +501,7 @@ pub struct BatteryPillConfig {
 impl Default for BatteryPillConfig {
     fn default() -> Self {
         Self {
+            enabled: true,
             show_icon: true,
             label: None,
             show_percent: true,
@@ -500,6 +534,92 @@ pub enum TopBarItem {
     Battery(BatteryPillConfig),
     /// Visual divider or gap between adjacent pills.
     Separator(SeparatorStyle),
+}
+
+const fn bytes_contains(haystack: &[u8], needle: &[u8]) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    if haystack.len() < needle.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i <= haystack.len() - needle.len() {
+        let mut j = 0;
+        while j < needle.len() && haystack[i + j] == needle[j] {
+            j += 1;
+        }
+        if j == needle.len() {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+impl TopBarItem {
+    /// Returns `true` if this item is enabled (separators are always enabled).
+    pub const fn is_enabled(&self) -> bool {
+        match self {
+            Self::Cpu(cfg) => cfg.enabled,
+            Self::Gpu(cfg) => cfg.enabled,
+            Self::Memory(cfg) => cfg.enabled,
+            Self::FanSensor(cfg) => cfg.enabled,
+            Self::Storage(cfg) => cfg.enabled,
+            Self::Network(cfg) => cfg.enabled,
+            Self::Battery(cfg) => cfg.enabled,
+            Self::Separator(_) => true,
+        }
+    }
+
+    /// Sets `enabled` on pill variants (no-op for [`Self::Separator`]).
+    pub fn set_enabled(&mut self, enabled: bool) {
+        match self {
+            Self::Cpu(cfg) => cfg.enabled = enabled,
+            Self::Gpu(cfg) => cfg.enabled = enabled,
+            Self::Memory(cfg) => cfg.enabled = enabled,
+            Self::FanSensor(cfg) => cfg.enabled = enabled,
+            Self::Storage(cfg) => cfg.enabled = enabled,
+            Self::Network(cfg) => cfg.enabled = enabled,
+            Self::Battery(cfg) => cfg.enabled = enabled,
+            Self::Separator(_) => {}
+        }
+    }
+
+    /// Returns the theming [`ModuleId`] associated with this item, or `None` for separators.
+    pub const fn module_id(&self) -> Option<ModuleId> {
+        match self {
+            Self::Cpu(_) => Some(ModuleId::Cpu),
+            Self::Gpu(_) => Some(ModuleId::Gpu),
+            Self::Memory(_) => Some(ModuleId::Memory),
+            Self::FanSensor(cfg) => match &cfg.target {
+                FanSensorTarget::SpecificSensor(key)
+                    if bytes_contains(key.as_bytes(), b"/temp") =>
+                {
+                    Some(ModuleId::Thermal)
+                }
+                _ => Some(ModuleId::Fan),
+            },
+            Self::Storage(_) => Some(ModuleId::Storage),
+            Self::Network(_) => Some(ModuleId::Network),
+            Self::Battery(_) => Some(ModuleId::Battery),
+            Self::Separator(_) => None,
+        }
+    }
+
+    /// Human-readable category name for this top-bar item.
+    pub const fn display_name(&self) -> &'static str {
+        match self {
+            Self::Cpu(_) => "CPU",
+            Self::Gpu(_) => "GPU",
+            Self::Memory(_) => "Memory",
+            Self::FanSensor(_) => "Fan / Sensor",
+            Self::Storage(_) => "Storage",
+            Self::Network(_) => "Network",
+            Self::Battery(_) => "Battery",
+            Self::Separator(_) => "Separator",
+        }
+    }
 }
 
 /// Global container surface style for top-bar pills.
@@ -616,6 +736,7 @@ impl LayoutPreset {
 fn preset_minimalist() -> Vec<TopBarItem> {
     vec![
         TopBarItem::Cpu(CpuPillConfig {
+            enabled: true,
             show_icon: true,
             label: None,
             show_usage: true,
@@ -628,6 +749,7 @@ fn preset_minimalist() -> Vec<TopBarItem> {
         }),
         TopBarItem::Separator(SeparatorStyle::Dot),
         TopBarItem::Memory(MemoryPillConfig {
+            enabled: true,
             show_icon: true,
             label: None,
             display_mode: MemoryDisplayMode::Percent,
@@ -853,6 +975,9 @@ impl TopBarConfig {
 
     /// Estimates the fixed worst-case total width in logical pixels of the entire top bar
     /// for zero-wobble panel layout sizing.
+    ///
+    /// Disabled pills (`!item.is_enabled()`) and orphaned (leading, trailing, or consecutive)
+    /// separators are collapsed identically to the live top-bar renderer.
     pub fn estimate_bar_width_px(&self, units: &UnitsConfig) -> f32 {
         let padding = self.effective_pill_padding();
         let item_padding = match self.container_style {
@@ -861,14 +986,35 @@ impl TopBarConfig {
             PillContainerStyle::Borderless => 2,
         };
 
-        let items_sum: f32 = self
-            .items
-            .iter()
-            .map(|item| estimate_slot_width_px(item, self.font_scale, units, item_padding))
-            .sum();
+        let mut items_sum = 0.0_f32;
+        let mut has_visible_pill = false;
+        let mut pending_sep: Option<&TopBarItem> = None;
+
+        for item in &self.items {
+            match item {
+                TopBarItem::Separator(_) => {
+                    if has_visible_pill && pending_sep.is_none() {
+                        pending_sep = Some(item);
+                    }
+                }
+                pill if pill.is_enabled() => {
+                    if let Some(sep) = pending_sep.take() {
+                        items_sum +=
+                            estimate_slot_width_px(sep, self.font_scale, units, item_padding);
+                    }
+                    items_sum += estimate_slot_width_px(pill, self.font_scale, units, item_padding);
+                    has_visible_pill = true;
+                }
+                _ => {}
+            }
+        }
+
+        if !has_visible_pill {
+            return 0.0;
+        }
 
         let outer_chrome = match self.container_style {
-            PillContainerStyle::Unified if !self.items.is_empty() => f32::from(padding) * 2.0,
+            PillContainerStyle::Unified => f32::from(padding) * 2.0,
             _ => 0.0,
         };
 
@@ -877,6 +1023,9 @@ impl TopBarConfig {
 }
 
 fn accumulate_item_poll_plan(plan: &mut PollPlan, item: &TopBarItem) {
+    if !item.is_enabled() {
+        return;
+    }
     match item {
         TopBarItem::Cpu(cfg) => {
             if cfg.show_usage

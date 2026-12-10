@@ -134,6 +134,7 @@ fn build_full_test_top_bar() -> TopBarConfig {
     TopBarConfig {
         items: vec![
             TopBarItem::Cpu(CpuPillConfig {
+                enabled: true,
                 show_icon: true,
                 label: Some(String::from("CPU")),
                 show_usage: true,
@@ -197,6 +198,9 @@ fn build_full_test_config() -> PulseConfig {
     let mut hidden_sensors = BTreeSet::new();
     hidden_sensors.insert(String::from("iwlwifi_1/virtual/temp1"));
 
+    let mut hidden_nics = BTreeSet::new();
+    hidden_nics.insert(String::from("docker0"));
+
     let mut module_overrides = BTreeMap::new();
     module_overrides.insert(
         ModuleId::Cpu,
@@ -220,6 +224,7 @@ fn build_full_test_config() -> PulseConfig {
 
     PulseConfig {
         click_behavior: ClickBehavior::JumpToTab(TabId::Sensors),
+        system_monitor_command: Some(String::from("htop")),
         closed_poll_ms: 2_500,
         open_poll_ms: 750,
         smart_cache_secs: 120,
@@ -232,6 +237,9 @@ fn build_full_test_config() -> PulseConfig {
         },
         sensor_aliases,
         hidden_sensors,
+        hidden_nics,
+        show_virtual_nics: true,
+        show_vpn_nics: false,
         alerts: AlertsConfig {
             desktop_notifications: true,
             cooldown_secs: 180,
@@ -1452,7 +1460,10 @@ fn required_poll_mask_edge_cases_empty_bar_and_all_open_tabs() {
         sep_only.required_poll_mask(false, None),
         pulse_config::PollPlan::EMPTY
     );
-    assert!(sep_only.estimate_bar_width_px(&UnitsConfig::default()) > 0.0);
+    assert!(
+        (sep_only.estimate_bar_width_px(&UnitsConfig::default()) - 0.0).abs() < 1e-6,
+        "separator-only bar with no enabled pills must collapse to 0 px"
+    );
 
     // Open popup with None tab falls back to PollMask::popup_open() + AllCores.
     let open_default = empty_bar.required_poll_mask(true, None);
@@ -2128,6 +2139,7 @@ fn slot_width_regression_gpu_decimals_fahrenheit_iec_and_empty_pill() {
 
     // Completely disabled empty pill reserves 0 logical pixels.
     let empty_cpu = TopBarItem::Cpu(CpuPillConfig {
+        enabled: true,
         show_icon: false,
         label: None,
         show_usage: false,
@@ -2140,5 +2152,210 @@ fn slot_width_regression_gpu_decimals_fahrenheit_iec_and_empty_pill() {
     });
     assert!(
         (estimate_slot_width_px(&empty_cpu, FontScale::Default, &units_iec, 6) - 0.0).abs() < 1e-6
+    );
+}
+
+#[test]
+fn pulse_config_slice7_fields_and_legacy_ron_compat() {
+    // 1. Default PulseConfig values for Slice 7 fields.
+    let def = PulseConfig::default();
+    assert_eq!(def.system_monitor_command, None);
+    assert_eq!(def.effective_system_monitor_command(), "cosmic-monitor");
+    assert!(def.hidden_nics.is_empty());
+    assert!(!def.show_virtual_nics);
+    assert!(def.show_vpn_nics);
+    assert!(!def.is_nic_hidden("eth0"));
+
+    // 2. Sanitization of system_monitor_command (trims valid commands, rejects invalid ones).
+    let mut cfg = def;
+    cfg.system_monitor_command = Some(String::from("  btop --utf-force  "));
+    assert_eq!(cfg.effective_system_monitor_command(), "btop --utf-force");
+    for invalid in ["", "   ", "bad\0cmd", "bad\ncmd", "bad\rcmd"] {
+        cfg.system_monitor_command = Some(invalid.to_owned());
+        assert_eq!(
+            cfg.effective_system_monitor_command(),
+            "cosmic-monitor",
+            "invalid command {invalid:?} must fall back to cosmic-monitor"
+        );
+    }
+
+    // 3. NIC hiding helper.
+    cfg.hidden_nics.insert(String::from("veth123"));
+    assert!(cfg.is_nic_hidden("veth123"));
+    assert!(!cfg.is_nic_hidden("wlp0s20f3"));
+
+    // 4. Backward compatibility: legacy v1 RON omitting `enabled`, `system_monitor_command`,
+    //    `hidden_nics`, `show_virtual_nics`, and `show_vpn_nics` defaults cleanly.
+    let legacy_ron = r"(
+        top_bar: (
+            items: [
+                Cpu((show_freq: true)),
+                Gpu(()),
+                Memory(()),
+                FanSensor(()),
+                Storage(()),
+                Network(()),
+                Battery(()),
+                Separator(Pipe),
+            ],
+        ),
+    )";
+    let parsed = PulseConfig::from_ron_str(legacy_ron).expect("legacy v1 RON should deserialize");
+    assert_eq!(parsed.effective_system_monitor_command(), "cosmic-monitor");
+    assert!(parsed.hidden_nics.is_empty());
+    assert!(!parsed.show_virtual_nics);
+    assert!(parsed.show_vpn_nics);
+    for item in &parsed.top_bar.items {
+        assert!(item.is_enabled(), "omitted `enabled` must default to true");
+    }
+}
+
+#[test]
+fn top_bar_item_enabled_toggle_and_poll_width_gating() {
+    let mut items = [
+        TopBarItem::Cpu(CpuPillConfig::default()),
+        TopBarItem::Gpu(GpuPillConfig::default()),
+        TopBarItem::Memory(MemoryPillConfig::default()),
+        TopBarItem::FanSensor(FanSensorPillConfig::default()),
+        TopBarItem::Storage(StoragePillConfig::default()),
+        TopBarItem::Network(NetworkPillConfig::default()),
+        TopBarItem::Battery(BatteryPillConfig::default()),
+        TopBarItem::Separator(SeparatorStyle::Pipe),
+    ];
+
+    assert_eq!(items[0].module_id(), Some(ModuleId::Cpu));
+    assert_eq!(items[0].display_name(), "CPU");
+    assert_eq!(items[1].module_id(), Some(ModuleId::Gpu));
+    assert_eq!(items[2].module_id(), Some(ModuleId::Memory));
+    assert_eq!(items[3].module_id(), Some(ModuleId::Fan));
+    assert_eq!(items[4].module_id(), Some(ModuleId::Storage));
+    assert_eq!(items[5].module_id(), Some(ModuleId::Network));
+    assert_eq!(items[6].module_id(), Some(ModuleId::Battery));
+    assert_eq!(items[7].module_id(), None);
+    assert_eq!(items[7].display_name(), "Separator");
+
+    let temp_sensor = TopBarItem::FanSensor(FanSensorPillConfig {
+        target: FanSensorTarget::SpecificSensor(String::from("spd5118/10-0050/temp1")),
+        ..FanSensorPillConfig::default()
+    });
+    assert_eq!(temp_sensor.module_id(), Some(ModuleId::Thermal));
+
+    // Separator::set_enabled(false) is a no-op.
+    items[7].set_enabled(false);
+    assert!(items[7].is_enabled());
+
+    // Disabling a pill excludes its PollMask bits, CoretempMode::AllCores, and width.
+    let mut maxcore_cpu = TopBarItem::Cpu(CpuPillConfig {
+        temp_mode: CpuTempDisplay::MaxCore,
+        show_freq: true,
+        ..CpuPillConfig::default()
+    });
+    let mut slow_fan = TopBarItem::FanSensor(FanSensorPillConfig::default());
+    let enabled_bar = TopBarConfig {
+        items: vec![maxcore_cpu.clone(), slow_fan.clone()],
+        container_style: PillContainerStyle::Unified,
+        ..TopBarConfig::default()
+    };
+    let enabled_plan = enabled_bar.required_poll_mask(false, None);
+    assert!(
+        enabled_plan
+            .mask
+            .contains(PollMask::CPU | PollMask::CPU_FREQ | PollMask::HWMON_SLOW)
+    );
+    assert_eq!(enabled_plan.coretemp_mode, CoretempMode::AllCores);
+    assert!(enabled_bar.estimate_bar_width_px(&UnitsConfig::default()) > 0.0);
+
+    maxcore_cpu.set_enabled(false);
+    slow_fan.set_enabled(false);
+    let disabled_bar = TopBarConfig {
+        items: vec![maxcore_cpu, slow_fan],
+        container_style: PillContainerStyle::Unified,
+        ..TopBarConfig::default()
+    };
+    let disabled_plan = disabled_bar.required_poll_mask(false, None);
+    assert_eq!(disabled_plan, pulse_config::PollPlan::EMPTY);
+    assert!(
+        (disabled_bar.estimate_bar_width_px(&UnitsConfig::default()) - 0.0).abs() < 1e-6,
+        "all-disabled bar must reserve 0 px including Unified outer_chrome"
+    );
+}
+
+#[test]
+fn estimate_bar_width_collapses_orphaned_separators_and_disabled_presets() {
+    // 1. Disabling all pills in any of the 5 LayoutPreset::ALL collapses orphaned separators to 0 px.
+    let units = UnitsConfig::default();
+    for preset in LayoutPreset::ALL {
+        let mut bar = TopBarConfig::default();
+        bar.apply_preset(preset);
+        for item in &mut bar.items {
+            item.set_enabled(false);
+        }
+        assert!(
+            (bar.estimate_bar_width_px(&units) - 0.0).abs() < 1e-6,
+            "preset {preset:?} with all pills disabled must estimate 0 px (got {})",
+            bar.estimate_bar_width_px(&units)
+        );
+    }
+
+    // 2. Leading, trailing, and consecutive separators collapse around disabled pills.
+    let cpu_only = TopBarConfig {
+        items: vec![TopBarItem::Cpu(CpuPillConfig::default())],
+        container_style: PillContainerStyle::Individual,
+        ..TopBarConfig::default()
+    };
+    let collapsed_cpu = TopBarConfig {
+        items: vec![
+            TopBarItem::Separator(SeparatorStyle::Pipe),
+            TopBarItem::Cpu(CpuPillConfig::default()),
+            TopBarItem::Separator(SeparatorStyle::Pipe),
+            TopBarItem::Separator(SeparatorStyle::Dot),
+            TopBarItem::Gpu(GpuPillConfig {
+                enabled: false,
+                ..GpuPillConfig::default()
+            }),
+            TopBarItem::Separator(SeparatorStyle::Pipe),
+        ],
+        container_style: PillContainerStyle::Individual,
+        ..TopBarConfig::default()
+    };
+    assert!(
+        (collapsed_cpu.estimate_bar_width_px(&units) - cpu_only.estimate_bar_width_px(&units))
+            .abs()
+            < 1e-6,
+        "leading/trailing/consecutive separators around disabled pills must collapse to match cpu_only"
+    );
+
+    // 3. Consecutive separators bridging two enabled pills collapse to exactly one separator (the first).
+    let two_pills_single_sep = TopBarConfig {
+        items: vec![
+            TopBarItem::Cpu(CpuPillConfig::default()),
+            TopBarItem::Separator(SeparatorStyle::Pipe),
+            TopBarItem::Memory(MemoryPillConfig::default()),
+        ],
+        container_style: PillContainerStyle::Unified,
+        ..TopBarConfig::default()
+    };
+    let two_pills_multi_sep = TopBarConfig {
+        items: vec![
+            TopBarItem::Separator(SeparatorStyle::Gap),
+            TopBarItem::Cpu(CpuPillConfig::default()),
+            TopBarItem::Separator(SeparatorStyle::Pipe),
+            TopBarItem::Gpu(GpuPillConfig {
+                enabled: false,
+                ..GpuPillConfig::default()
+            }),
+            TopBarItem::Separator(SeparatorStyle::Dot),
+            TopBarItem::Memory(MemoryPillConfig::default()),
+            TopBarItem::Separator(SeparatorStyle::Pipe),
+        ],
+        container_style: PillContainerStyle::Unified,
+        ..TopBarConfig::default()
+    };
+    assert!(
+        (two_pills_multi_sep.estimate_bar_width_px(&units)
+            - two_pills_single_sep.estimate_bar_width_px(&units))
+        .abs()
+            < 1e-6,
+        "consecutive separators bridging enabled pills through disabled pills must collapse to one separator"
     );
 }

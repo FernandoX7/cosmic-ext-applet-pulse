@@ -422,13 +422,22 @@ impl AlertsConfig {
     }
 }
 
+/// Default helper for serde boolean fields whose default is `true`.
+const fn default_true() -> bool {
+    true
+}
+
 /// Root persisted user configuration for Pulse stored via `cosmic-config` v1 (RON).
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, CosmicConfigEntry)]
 #[version = 1]
 #[serde(default)]
 pub struct PulseConfig {
     /// Left-click behavior on the COSMIC panel button (`OpenOverview | JumpToTab`).
     pub click_behavior: ClickBehavior,
+    /// Optional external system monitor command override (default `"cosmic-monitor"`).
+    #[serde(default)]
+    pub system_monitor_command: Option<String>,
     /// Telemetry polling interval in milliseconds while the popover is closed (default `2000`).
     pub closed_poll_ms: u64,
     /// Telemetry polling interval in milliseconds while the popover is open (default `1000`).
@@ -445,6 +454,15 @@ pub struct PulseConfig {
     pub sensor_aliases: BTreeMap<String, String>,
     /// Canonical [`SensorId::canonical_key`] strings hidden from sensor trees and summaries.
     pub hidden_sensors: BTreeSet<String>,
+    /// Network interface names hidden from Settings/Network diagnostics.
+    #[serde(default)]
+    pub hidden_nics: BTreeSet<String>,
+    /// Persist showing non-VPN virtual/container interfaces on the Network tab (default `false`).
+    #[serde(default)]
+    pub show_virtual_nics: bool,
+    /// Persist showing VPN tunnel interfaces on the Network tab (default `true`).
+    #[serde(default = "default_true")]
+    pub show_vpn_nics: bool,
     /// Per-metric warning/critical thresholds, optional desktop notifications, and cooldown.
     pub alerts: AlertsConfig,
     /// 3-tier RGBA theme palette, WCAG contrast guard, and per-module overrides.
@@ -457,6 +475,7 @@ impl Default for PulseConfig {
     fn default() -> Self {
         Self {
             click_behavior: ClickBehavior::OpenOverview,
+            system_monitor_command: None,
             closed_poll_ms: DEFAULT_CLOSED_POLL_MS,
             open_poll_ms: DEFAULT_OPEN_POLL_MS,
             smart_cache_secs: DEFAULT_SMART_CACHE_SECS,
@@ -465,6 +484,9 @@ impl Default for PulseConfig {
             units: UnitsConfig::default(),
             sensor_aliases: BTreeMap::new(),
             hidden_sensors: BTreeSet::new(),
+            hidden_nics: BTreeSet::new(),
+            show_virtual_nics: false,
+            show_vpn_nics: true,
             alerts: AlertsConfig::default(),
             theme: ThemeConfig::default(),
             top_bar: TopBarConfig::default(),
@@ -562,6 +584,23 @@ impl PulseConfig {
     /// Returns `true` if `sensor_id` is hidden by the user.
     pub fn is_sensor_id_hidden(&self, sensor_id: &SensorId) -> bool {
         self.hidden_sensors.contains(&sensor_id.canonical_key())
+    }
+
+    /// Returns the effective external system monitor command, trimmed and sanitized.
+    ///
+    /// Rejects empty/whitespace-only strings or values containing NUL/newline bytes,
+    /// falling back to `"cosmic-monitor"`.
+    pub fn effective_system_monitor_command(&self) -> &str {
+        self.system_monitor_command
+            .as_deref()
+            .map(str::trim)
+            .filter(|cmd| !cmd.is_empty() && !cmd.contains(['\0', '\n', '\r']))
+            .unwrap_or("cosmic-monitor")
+    }
+
+    /// Returns `true` if network interface `iface` is hidden in user settings.
+    pub fn is_nic_hidden(&self, iface: &str) -> bool {
+        self.hidden_nics.contains(iface)
     }
 
     /// Opens the standard `cosmic-config` v1 handler for Pulse.
