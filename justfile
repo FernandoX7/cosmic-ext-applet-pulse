@@ -11,11 +11,13 @@ PREFIX := env_var_or_default("PREFIX", "")
 prefix := if PREFIX != "" { PREFIX } else { default_prefix }
 DESTDIR := env_var_or_default("DESTDIR", "")
 destdir := DESTDIR
+rootdir := env_var_or_default("ROOTDIR", "")
+stage_root := if rootdir != "" { rootdir } else { destdir }
 
-bin_dir := destdir + prefix + "/bin"
-apps_dir := destdir + prefix + "/share/applications"
-icons_dir := destdir + prefix + "/share/icons/hicolor/scalable/apps"
-metainfo_dir := destdir + prefix + "/share/metainfo"
+bin_dir := stage_root + prefix + "/bin"
+apps_dir := stage_root + prefix + "/share/applications"
+icons_dir := stage_root + prefix + "/share/icons/hicolor/scalable/apps"
+metainfo_dir := stage_root + prefix + "/share/metainfo"
 
 # Auto-enable clang + mold on x86_64 when both are installed locally and caller
 # did not override target linker/rustflags. Keeps Flatpak/CI builds portable.
@@ -25,9 +27,15 @@ cargo_link_env := if arch() == "x86_64" {
     ""
 }
 
+# Build optimized release binary (default recipe, matches COSMIC Orbit developer flow)
+default: build-release
+
 # List available recipes
-default:
+help:
     @just --list
+
+# Alias for help
+list: help
 
 # Type-check all workspace crates and targets
 check:
@@ -58,15 +66,41 @@ build:
 build-release:
     {{cargo_link_env}} cargo build --release -p {{bin_name}}
 
-# Install release binary, desktop entry, icons, and AppStream metainfo into prefix (~/.local)
-install: build-release
+# Vendor Cargo dependencies into vendor.tar (with vendor/config.toml, leaving .cargo/config.toml untouched)
+vendor:
+    python3 scripts/vendor-offline.py vendor.tar
+
+# Build optimized release binary offline using vendored dependencies (vendor/ or vendor.tar)
+build-vendored:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ ! -d vendor ] && [ -f vendor.tar ]; then
+        tar -xf vendor.tar
+    fi
+    if [ -f vendor/config.toml ]; then
+        {{cargo_link_env}} cargo build --release --frozen --offline --config vendor/config.toml -p {{bin_name}}
+    else
+        {{cargo_link_env}} cargo build --release --frozen --offline -p {{bin_name}}
+    fi
+
+# Install release binary, desktop entry, icons, and AppStream metainfo into rootdir/DESTDIR + prefix (~/.local)
+install:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ ! -x "target/release/{{bin_name}}" ]; then
+        if [ -f vendor/config.toml ] || [ -f vendor.tar ]; then
+            {{just_executable()}} build-vendored
+        else
+            {{just_executable()}} build-release
+        fi
+    fi
     install -Dm755 "target/release/{{bin_name}}" "{{bin_dir}}/{{bin_name}}"
     install -Dm644 "data/{{app_id}}.desktop" "{{apps_dir}}/{{app_id}}.desktop"
     install -Dm644 "data/icons/hicolor/scalable/apps/{{app_id}}.svg" "{{icons_dir}}/{{app_id}}.svg"
     install -Dm644 "data/icons/hicolor/scalable/apps/{{app_id}}-symbolic.svg" "{{icons_dir}}/{{app_id}}-symbolic.svg"
     install -Dm644 "data/{{app_id}}.metainfo.xml" "{{metainfo_dir}}/{{app_id}}.metainfo.xml"
 
-# Remove installed binary, desktop entry, icons, and AppStream metainfo from prefix
+# Remove installed binary, desktop entry, icons, and AppStream metainfo from rootdir/DESTDIR + prefix
 uninstall:
     rm -f "{{bin_dir}}/{{bin_name}}"
     rm -f "{{apps_dir}}/{{app_id}}.desktop"
@@ -82,6 +116,10 @@ deb:
 check-metainfo:
     desktop-file-validate "data/{{app_id}}.desktop"
     appstreamcli validate --pedantic --no-net "data/{{app_id}}.metainfo.xml"
+
+# Verify 100% Cargo.lock <-> Flatpak cargo-sources.json parity, Flatpak manifest, and COSMIC Orbit schema
+check-flatpak-sources:
+    python3 scripts/check-flatpak-sources.py
 
 # Regenerate packaging/flatpak/cargo-sources.json from Cargo.lock via upstream flatpak-cargo-generator.py
 flatpak-sources:

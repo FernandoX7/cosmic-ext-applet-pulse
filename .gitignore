@@ -6,6 +6,8 @@
 # Packaging / staging outputs
 /dist/
 /debian/
+/vendor/
+/vendor.tar
 /*.deb
 /*.flatpak
 
