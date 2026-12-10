@@ -23,37 +23,69 @@ use pulse_config::{
     contrast_rating, contrast_ratio, export_theme_bundle, import_theme_bundle_auto,
 };
 
+use crate::fl;
 use crate::icons::PulseIcon;
+use crate::localize::contrast_rating_label;
 use crate::views::settings::{SettingsContext, SettingsMessage};
 use crate::widgets::{bento_card, rgba8_to_color, status_badge};
 
 /// 24 curated accessible RGBA swatches displayed in Tier 3 of the Color & Hex Studio.
 pub(crate) const CURATED_SWATCHES: &[(&str, Rgba8)] = &[
-    ("COSMIC Cyan", Rgba8::rgb(0x94, 0xEB, 0xEB)),
-    ("Teal", Rgba8::rgb(0x2D, 0xD4, 0xBF)),
-    ("Sapphire", Rgba8::rgb(0x3B, 0x82, 0xF6)),
-    ("Indigo", Rgba8::rgb(0x63, 0x66, 0xF1)),
-    ("Amethyst", Rgba8::rgb(0xA8, 0x55, 0xF7)),
-    ("Rose", Rgba8::rgb(0xF4, 0x3F, 0x5E)),
-    ("Coral", Rgba8::rgb(0xFB, 0x71, 0x85)),
-    ("Amber", Rgba8::rgb(0xF5, 0x9E, 0x0B)),
-    ("Emerald", Rgba8::rgb(0x10, 0xB9, 0x81)),
-    ("Mint", Rgba8::rgb(0x34, 0xD3, 0x99)),
-    ("Sky", Rgba8::rgb(0x38, 0xBD, 0xF8)),
-    ("Lavender", Rgba8::rgb(0xC0, 0x84, 0xFC)),
-    ("Crimson", Rgba8::rgb(0xEF, 0x44, 0x44)),
-    ("Gold", Rgba8::rgb(0xFA, 0xCC, 0x15)),
-    ("Lime", Rgba8::rgb(0x84, 0xCC, 0x16)),
-    ("Cobalt", Rgba8::rgb(0x25, 0x63, 0xEB)),
-    ("Slate", Rgba8::rgb(0x64, 0x74, 0x8B)),
-    ("Graphite", Rgba8::rgb(0x33, 0x41, 0x55)),
-    ("Charcoal", Rgba8::rgb(0x1E, 0x29, 0x3B)),
-    ("Ink", Rgba8::rgb(0x0F, 0x17, 0x2A)),
-    ("Frost", Rgba8::rgb(0xF8, 0xFA, 0xFC)),
-    ("Cloud", Rgba8::rgb(0xCB, 0xD5, 0xE1)),
-    ("Glass Dark", Rgba8::new(0x18, 0x18, 0x26, 0xB8)),
-    ("Glass Light", Rgba8::new(0xF8, 0xFA, 0xFC, 0xC0)),
+    ("cosmic-cyan", Rgba8::rgb(0x94, 0xEB, 0xEB)),
+    ("teal", Rgba8::rgb(0x2D, 0xD4, 0xBF)),
+    ("sapphire", Rgba8::rgb(0x3B, 0x82, 0xF6)),
+    ("indigo", Rgba8::rgb(0x63, 0x66, 0xF1)),
+    ("amethyst", Rgba8::rgb(0xA8, 0x55, 0xF7)),
+    ("rose", Rgba8::rgb(0xF4, 0x3F, 0x5E)),
+    ("coral", Rgba8::rgb(0xFB, 0x71, 0x85)),
+    ("amber", Rgba8::rgb(0xF5, 0x9E, 0x0B)),
+    ("emerald", Rgba8::rgb(0x10, 0xB9, 0x81)),
+    ("mint", Rgba8::rgb(0x34, 0xD3, 0x99)),
+    ("sky", Rgba8::rgb(0x38, 0xBD, 0xF8)),
+    ("lavender", Rgba8::rgb(0xC0, 0x84, 0xFC)),
+    ("crimson", Rgba8::rgb(0xEF, 0x44, 0x44)),
+    ("gold", Rgba8::rgb(0xFA, 0xCC, 0x15)),
+    ("lime", Rgba8::rgb(0x84, 0xCC, 0x16)),
+    ("cobalt", Rgba8::rgb(0x25, 0x63, 0xEB)),
+    ("slate", Rgba8::rgb(0x64, 0x74, 0x8B)),
+    ("graphite", Rgba8::rgb(0x33, 0x41, 0x55)),
+    ("charcoal", Rgba8::rgb(0x1E, 0x29, 0x3B)),
+    ("ink", Rgba8::rgb(0x0F, 0x17, 0x2A)),
+    ("frost", Rgba8::rgb(0xF8, 0xFA, 0xFC)),
+    ("cloud", Rgba8::rgb(0xCB, 0xD5, 0xE1)),
+    ("glass-dark", Rgba8::new(0x18, 0x18, 0x26, 0xB8)),
+    ("glass-light", Rgba8::new(0xF8, 0xFA, 0xFC, 0xC0)),
 ];
+
+fn curated_swatch_display_name(id: &str) -> String {
+    match id {
+        "cosmic-cyan" => fl!("color-studio-swatch-cosmic-cyan"),
+        "teal" => fl!("color-studio-swatch-teal"),
+        "sapphire" => fl!("color-studio-swatch-sapphire"),
+        "indigo" => fl!("color-studio-swatch-indigo"),
+        "amethyst" => fl!("color-studio-swatch-amethyst"),
+        "rose" => fl!("color-studio-swatch-rose"),
+        "coral" => fl!("color-studio-swatch-coral"),
+        "amber" => fl!("color-studio-swatch-amber"),
+        "emerald" => fl!("color-studio-swatch-emerald"),
+        "mint" => fl!("color-studio-swatch-mint"),
+        "sky" => fl!("color-studio-swatch-sky"),
+        "lavender" => fl!("color-studio-swatch-lavender"),
+        "crimson" => fl!("color-studio-swatch-crimson"),
+        "gold" => fl!("color-studio-swatch-gold"),
+        "lime" => fl!("color-studio-swatch-lime"),
+        "cobalt" => fl!("color-studio-swatch-cobalt"),
+        "slate" => fl!("color-studio-swatch-slate"),
+        "graphite" => fl!("color-studio-swatch-graphite"),
+        "charcoal" => fl!("color-studio-swatch-charcoal"),
+        "ink" => fl!("color-studio-swatch-ink"),
+        "frost" => fl!("color-studio-swatch-frost"),
+        "cloud" => fl!("color-studio-swatch-cloud"),
+        "glass-dark" => fl!("color-studio-swatch-glass-dark"),
+        "glass-light" => fl!("color-studio-swatch-glass-light"),
+        other => other.to_owned(),
+    }
+}
 
 /// Override element inside [`pulse_config::ModuleColorOverride`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -85,32 +117,32 @@ impl ColorElement {
     ];
 
     /// Human-readable label shown in the Color Studio target selector.
-    pub(crate) const fn display_name(self) -> &'static str {
+    pub(crate) fn display_name(self) -> String {
         match self {
-            Self::Icon => "Icon",
-            Self::PrimaryText => "Primary Text",
-            Self::SecondaryText => "Secondary Text",
-            Self::GraphStroke => "Graph / Ring Stroke",
-            Self::GraphFill => "Graph Fill + Opacity",
-            Self::PillBg => "Pill Background",
-            Self::PillBorder => "Pill Border",
-            Self::Warn => "Warning Threshold",
-            Self::Critical => "Critical Threshold",
+            Self::Icon => fl!("color-studio-element-icon"),
+            Self::PrimaryText => fl!("color-studio-element-primary-text"),
+            Self::SecondaryText => fl!("color-studio-element-secondary-text"),
+            Self::GraphStroke => fl!("color-studio-element-graph-stroke"),
+            Self::GraphFill => fl!("color-studio-element-graph-fill"),
+            Self::PillBg => fl!("color-studio-element-pill-bg"),
+            Self::PillBorder => fl!("color-studio-element-pill-border"),
+            Self::Warn => fl!("color-studio-element-warn"),
+            Self::Critical => fl!("color-studio-element-critical"),
         }
     }
 
     /// Short concise label for compact 2-column Tier-2 chips.
-    pub(crate) const fn short_name(self) -> &'static str {
+    pub(crate) fn short_name(self) -> String {
         match self {
-            Self::Icon => "Icon",
-            Self::PrimaryText => "Primary Text",
-            Self::SecondaryText => "Secondary Text",
-            Self::GraphStroke => "Graph Stroke",
-            Self::GraphFill => "Graph Fill",
-            Self::PillBg => "Pill Bg",
-            Self::PillBorder => "Pill Border",
-            Self::Warn => "Warn",
-            Self::Critical => "Critical",
+            Self::Icon => fl!("color-studio-element-short-icon"),
+            Self::PrimaryText => fl!("color-studio-element-short-primary-text"),
+            Self::SecondaryText => fl!("color-studio-element-short-secondary-text"),
+            Self::GraphStroke => fl!("color-studio-element-short-graph-stroke"),
+            Self::GraphFill => fl!("color-studio-element-short-graph-fill"),
+            Self::PillBg => fl!("color-studio-element-short-pill-bg"),
+            Self::PillBorder => fl!("color-studio-element-short-pill-border"),
+            Self::Warn => fl!("color-studio-element-short-warn"),
+            Self::Critical => fl!("color-studio-element-short-critical"),
         }
     }
 
@@ -185,8 +217,12 @@ impl ColorTarget {
     /// Human-readable label for the active target indicator.
     pub(crate) fn display_label(self) -> String {
         match self {
-            Self::Global(el) => format!("Global · {}", el.display_name()),
-            Self::Module(id, el) => format!("{} · {}", module_display_name(id), el.display_name()),
+            Self::Global(el) => fl!("color-studio-target-global", element = el.display_name()),
+            Self::Module(id, el) => fl!(
+                "color-studio-target-module",
+                module = module_display_name(id),
+                element = el.display_name()
+            ),
         }
     }
 }
@@ -203,11 +239,11 @@ pub(crate) enum ThresholdStop {
 impl ThresholdStop {
     pub(crate) const ALL: [Self; 3] = [Self::Normal, Self::Warn, Self::Critical];
 
-    pub(crate) const fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> String {
         match self {
-            Self::Normal => "Normal",
-            Self::Warn => "Warn",
-            Self::Critical => "Critical",
+            Self::Normal => fl!("color-studio-stop-normal"),
+            Self::Warn => fl!("color-studio-stop-warn"),
+            Self::Critical => fl!("color-studio-stop-critical"),
         }
     }
 }
@@ -249,7 +285,7 @@ impl Default for ColorStudioState {
             threshold_critical: Rgba8::rgb(0xF8, 0x71, 0x71),
             threshold_mode: ThresholdMode::Step,
             bundle_io_text: String::new(),
-            bundle_name: String::from("Custom Pulse Theme"),
+            bundle_name: fl!("color-studio-default-theme-name"),
             bundle_status: None,
             bundle_format: ThemeBundleFormat::Ron,
             expanded_module: None,
@@ -312,9 +348,11 @@ impl ColorStudioState {
     pub(crate) fn set_hex_input_live(&mut self, raw: String) {
         let trimmed = raw.trim();
         self.hex_error = if trimmed.is_empty() {
-            Some(String::from("Enter #RGB, #RGBA, #RRGGBB, or #RRGGBBAA"))
+            Some(fl!("color-studio-hex-hint"))
         } else {
-            Rgba8::from_hex(trimmed).err().map(|e| e.to_string())
+            Rgba8::from_hex(trimmed)
+                .err()
+                .map(|e| format_hex_color_error(&e))
         };
         self.hex_input = raw;
     }
@@ -327,7 +365,7 @@ impl ColorStudioState {
                 Ok(rgba)
             }
             Err(err) => {
-                self.hex_error = Some(err.to_string());
+                self.hex_error = Some(format_hex_color_error(&err));
                 Err(err)
             }
         }
@@ -440,17 +478,34 @@ impl ColorStudioState {
     }
 }
 
+fn format_hex_color_error(err: &HexColorError) -> String {
+    match err {
+        HexColorError::Empty => fl!("color-studio-hex-err-empty"),
+        HexColorError::UnexpectedPrefix => fl!("color-studio-hex-err-prefix"),
+        HexColorError::InvalidLength { actual } => {
+            fl!("color-studio-hex-err-length", actual = actual)
+        }
+        HexColorError::InvalidHexDigit { index, ch } => {
+            fl!(
+                "color-studio-hex-err-digit",
+                ch = ch.to_string(),
+                index = index
+            )
+        }
+    }
+}
+
 /// Human-readable display name for [`ModuleId`].
-pub(crate) const fn module_display_name(module: ModuleId) -> &'static str {
+pub(crate) fn module_display_name(module: ModuleId) -> String {
     match module {
-        ModuleId::Cpu => "CPU",
-        ModuleId::Gpu => "GPU",
-        ModuleId::Memory => "Memory",
-        ModuleId::Thermal => "Thermal",
-        ModuleId::Fan => "Fan",
-        ModuleId::Storage => "Storage",
-        ModuleId::Network => "Network",
-        ModuleId::Battery => "Battery",
+        ModuleId::Cpu => fl!("color-studio-module-cpu"),
+        ModuleId::Gpu => fl!("color-studio-module-gpu"),
+        ModuleId::Memory => fl!("color-studio-module-memory"),
+        ModuleId::Thermal => fl!("color-studio-module-thermal"),
+        ModuleId::Fan => fl!("color-studio-module-fan"),
+        ModuleId::Storage => fl!("color-studio-module-storage"),
+        ModuleId::Network => fl!("color-studio-module-network"),
+        ModuleId::Battery => fl!("color-studio-module-battery"),
     }
 }
 
@@ -693,7 +748,11 @@ pub(crate) fn wcag_badge_status(
 ) -> (String, ContrastRating, f64, bool) {
     let (ratio, rating) = wcag_badge(fg, bg);
     let passes = ratio >= min_ratio;
-    let label = format!("{} {:.1}:1", rating.label(), ratio);
+    let label = fl!(
+        "color-studio-wcag-badge",
+        rating = contrast_rating_label(rating),
+        ratio = format!("{ratio:.1}")
+    );
     (label, rating, ratio, passes)
 }
 
@@ -762,16 +821,17 @@ pub(crate) fn view_editor<'a>(ctx: &SettingsContext<'a>) -> Element<'a, Settings
                 .spacing(6)
                 .width(Length::Fill)
                 .push(
-                    widget::text::caption(format!(
-                        "Contrast below {min_ratio:.1}:1 on active COSMIC panel"
+                    widget::text::caption(fl!(
+                        "color-studio-contrast-below",
+                        ratio = format!("{min_ratio:.1}")
                     ))
                     .size(10.5)
                     .class(theme::Text::Color(rgba8_to_color(warn_color))),
                 )
                 .push(widget::space::horizontal().width(Length::Fill))
                 .push(compact_action_button(
-                    "Fix Contrast",
-                    "Nudge lightness or opacity to meet target WCAG contrast ratio",
+                    fl!("color-studio-fix-contrast"),
+                    fl!("color-studio-fix-contrast-desc"),
                     SettingsMessage::AutoAdjustCurrentColor,
                 )),
         );
@@ -820,12 +880,15 @@ fn render_editor_header<'a>(
         .wrapping(Wrapping::None);
     let sub_hex = if is_graph_fill {
         let pct = (f32::from(studio.active_rgba.a) / 255.0 * 100.0).round();
-        format!("Fill opacity {pct:.0}% (inherits stroke hue)")
+        fl!(
+            "color-studio-fill-opacity-sub",
+            percent = format!("{pct:.0}")
+        )
     } else if studio.threshold_editing {
-        format!(
-            "{} stop · {}",
-            studio.threshold_stop.label(),
-            studio.active_rgba.to_hex_string()
+        fl!(
+            "color-studio-stop-sub",
+            stop = studio.threshold_stop.label(),
+            hex = studio.active_rgba.to_hex_string()
         )
     } else {
         studio.active_rgba.to_hex_string()
@@ -863,12 +926,15 @@ fn render_graph_fill_editor<'a>(studio: &ColorStudioState) -> Element<'a, Settin
             widget::row::with_capacity(3)
                 .align_y(Alignment::Center)
                 .width(Length::Fill)
-                .push(widget::text::caption("Area Fill Opacity").size(11.0))
+                .push(widget::text::caption(fl!("color-studio-area-fill-opacity")).size(11.0))
                 .push(widget::space::horizontal().width(Length::Fill))
                 .push(
-                    widget::text::caption(format!("{alpha_pct:.0}%"))
-                        .size(11.0)
-                        .font(font::mono()),
+                    widget::text::caption(fl!(
+                        "color-studio-percent-value",
+                        value = format!("{alpha_pct:.0}")
+                    ))
+                    .size(11.0)
+                    .font(font::mono()),
                 ),
         )
         .push(
@@ -879,14 +945,14 @@ fn render_graph_fill_editor<'a>(studio: &ColorStudioState) -> Element<'a, Settin
             .height(18.0)
             .handle_height(16.0)
             .handle_width(16.0)
-            .name("Graph fill opacity")
-            .description("Adjust sparkline area fill opacity percentage"),
+            .name(fl!("color-studio-graph-fill-opacity-a11y"))
+            .description(fl!("color-studio-graph-fill-opacity-desc")),
         )
         .into()
 }
 
 fn render_hex_input_row(studio: &ColorStudioState) -> Element<'_, SettingsMessage> {
-    let hex_field = widget::text_input("#RRGGBB or #RRGGBBAA", &studio.hex_input)
+    let hex_field = widget::text_input(fl!("color-studio-hex-placeholder"), &studio.hex_input)
         .on_input(SettingsMessage::SetEditorHexInput)
         .on_submit(|_| SettingsMessage::CommitEditorHex)
         .font(font::mono())
@@ -900,18 +966,18 @@ fn render_hex_input_row(studio: &ColorStudioState) -> Element<'_, SettingsMessag
         .width(Length::Fill)
         .push(hex_field)
         .push(compact_action_button(
-            "Apply",
-            "Apply typed hex color",
+            fl!("common-apply"),
+            fl!("color-studio-hex-apply-desc"),
             SettingsMessage::CommitEditorHex,
         ))
         .push(compact_action_button(
-            "Copy",
-            "Copy active hex color to clipboard",
+            fl!("common-copy"),
+            fl!("color-studio-hex-copy-desc"),
             SettingsMessage::CopyEditorHex,
         ))
         .push(compact_action_button(
-            "Paste",
-            "Paste hex color from clipboard",
+            fl!("color-studio-paste"),
+            fl!("color-studio-hex-paste-desc"),
             SettingsMessage::PasteEditorHex,
         ))
         .into()
@@ -1000,64 +1066,72 @@ fn render_hsva_sliders<'a>(
         .spacing(6)
         .width(Length::Fill)
         .push(channel_slider_row(
-            "Hue",
-            format!("{h_display:.0}°"),
+            fl!("color-studio-channel-hue"),
+            fl!(
+                "color-studio-degrees-value",
+                value = format!("{h_display:.0}")
+            ),
             0.0..=360.0,
             h,
             hue_grad,
             secondary_color,
             move |new_h| SettingsMessage::SetEditorHsva(new_h, s, v, a),
-            "Hue angle in degrees",
+            fl!("color-studio-channel-hue-desc"),
         ))
         .push(channel_slider_row(
-            "Saturation",
-            format!("{s_pct:.0}%"),
+            fl!("color-studio-channel-saturation"),
+            fl!("color-studio-percent-value", value = format!("{s_pct:.0}")),
             0.0..=100.0,
             s_pct,
             sat_grad,
             secondary_color,
             move |new_s| SettingsMessage::SetEditorHsva(h, new_s / 100.0, v, a),
-            "Color saturation percentage",
+            fl!("color-studio-channel-saturation-desc"),
         ))
         .push(channel_slider_row(
-            "Value",
-            format!("{v_pct:.0}%"),
+            fl!("color-studio-channel-value"),
+            fl!("color-studio-percent-value", value = format!("{v_pct:.0}")),
             0.0..=100.0,
             v_pct,
             val_grad,
             secondary_color,
             move |new_v| SettingsMessage::SetEditorHsva(h, s, new_v / 100.0, a),
-            "Color brightness value percentage",
+            fl!("color-studio-channel-value-desc"),
         ))
         .push(channel_slider_row(
-            "Alpha",
-            format!("{} ({a_pct:.0}%)", studio.active_rgba.a),
+            fl!("color-studio-channel-alpha"),
+            fl!(
+                "color-studio-alpha-value",
+                raw = studio.active_rgba.a,
+                percent = format!("{a_pct:.0}")
+            ),
             0.0..=255.0,
             a_u8,
             alpha_grad,
             secondary_color,
             move |new_a| SettingsMessage::SetEditorHsva(h, s, v, new_a / 255.0),
-            "Color alpha opacity 0 to 255",
+            fl!("color-studio-channel-alpha-desc"),
         ))
         .into()
 }
 
 #[allow(clippy::too_many_arguments)]
 fn channel_slider_row<'a>(
-    label: &'static str,
+    label: impl Into<String>,
     value_label: String,
     range: std::ops::RangeInclusive<f32>,
     value: f32,
     gradient: Linear,
     secondary_color: Rgba8,
     on_change: impl Fn(f32) -> SettingsMessage + 'a,
-    a11y_desc: &'static str,
+    a11y_desc: impl Into<String>,
 ) -> Element<'a, SettingsMessage> {
+    let label_text = label.into();
     let header = widget::row::with_capacity(3)
         .align_y(Alignment::Center)
         .width(Length::Fill)
         .push(
-            widget::text::caption(label)
+            widget::text::caption(label_text.clone())
                 .size(11.0)
                 .class(theme::Text::Color(rgba8_to_color(secondary_color))),
         )
@@ -1092,8 +1166,8 @@ fn channel_slider_row<'a>(
         .height(16.0)
         .handle_height(14.0)
         .handle_width(14.0)
-        .name(label)
-        .description(a11y_desc);
+        .name(label_text)
+        .description(a11y_desc.into());
 
     widget::column::with_capacity(3)
         .spacing(2)
@@ -1113,21 +1187,21 @@ fn render_threshold_controls<'a>(
         .spacing(6)
         .width(Length::Fill)
         .push(
-            widget::text::caption("Color Mode")
+            widget::text::caption(fl!("color-studio-color-mode"))
                 .size(11.0)
                 .class(theme::Text::Color(rgba8_to_color(secondary_color))),
         )
         .push(widget::space::horizontal().width(Length::Fill))
         .push(mode_pill_button(
-            "Solid",
+            fl!("color-studio-mode-solid"),
             !studio.threshold_editing,
-            "Edit a single solid RGBA color",
+            fl!("color-studio-mode-solid-desc"),
             SettingsMessage::ToggleThresholdEditor(false),
         ))
         .push(mode_pill_button(
-            "Threshold",
+            fl!("color-studio-mode-threshold"),
             studio.threshold_editing,
-            "Edit dynamic Normal / Warn / Critical threshold color stops",
+            fl!("color-studio-mode-threshold-desc"),
             SettingsMessage::ToggleThresholdEditor(true),
         ));
 
@@ -1140,21 +1214,21 @@ fn render_threshold_controls<'a>(
         .spacing(6)
         .width(Length::Fill)
         .push(
-            widget::text::caption("Transition")
+            widget::text::caption(fl!("color-studio-transition"))
                 .size(11.0)
                 .class(theme::Text::Color(rgba8_to_color(secondary_color))),
         )
         .push(widget::space::horizontal().width(Length::Fill))
         .push(mode_pill_button(
-            "Step",
+            fl!("color-studio-transition-step"),
             studio.threshold_mode == ThresholdMode::Step,
-            "Snap cleanly at warning and critical thresholds",
+            fl!("color-studio-transition-step-desc"),
             SettingsMessage::SetThresholdMode(ThresholdMode::Step),
         ))
         .push(mode_pill_button(
-            "Smooth Gradient",
+            fl!("color-studio-transition-smooth"),
             studio.threshold_mode == ThresholdMode::SmoothGradient,
-            "Interpolate smoothly across Normal, Warn, and Critical stops",
+            fl!("color-studio-transition-smooth-desc"),
             SettingsMessage::SetThresholdMode(ThresholdMode::SmoothGradient),
         ));
 
@@ -1166,8 +1240,9 @@ fn render_threshold_controls<'a>(
     for stop in ThresholdStop::ALL {
         let stop_color = studio.read_threshold_stop(stop);
         let active = studio.threshold_stop == stop;
+        let stop_label = stop.label();
         let dot = color_dot(stop_color, 10.0);
-        let label = widget::text::caption(stop.label())
+        let label = widget::text::caption(stop_label.clone())
             .size(11.0)
             .font(if active {
                 font::semibold()
@@ -1188,11 +1263,8 @@ fn render_threshold_controls<'a>(
                     .width(Length::Fill)
                     .align_x(Horizontal::Center),
             )
-            .name(format!("{} threshold stop", stop.label()))
-            .description(format!(
-                "Select {} stop color for HSVA and hex editing",
-                stop.label()
-            ))
+            .name(fl!("color-studio-stop-name", stop = stop_label.clone()))
+            .description(fl!("color-studio-stop-desc", stop = stop_label))
             .selected(active)
             .width(Length::FillPortion(1))
             .padding(Padding::from([4, 6]))
@@ -1218,16 +1290,17 @@ fn render_curated_swatches<'a>(
         .spacing(4)
         .width(Length::Fill)
         .push(
-            widget::text::caption("Curated Swatches")
+            widget::text::caption(fl!("color-studio-curated-swatches"))
                 .size(11.0)
                 .class(theme::Text::Color(rgba8_to_color(secondary_color))),
         );
 
     for row_chunk in CURATED_SWATCHES.chunks(8) {
         let mut row = widget::row::with_capacity(8).spacing(5).width(Length::Fill);
-        for &(name, rgba) in row_chunk {
+        for &(swatch_id, rgba) in row_chunk {
             let selected = studio.active_rgba == rgba;
-            row = row.push(swatch_tile(name, rgba, selected, Length::FillPortion(1)));
+            let name = curated_swatch_display_name(swatch_id);
+            row = row.push(swatch_tile(&name, rgba, selected, Length::FillPortion(1)));
         }
         col = col.push(row);
     }
@@ -1244,7 +1317,7 @@ fn render_recent_swatches<'a>(
         .spacing(4)
         .width(Length::Fill)
         .push(
-            widget::text::caption("Recent Custom Colors")
+            widget::text::caption(fl!("color-studio-recent-colors"))
                 .size(11.0)
                 .class(theme::Text::Color(rgba8_to_color(secondary_color))),
         );
@@ -1252,7 +1325,7 @@ fn render_recent_swatches<'a>(
     if recent.is_empty() {
         return col
             .push(
-                widget::text::caption("Committed hex or swatch colors appear here (max 8)")
+                widget::text::caption(fl!("color-studio-recent-empty"))
                     .size(10.5)
                     .class(theme::Text::Color(rgba8_to_color(secondary_color))),
             )
@@ -1262,12 +1335,13 @@ fn render_recent_swatches<'a>(
     let mut row = widget::row::with_capacity(8).spacing(5).width(Length::Fill);
     for (idx, &rgba) in recent.iter().take(8).enumerate() {
         let selected = rgba == active;
-        row = row.push(swatch_tile(
-            &format!("Recent {} ({})", idx + 1, rgba.to_hex_string()),
-            rgba,
-            selected,
-            Length::Fixed(34.0),
-        ));
+        let display_idx = idx + 1;
+        let name = fl!(
+            "color-studio-recent-swatch-name",
+            index = display_idx,
+            hex = rgba.to_hex_string()
+        );
+        row = row.push(swatch_tile(&name, rgba, selected, Length::Fixed(34.0)));
     }
     col = col.push(row);
     col.into()
@@ -1280,13 +1354,18 @@ fn swatch_tile<'a>(
     width: Length,
 ) -> Element<'a, SettingsMessage> {
     let fill = rgba8_to_color(rgba);
+    let hex = rgba.to_hex_string();
     let btn = widget::button::custom(
         widget::space()
             .width(Length::Fill)
             .height(Length::Fixed(20.0)),
     )
     .name(name.to_owned())
-    .description(format!("Apply swatch {name} ({})", rgba.to_hex_string()))
+    .description(fl!(
+        "color-studio-swatch-apply-desc",
+        name = name,
+        hex = hex.clone()
+    ))
     .selected(selected)
     .width(width)
     .padding(0)
@@ -1306,7 +1385,7 @@ fn swatch_tile<'a>(
 
     widget::tooltip(
         btn,
-        widget::text::caption(format!("{name} · {}", rgba.to_hex_string())),
+        widget::text::caption(fl!("color-studio-swatch-tooltip", name = name, hex = hex)),
         widget::tooltip::Position::Top,
     )
     .into()
@@ -1360,13 +1439,14 @@ pub(crate) fn color_dot<'a, M: 'a>(rgba: Rgba8, size_px: f32) -> Element<'a, M> 
 }
 
 fn mode_pill_button<'a>(
-    label: &'static str,
+    label: impl Into<String>,
     active: bool,
-    desc: &'static str,
+    desc: impl Into<String>,
     msg: SettingsMessage,
 ) -> Element<'a, SettingsMessage> {
+    let text = label.into();
     widget::button::custom(
-        widget::text::caption(label)
+        widget::text::caption(text.clone())
             .size(10.5)
             .font(if active {
                 font::semibold()
@@ -1375,8 +1455,8 @@ fn mode_pill_button<'a>(
             })
             .wrapping(Wrapping::None),
     )
-    .name(label)
-    .description(desc)
+    .name(text)
+    .description(desc.into())
     .selected(active)
     .padding(Padding::from([3, 8]))
     .on_press(msg)
@@ -1470,8 +1550,11 @@ mod tests {
     #[test]
     fn curated_swatches_contain_at_least_24_accessible_entries() {
         assert!(CURATED_SWATCHES.len() >= 24);
-        for &(name, rgba) in CURATED_SWATCHES {
-            assert_ne!(name.trim(), "");
+        for &(id, rgba) in CURATED_SWATCHES {
+            assert_ne!(id.trim(), "");
+            let display = curated_swatch_display_name(id);
+            assert_ne!(display.trim(), "");
+            assert_ne!(display, id);
             assert!(rgba.a > 0);
         }
     }

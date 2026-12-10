@@ -21,6 +21,7 @@ use pulse_config::{
 };
 use pulse_telemetry::{HistoryPoint, SystemSnapshot};
 
+use crate::fl;
 use crate::model::PanelFrame;
 use crate::views::tabs::tab_scroll;
 use crate::widgets::color_studio::{ColorElement, ColorStudioState, ColorTarget, ThresholdStop};
@@ -47,26 +48,24 @@ impl SettingsTab {
     ];
 
     /// Short single-line label for the segmented section bar inside the `416 px` inner width.
-    pub(crate) const fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> String {
         match self {
-            Self::TopBar => "Top Bar",
-            Self::Colors => "Colors",
-            Self::Sensors => "Sensors",
-            Self::Alerts => "Alerts",
-            Self::General => "General",
+            Self::TopBar => fl!("settings-tab-top-bar"),
+            Self::Colors => fl!("settings-tab-colors"),
+            Self::Sensors => fl!("settings-tab-sensors"),
+            Self::Alerts => fl!("settings-tab-alerts"),
+            Self::General => fl!("settings-tab-general"),
         }
     }
 
     /// Screen-reader description for activating this Settings sub-tab.
-    pub(crate) const fn a11y_description(self) -> &'static str {
+    pub(crate) fn a11y_description(self) -> String {
         match self {
-            Self::TopBar => "Customize top-bar pills, presets, and panel click behavior",
-            Self::Colors => "Customize color palettes, per-module RGBA colors, and WCAG contrast",
-            Self::Sensors => "Configure hwmon sensor aliases, hidden sensors, NICs, and GPU probes",
-            Self::Alerts => "Configure threshold alerts and desktop notifications",
-            Self::General => {
-                "Configure polling intervals, units, system monitor command, and config backup"
-            }
+            Self::TopBar => fl!("settings-tab-top-bar-desc"),
+            Self::Colors => fl!("settings-tab-colors-desc"),
+            Self::Sensors => fl!("settings-tab-sensors-desc"),
+            Self::Alerts => fl!("settings-tab-alerts-desc"),
+            Self::General => fl!("settings-tab-general-desc"),
         }
     }
 }
@@ -260,7 +259,7 @@ fn render_section_bar<'a>(active: SettingsTab) -> Element<'a, SettingsMessage> {
     for tab in SettingsTab::ALL {
         let is_active = tab == active;
         let label = tab.label();
-        let label_widget = widget::text::caption(label)
+        let label_widget = widget::text::caption(label.clone())
             .size(11.0)
             .font(if is_active {
                 font::semibold()
@@ -274,11 +273,11 @@ fn render_section_bar<'a>(active: SettingsTab) -> Element<'a, SettingsMessage> {
                 .width(Length::Fill)
                 .align_x(Horizontal::Center),
         )
-        .name(label)
+        .name(label.clone())
         .description(if is_active {
-            format!("{label} settings section, selected")
+            fl!("settings-tab-selected-desc", section = label)
         } else {
-            tab.a11y_description().to_owned()
+            tab.a11y_description()
         })
         .selected(is_active)
         .width(Length::FillPortion(1))

@@ -12,6 +12,7 @@ use pulse_config::{
 use pulse_telemetry::{HwmonSensor, SensorKind, SystemSnapshot};
 
 use super::{AlertRuleTarget, SettingsContext, SettingsMessage};
+use crate::fl;
 use crate::icons::PulseIcon;
 use crate::views::tabs::truncate_ellipsis;
 use crate::widgets::{bento_card, muted_caption, rgba8_to_color, status_badge, tinted_icon};
@@ -297,12 +298,12 @@ fn render_master_alerts_card<'a>(
     let header = card_header(
         PulseIcon::Thermal,
         colors.accent,
-        "Desktop Alerts",
+        fl!("settings-alerts-desktop-title"),
         Some(status_badge(
             if ctx.config.alerts.desktop_notifications {
-                "Enabled"
+                fl!("common-enabled")
             } else {
-                "Off"
+                fl!("settings-alerts-status-off")
             },
             if ctx.config.alerts.desktop_notifications {
                 colors.ok
@@ -321,14 +322,13 @@ fn render_master_alerts_card<'a>(
                 .spacing(2)
                 .width(Length::Fill)
                 .push(
-                    widget::text::caption("Enable Desktop Alert Notifications")
+                    widget::text::caption(fl!("settings-alerts-enable-title"))
                         .size(12.0)
                         .font(font::semibold())
                         .class(theme::Text::Color(rgba8_to_color(colors.primary_text))),
                 )
                 .push(muted_caption(
-                    "Delivered over zero-permission XDG Portal (org.freedesktop.portal.Notification) \
-                     with graceful org.freedesktop.Notifications fallback.",
+                    fl!("settings-alerts-enable-desc"),
                     colors.secondary_text,
                 )),
         )
@@ -343,14 +343,14 @@ fn render_master_alerts_card<'a>(
         .spacing(8)
         .width(Length::Fill)
         .push(muted_caption(
-            "Verify live COSMIC portal / notification delivery:",
+            fl!("settings-alerts-test-prompt"),
             colors.secondary_text,
         ))
         .push(widget::space::horizontal().width(Length::Fill))
         .push(pill_button(
-            "Send Test Alert",
+            fl!("settings-alerts-send-test"),
             true,
-            "Dispatch a test desktop notification now",
+            fl!("settings-alerts-send-test-desc"),
             SettingsMessage::SendTestAlert,
         ));
 
@@ -387,13 +387,13 @@ fn render_cooldown_controls<'a>(
         .align_y(Alignment::Center)
         .width(Length::Fill)
         .push(
-            widget::text::caption("Notification Cooldown")
+            widget::text::caption(fl!("settings-alerts-cooldown"))
                 .size(11.5)
                 .class(theme::Text::Color(rgba8_to_color(colors.primary_text))),
         )
         .push(widget::space::horizontal().width(Length::Fill))
         .push(
-            widget::text::caption(format!("{eff_cooldown} s"))
+            widget::text::caption(fl!("settings-seconds-short", value = eff_cooldown))
                 .size(11.5)
                 .font(font::mono())
                 .wrapping(Wrapping::None)
@@ -424,56 +424,56 @@ fn render_builtin_rules_card<'a>(
     let header = card_header(
         PulseIcon::Cpu,
         colors.accent,
-        "Per-Metric Threshold Rules",
+        fl!("settings-alerts-builtin-title"),
         None,
     );
 
     let temp_unit = ctx.config.units.temp;
-    let rules: [(&'static str, AlertRuleTarget, AlertThreshold, RuleKind); 8] = [
+    let rules: [(String, AlertRuleTarget, AlertThreshold, RuleKind); 8] = [
         (
-            "CPU Usage",
+            fl!("settings-alerts-rule-cpu-usage"),
             AlertRuleTarget::CpuUsage,
             ctx.config.alerts.cpu_usage,
             RuleKind::PercentHigh,
         ),
         (
-            "CPU Package Temp",
+            fl!("settings-alerts-rule-cpu-temp"),
             AlertRuleTarget::CpuTemp,
             ctx.config.alerts.cpu_temp_c,
             RuleKind::TempHigh,
         ),
         (
-            "GPU Usage",
+            fl!("settings-alerts-rule-gpu-usage"),
             AlertRuleTarget::GpuUsage,
             ctx.config.alerts.gpu_usage,
             RuleKind::PercentHigh,
         ),
         (
-            "GPU Temp",
+            fl!("settings-alerts-rule-gpu-temp"),
             AlertRuleTarget::GpuTemp,
             ctx.config.alerts.gpu_temp_c,
             RuleKind::TempHigh,
         ),
         (
-            "Memory Usage",
+            fl!("settings-alerts-rule-memory-usage"),
             AlertRuleTarget::MemoryUsage,
             ctx.config.alerts.memory_usage,
             RuleKind::PercentHigh,
         ),
         (
-            "Swap Usage",
+            fl!("settings-alerts-rule-swap-usage"),
             AlertRuleTarget::SwapUsage,
             ctx.config.alerts.swap_usage,
             RuleKind::PercentHigh,
         ),
         (
-            "Disk Mount Usage",
+            fl!("settings-alerts-rule-disk-usage"),
             AlertRuleTarget::DiskUsage,
             ctx.config.alerts.disk_usage,
             RuleKind::PercentHigh,
         ),
         (
-            "Battery Low (Discharging)",
+            fl!("settings-alerts-rule-battery-low"),
             AlertRuleTarget::BatteryLow,
             ctx.config.alerts.battery_low,
             RuleKind::PercentLow,
@@ -490,7 +490,7 @@ fn render_builtin_rules_card<'a>(
             col = col.push(widget::divider::horizontal::light());
         }
         col = col.push(render_threshold_rule_editor(
-            title, target, rule, kind, temp_unit, colors, None,
+            &title, target, rule, kind, temp_unit, colors, None,
         ));
     }
 
@@ -504,9 +504,12 @@ fn render_custom_sensor_alerts_card<'a>(
     let header = card_header(
         PulseIcon::Storage,
         colors.accent,
-        "Custom Sensor Thresholds (NVMe / DIMM / hwmon)",
+        fl!("settings-alerts-custom-title"),
         Some(status_badge(
-            format!("{} rule(s)", ctx.config.alerts.sensor_overrides.len()),
+            fl!(
+                "settings-alerts-rule-count",
+                count = ctx.config.alerts.sensor_overrides.len()
+            ),
             colors.secondary_text,
         )),
     );
@@ -520,9 +523,9 @@ fn render_custom_sensor_alerts_card<'a>(
 
     if candidates.is_empty() {
         let empty_msg = if ctx.snapshot.is_none() {
-            "Waiting for hwmon snapshot to discover NVMe, DIMM, and fan sensors…"
+            fl!("settings-alerts-waiting-snapshot")
         } else {
-            "All detected visible hwmon sensors already have custom alert rules."
+            fl!("settings-alerts-all-configured")
         };
         col = col.push(muted_caption(empty_msg, colors.secondary_text));
     } else {
@@ -531,7 +534,7 @@ fn render_custom_sensor_alerts_card<'a>(
 
     if ctx.config.alerts.sensor_overrides.is_empty() {
         col = col.push(muted_caption(
-            "No custom hwmon sensor rules configured yet.",
+            fl!("settings-alerts-no-custom-rules"),
             colors.secondary_text,
         ));
     } else {
@@ -569,16 +572,23 @@ fn render_candidate_picker<'a>(
             Vec::with_capacity(quick_nvme_dimm.len());
         for cand in quick_nvme_dimm {
             let is_sel = cand.canonical_key == active_candidate.canonical_key;
-            let label = truncate_ellipsis(&format!("+ {}", cand.display_name), 26);
+            let raw_chip = fl!(
+                "settings-alerts-quick-add-chip",
+                sensor = cand.display_name.as_str()
+            );
+            let label = truncate_ellipsis(&raw_chip, 26);
             chips.push(pill_button(
                 label,
                 is_sel,
-                format!("Select {} for custom alert rule", cand.display_name),
+                fl!(
+                    "settings-alerts-select-candidate-desc",
+                    sensor = cand.display_name.as_str()
+                ),
                 SettingsMessage::SelectNewSensorAlertKey(Some(cand.canonical_key.clone())),
             ));
         }
         col = col.push(muted_caption(
-            "Quick-select NVMe & DIMM thermal sensors:",
+            fl!("settings-alerts-quick-select-label"),
             colors.secondary_text,
         ));
         col = col.push(
@@ -606,11 +616,11 @@ fn render_candidate_picker<'a>(
             .width(Length::Fill),
         )
         .push(pill_button(
-            "Add Sensor Rule",
+            fl!("settings-alerts-add-sensor-rule"),
             true,
-            format!(
-                "Add alert threshold rule for {}",
-                active_candidate.display_name
+            fl!(
+                "settings-alerts-add-sensor-rule-desc",
+                sensor = active_candidate.display_name.as_str()
             ),
             SettingsMessage::UpdateAlertRule(
                 AlertRuleTarget::Sensor(active_candidate.canonical_key.clone()),
@@ -678,9 +688,9 @@ fn render_threshold_rule_editor<'a>(
 
     if let Some(sensor_key) = remove_sensor_key {
         header_row = header_row.push(pill_button(
-            "Remove",
+            fl!("settings-alerts-remove"),
             false,
-            format!("Remove alert rule for {title}"),
+            fl!("settings-alerts-remove-desc", rule = title),
             SettingsMessage::RemoveSensorAlertRule(sensor_key),
         ));
     }
@@ -696,7 +706,7 @@ fn render_threshold_rule_editor<'a>(
     ));
 
     let warn_row = render_threshold_bound_row(
-        "Warn",
+        fl!("settings-alerts-bound-warn"),
         colors.warn,
         true,
         target.clone(),
@@ -706,7 +716,7 @@ fn render_threshold_rule_editor<'a>(
         colors.primary_text,
     );
     let crit_row = render_threshold_bound_row(
-        "Crit",
+        fl!("settings-alerts-bound-crit"),
         colors.critical,
         false,
         target,
@@ -727,7 +737,7 @@ fn render_threshold_rule_editor<'a>(
 
 #[allow(clippy::too_many_arguments)]
 fn render_threshold_bound_row<'a>(
-    label: &'static str,
+    label: String,
     label_color: Rgba8,
     is_warn: bool,
     target: AlertRuleTarget,
@@ -737,7 +747,7 @@ fn render_threshold_bound_row<'a>(
     value_color: Rgba8,
 ) -> Element<'a, SettingsMessage> {
     let is_low = kind == RuleKind::PercentLow;
-    let (min_disp, max_disp, step_disp, unit_suffix) = slider_bounds_for_rule(kind, temp_unit);
+    let (min_disp, max_disp, step_disp) = slider_bounds_for_rule(kind, temp_unit);
     let raw_val = if is_warn { rule.warn } else { rule.critical };
     let val_disp = match kind {
         RuleKind::TempHigh => celsius_to_display(raw_val, temp_unit).clamp(min_disp, max_disp),
@@ -759,6 +769,7 @@ fn render_threshold_bound_row<'a>(
 
     let dec_msg = make_msg((val_disp - step_disp).clamp(min_disp, max_disp));
     let inc_msg = make_msg((val_disp + step_disp).clamp(min_disp, max_disp));
+    let formatted_val = format_rule_value(kind, temp_unit, val_disp);
 
     render_threshold_slider_row(
         label,
@@ -767,7 +778,7 @@ fn render_threshold_bound_row<'a>(
         min_disp,
         max_disp,
         step_disp,
-        unit_suffix,
+        formatted_val,
         value_color,
         make_msg,
         move || dec_msg,
@@ -777,26 +788,24 @@ fn render_threshold_bound_row<'a>(
 
 #[allow(clippy::too_many_arguments)]
 fn render_threshold_slider_row<'a>(
-    label: &'static str,
+    label: String,
     label_color: Rgba8,
     value_disp: f32,
     min_disp: f32,
     max_disp: f32,
     step_disp: f32,
-    unit_suffix: &'static str,
+    formatted_val: String,
     value_color: Rgba8,
     on_slide: impl Fn(f32) -> SettingsMessage + 'a,
     on_dec: impl FnOnce() -> SettingsMessage,
     on_inc: impl FnOnce() -> SettingsMessage,
 ) -> Element<'a, SettingsMessage> {
-    let formatted_val = format!("{value_disp:.0}{unit_suffix}");
-
     widget::row::with_capacity(5)
         .align_y(Alignment::Center)
         .spacing(4)
         .width(Length::Fill)
         .push(
-            widget::text::caption(label)
+            widget::text::caption(label.clone())
                 .size(10.5)
                 .font(font::semibold())
                 .width(Length::Fixed(32.0))
@@ -806,7 +815,7 @@ fn render_threshold_slider_row<'a>(
         .push(pill_button(
             "-",
             false,
-            format!("Decrease {label} threshold"),
+            fl!("settings-alerts-decrease-desc", bound = label.clone()),
             on_dec(),
         ))
         .push(
@@ -817,7 +826,7 @@ fn render_threshold_slider_row<'a>(
         .push(pill_button(
             "+",
             false,
-            format!("Increase {label} threshold"),
+            fl!("settings-alerts-increase-desc", bound = label),
             on_inc(),
         ))
         .push(
@@ -831,21 +840,36 @@ fn render_threshold_slider_row<'a>(
         .into()
 }
 
-fn slider_bounds_for_rule(kind: RuleKind, temp_unit: TempUnit) -> (f32, f32, f32, &'static str) {
+fn slider_bounds_for_rule(kind: RuleKind, temp_unit: TempUnit) -> (f32, f32, f32) {
     match kind {
-        RuleKind::PercentHigh | RuleKind::PercentLow => (0.0_f32, 100.0_f32, 1.0_f32, "%"),
+        RuleKind::PercentHigh | RuleKind::PercentLow => (0.0_f32, 100.0_f32, 1.0_f32),
         RuleKind::TempHigh => match temp_unit {
-            TempUnit::Celsius => (TEMP_MIN_C, TEMP_MAX_C, 1.0_f32, "°C"),
+            TempUnit::Celsius => (TEMP_MIN_C, TEMP_MAX_C, 1.0_f32),
             TempUnit::Fahrenheit => (
                 celsius_to_display(TEMP_MIN_C, TempUnit::Fahrenheit).round(),
                 celsius_to_display(TEMP_MAX_C, TempUnit::Fahrenheit).round(),
                 1.0_f32,
-                "°F",
             ),
         },
-        RuleKind::FanRpmHigh => (500.0_f32, 10_000.0_f32, 100.0_f32, " RPM"),
-        RuleKind::PowerWattsHigh => (5.0_f32, 500.0_f32, 5.0_f32, " W"),
-        RuleKind::GenericHigh => (0.0_f32, 200.0_f32, 1.0_f32, ""),
+        RuleKind::FanRpmHigh => (500.0_f32, 10_000.0_f32, 100.0_f32),
+        RuleKind::PowerWattsHigh => (5.0_f32, 500.0_f32, 5.0_f32),
+        RuleKind::GenericHigh => (0.0_f32, 200.0_f32, 1.0_f32),
+    }
+}
+
+fn format_rule_value(kind: RuleKind, temp_unit: TempUnit, value_disp: f32) -> String {
+    let value = format!("{value_disp:.0}");
+    match kind {
+        RuleKind::PercentHigh | RuleKind::PercentLow => {
+            fl!("settings-alerts-val-percent", value = value)
+        }
+        RuleKind::TempHigh => match temp_unit {
+            TempUnit::Celsius => fl!("settings-alerts-val-celsius", value = value),
+            TempUnit::Fahrenheit => fl!("settings-alerts-val-fahrenheit", value = value),
+        },
+        RuleKind::FanRpmHigh => fl!("settings-alerts-val-rpm", value = value),
+        RuleKind::PowerWattsHigh => fl!("settings-alerts-val-watts", value = value),
+        RuleKind::GenericHigh => value,
     }
 }
 

@@ -13,6 +13,7 @@ use pulse_config::{
 };
 
 use super::{SettingsContext, SettingsMessage};
+use crate::fl;
 use crate::icons::PulseIcon;
 use crate::views::tabs::truncate_ellipsis;
 use crate::widgets::{bento_card, muted_caption, rgba8_to_color, status_badge, tinted_icon};
@@ -81,12 +82,12 @@ pub(crate) fn view<'a>(ctx: &SettingsContext<'a>) -> Element<'a, SettingsMessage
 pub(crate) fn format_poll_interval_secs(ms: u64) -> String {
     #[allow(clippy::cast_precision_loss)]
     let secs = ms as f32 / 1_000.0;
-    format!("{secs:.1} s")
+    fl!("settings-seconds-short", value = format!("{secs:.1}"))
 }
 
 /// Formats a SMART cache TTL duration in seconds (e.g. `60 -> "60 s"`).
 pub(crate) fn format_smart_ttl_secs(secs: u64) -> String {
-    format!("{secs} s")
+    fl!("settings-seconds-short", value = secs)
 }
 
 /// Summarizes the active persisted System Monitor command vs. unsaved draft edits.
@@ -100,9 +101,9 @@ pub(crate) fn format_effective_sysmon_caption(config: &PulseConfig, draft: &str)
 
     let eff_display = truncate_ellipsis(effective, 32);
     if trimmed_draft == persisted_raw {
-        format!("Active command: {eff_display}")
+        fl!("settings-general-sysmon-active", command = eff_display)
     } else {
-        format!("Active: {eff_display} (unsaved draft — click Apply)")
+        fl!("settings-general-sysmon-draft", command = eff_display)
     }
 }
 
@@ -143,7 +144,7 @@ fn render_polling_card<'a>(
     let header = card_header(
         PulseIcon::Pulse,
         colors.accent,
-        "Polling & Cache Intervals",
+        fl!("settings-general-polling-title"),
         None,
     );
 
@@ -165,7 +166,7 @@ fn render_polling_card<'a>(
         .width(Length::Fill)
         .push(header)
         .push(slider_header(
-            "Closed Popover Poll (Top Bar)",
+            fl!("settings-general-closed-poll"),
             format_poll_interval_secs(closed_ms),
             colors.primary_text,
         ))
@@ -179,7 +180,7 @@ fn render_polling_card<'a>(
             .width(Length::Fill),
         )
         .push(slider_header(
-            "Open Popover Poll (Dashboard)",
+            fl!("settings-general-open-poll"),
             format_poll_interval_secs(open_ms),
             colors.primary_text,
         ))
@@ -193,7 +194,7 @@ fn render_polling_card<'a>(
             .width(Length::Fill),
         )
         .push(slider_header(
-            "SMART Health Cache TTL",
+            fl!("settings-general-smart-ttl"),
             format_smart_ttl_secs(smart_secs),
             colors.primary_text,
         ))
@@ -207,7 +208,7 @@ fn render_polling_card<'a>(
             .width(Length::Fill),
         )
         .push(muted_caption(
-            "Longer closed intervals reduce wakeups; SMART queries run over UDisks2 only when the Storage tab is active.",
+            fl!("settings-general-polling-hint"),
             colors.secondary_text,
         ));
 
@@ -218,28 +219,33 @@ fn render_units_card<'a>(
     ctx: &SettingsContext<'a>,
     colors: GeneralColors,
 ) -> Element<'a, SettingsMessage> {
-    let header = card_header(PulseIcon::Cpu, colors.accent, "Display Units", None);
+    let header = card_header(
+        PulseIcon::Cpu,
+        colors.accent,
+        fl!("settings-general-units-title"),
+        None,
+    );
 
     let temp_row = widget::row::with_capacity(3)
         .align_y(Alignment::Center)
         .spacing(6)
         .width(Length::Fill)
         .push(
-            widget::text::caption("Temperature")
+            widget::text::caption(fl!("settings-general-units-temp"))
                 .size(11.5)
                 .class(theme::Text::Color(rgba8_to_color(colors.primary_text))),
         )
         .push(widget::space::horizontal().width(Length::Fill))
         .push(pill_button(
-            "°C",
+            fl!("settings-general-unit-celsius"),
             ctx.config.units.temp == TempUnit::Celsius,
-            "Use degrees Celsius",
+            fl!("settings-general-unit-celsius-desc"),
             SettingsMessage::SetTempUnit(TempUnit::Celsius),
         ))
         .push(pill_button(
-            "°F",
+            fl!("settings-general-unit-fahrenheit"),
             ctx.config.units.temp == TempUnit::Fahrenheit,
-            "Use degrees Fahrenheit",
+            fl!("settings-general-unit-fahrenheit-desc"),
             SettingsMessage::SetTempUnit(TempUnit::Fahrenheit),
         ));
 
@@ -248,21 +254,21 @@ fn render_units_card<'a>(
         .spacing(6)
         .width(Length::Fill)
         .push(
-            widget::text::caption("Storage & Memory")
+            widget::text::caption(fl!("settings-general-units-size"))
                 .size(11.5)
                 .class(theme::Text::Color(rgba8_to_color(colors.primary_text))),
         )
         .push(widget::space::horizontal().width(Length::Fill))
         .push(pill_button(
-            "IEC GiB",
+            fl!("settings-general-unit-iec"),
             ctx.config.units.size_standard == SizeStandard::Iec,
-            "Use binary IEC prefixes (KiB, MiB, GiB)",
+            fl!("settings-general-unit-iec-desc"),
             SettingsMessage::SetSizeStandard(SizeStandard::Iec),
         ))
         .push(pill_button(
-            "SI GB",
+            fl!("settings-general-unit-si"),
             ctx.config.units.size_standard == SizeStandard::Si,
-            "Use decimal SI prefixes (kB, MB, GB)",
+            fl!("settings-general-unit-si-desc"),
             SettingsMessage::SetSizeStandard(SizeStandard::Si),
         ));
 
@@ -270,21 +276,21 @@ fn render_units_card<'a>(
         .align_y(Alignment::Center)
         .spacing(4)
         .push(pill_button(
-            "B/s (MB/s)",
+            fl!("settings-general-unit-bytes-per-sec"),
             ctx.config.units.net == NetUnit::BytesPerSec,
-            "Display network throughput in bytes per second",
+            fl!("settings-general-unit-bytes-per-sec-desc"),
             SettingsMessage::SetNetUnit(NetUnit::BytesPerSec),
         ))
         .push(pill_button(
-            "bps (Mbps)",
+            fl!("settings-general-unit-bits-per-sec"),
             ctx.config.units.net == NetUnit::BitsPerSec,
-            "Display network throughput in bits per second",
+            fl!("settings-general-unit-bits-per-sec-desc"),
             SettingsMessage::SetNetUnit(NetUnit::BitsPerSec),
         ))
         .push(pill_button(
-            "Compact",
+            fl!("settings-general-unit-compact"),
             ctx.config.units.net == NetUnit::AutoCompact,
-            "Display ultra-compact network rate suffix",
+            fl!("settings-general-unit-compact-desc"),
             SettingsMessage::SetNetUnit(NetUnit::AutoCompact),
         ));
 
@@ -292,7 +298,7 @@ fn render_units_card<'a>(
         .spacing(4)
         .width(Length::Fill)
         .push(
-            widget::text::caption("Network Throughput")
+            widget::text::caption(fl!("settings-general-units-net"))
                 .size(11.5)
                 .class(theme::Text::Color(rgba8_to_color(colors.primary_text))),
         )
@@ -318,7 +324,7 @@ fn render_sysmon_card<'a>(
     let header = card_header(
         PulseIcon::Storage,
         colors.accent,
-        "External System Monitor",
+        fl!("settings-general-sysmon-title"),
         None,
     );
 
@@ -334,24 +340,24 @@ fn render_sysmon_card<'a>(
                 .width(Length::Fill),
         )
         .push(pill_button(
-            "Apply",
+            fl!("common-apply"),
             true,
-            "Save custom system monitor command",
+            fl!("settings-general-sysmon-apply-desc"),
             SettingsMessage::CommitSystemMonitorCommand,
         ))
         .push(pill_button(
-            "Default",
+            fl!("common-default"),
             false,
-            "Clear draft to reset command to cosmic-monitor",
+            fl!("settings-general-sysmon-default-desc"),
             SettingsMessage::SetSystemMonitorDraft(String::new()),
         ));
 
     let effective_caption =
         format_effective_sysmon_caption(ctx.config, &ctx.state.sysmon_cmd_draft);
     let hint = if ctx.in_flatpak {
-        "Runs via flatpak-spawn --host on footer click. Leave blank and click Apply to restore cosmic-monitor."
+        fl!("settings-general-sysmon-hint-flatpak")
     } else {
-        "Launched on footer click (whitespace-split args, no shell). Leave blank and click Apply to restore cosmic-monitor."
+        fl!("settings-general-sysmon-hint-native")
     };
 
     let col = widget::column::with_capacity(4)
@@ -377,8 +383,11 @@ fn render_export_reset_card<'a>(
     let header = card_header(
         PulseIcon::Memory,
         colors.accent,
-        "Configuration Backup & Reset",
-        Some(status_badge("v1 RON", colors.secondary_text)),
+        fl!("settings-general-backup-title"),
+        Some(status_badge(
+            fl!("settings-general-schema-badge"),
+            colors.secondary_text,
+        )),
     );
 
     let has_export = !ctx.state.config_export_text.is_empty();
@@ -387,15 +396,15 @@ fn render_export_reset_card<'a>(
         .spacing(6)
         .width(Length::Fill)
         .push(pill_button(
-            "Export Full Config (RON)",
+            fl!("settings-general-export-config"),
             false,
-            "Serialize complete PulseConfig into readable RON text",
+            fl!("settings-general-export-config-desc"),
             SettingsMessage::ExportFullConfig,
         ))
         .push(optional_pill_button(
-            "Copy",
+            fl!("common-copy"),
             has_export,
-            "Copy exported RON configuration to clipboard",
+            fl!("settings-general-copy-config-desc"),
             has_export.then_some(SettingsMessage::CopyFullConfig),
         ))
         .push(widget::space::horizontal().width(Length::Fill));
@@ -421,21 +430,21 @@ fn render_export_reset_card<'a>(
             .spacing(6)
             .width(Length::Fill)
             .push(
-                widget::text::caption("Reset all Pulse settings, palettes, and alerts?")
+                widget::text::caption(fl!("settings-general-reset-confirm-prompt"))
                     .size(11.0)
                     .font(font::semibold())
                     .width(Length::Fill)
                     .class(theme::Text::Color(rgba8_to_color(colors.warn))),
             )
             .push(destructive_pill_button(
-                "Confirm Reset",
-                "Confirm resetting all Pulse settings to factory defaults",
+                fl!("settings-general-reset-confirm"),
+                fl!("settings-general-reset-confirm-desc"),
                 SettingsMessage::ConfirmResetDefaults,
             ))
             .push(pill_button(
-                "Cancel",
+                fl!("common-cancel"),
                 false,
-                "Cancel reset to defaults",
+                fl!("settings-general-reset-cancel-desc"),
                 SettingsMessage::ArmResetDefaults(false),
             ));
         col = col.push(confirm_row);
@@ -445,14 +454,14 @@ fn render_export_reset_card<'a>(
             .spacing(8)
             .width(Length::Fill)
             .push(muted_caption(
-                "Restore factory defaults (asks confirmation first).",
+                fl!("settings-general-reset-hint"),
                 colors.secondary_text,
             ))
             .push(widget::space::horizontal().width(Length::Fill))
             .push(pill_button(
-                "Reset to Defaults",
+                fl!("settings-general-reset-defaults"),
                 false,
-                "Arm confirmation to reset all Pulse settings to defaults",
+                fl!("settings-general-reset-defaults-desc"),
                 SettingsMessage::ArmResetDefaults(true),
             ));
         col = col.push(reset_row);
@@ -512,7 +521,7 @@ fn render_export_preview_box<'a>(
 }
 
 fn slider_header<'a>(
-    label: &'static str,
+    label: impl Into<String>,
     value_text: String,
     primary_text: Rgba8,
 ) -> Element<'a, SettingsMessage> {
@@ -520,7 +529,7 @@ fn slider_header<'a>(
         .align_y(Alignment::Center)
         .width(Length::Fill)
         .push(
-            widget::text::caption(label)
+            widget::text::caption(label.into())
                 .size(11.5)
                 .class(theme::Text::Color(rgba8_to_color(primary_text))),
         )

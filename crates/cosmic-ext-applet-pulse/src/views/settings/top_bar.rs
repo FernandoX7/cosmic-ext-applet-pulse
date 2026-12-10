@@ -25,8 +25,10 @@ use pulse_config::{
 use pulse_telemetry::{SensorKind, SystemSnapshot};
 
 use super::{SettingsContext, SettingsMessage, SettingsTab};
+use crate::fl;
 use crate::format::fmt_temp;
 use crate::icons::PulseIcon;
+use crate::localize::{layout_preset_display_name, top_bar_item_display_name};
 use crate::top_bar::view_top_bar_preview;
 use crate::widgets::{bento_card, bento_card_header, muted_caption, status_badge};
 
@@ -135,7 +137,7 @@ fn collect_hwmon_sensor_options(
                 friendly
             };
             let reading_text = if sensor.fault {
-                String::from("fault")
+                fl!("settings-top-bar-sensor-fault")
             } else {
                 format_hwmon_reading(sensor.id.kind, sensor.value, config)
             };
@@ -165,11 +167,14 @@ fn format_hwmon_reading(kind: SensorKind, value: f32, config: &PulseConfig) -> S
         SensorKind::Temperature => fmt_temp(Some(value), config.units.temp, 1)
             .as_str()
             .to_owned(),
-        SensorKind::Fan => format!("{value:.0} RPM"),
-        SensorKind::Voltage => format!("{value:.2} V"),
-        SensorKind::Current => format!("{value:.2} A"),
-        SensorKind::Power => format!("{value:.1} W"),
-        SensorKind::Pwm => format!("{value:.0}%"),
+        SensorKind::Fan => fl!("settings-top-bar-val-rpm", value = format!("{value:.0}")),
+        SensorKind::Voltage => fl!("settings-top-bar-val-volts", value = format!("{value:.2}")),
+        SensorKind::Current => fl!("settings-top-bar-val-amps", value = format!("{value:.2}")),
+        SensorKind::Power => fl!("settings-top-bar-val-watts", value = format!("{value:.1}")),
+        SensorKind::Pwm => fl!(
+            "settings-top-bar-val-percent",
+            value = format!("{value:.0}")
+        ),
     }
 }
 
@@ -178,71 +183,71 @@ fn format_hwmon_reading(kind: SensorKind, value: f32, config: &PulseConfig) -> S
 pub(crate) fn item_subtitle(item: &TopBarItem, config: &PulseConfig) -> String {
     match item {
         TopBarItem::Cpu(cfg) => {
-            let mut parts = Vec::with_capacity(4);
+            let mut parts: Vec<String> = Vec::with_capacity(4);
             if cfg.show_usage {
-                parts.push("%");
+                parts.push(fl!("settings-top-bar-sub-percent"));
             }
             match cfg.temp_mode {
                 CpuTempDisplay::Off => {}
-                CpuTempDisplay::Package => parts.push("Pkg°"),
-                CpuTempDisplay::MaxCore => parts.push("Max°"),
+                CpuTempDisplay::Package => parts.push(fl!("settings-top-bar-sub-pkg-temp")),
+                CpuTempDisplay::MaxCore => parts.push(fl!("settings-top-bar-sub-max-temp")),
             }
             if cfg.show_freq {
-                parts.push("GHz");
+                parts.push(fl!("settings-top-bar-sub-ghz"));
             }
             if cfg.show_load {
-                parts.push("Load");
+                parts.push(fl!("settings-top-bar-sub-load"));
             }
             if cfg.visual != PillVisual::None {
                 parts.push(visual_short_label(cfg.visual));
             }
             if parts.is_empty() {
-                String::from("Icon only")
+                fl!("settings-top-bar-sub-icon-only")
             } else {
                 parts.join(" · ")
             }
         }
         TopBarItem::Gpu(cfg) => {
-            let mut parts = Vec::with_capacity(4);
+            let mut parts: Vec<String> = Vec::with_capacity(4);
             parts.push(match cfg.selector {
-                GpuSelector::Auto => "Auto",
-                GpuSelector::Dgpu => "dGPU",
-                GpuSelector::Igpu => "iGPU",
-                GpuSelector::Both => "Both",
+                GpuSelector::Auto => fl!("settings-top-bar-gpu-auto"),
+                GpuSelector::Dgpu => fl!("settings-top-bar-gpu-dgpu"),
+                GpuSelector::Igpu => fl!("settings-top-bar-gpu-igpu"),
+                GpuSelector::Both => fl!("settings-top-bar-gpu-both"),
             });
             if cfg.show_usage {
-                parts.push("%");
+                parts.push(fl!("settings-top-bar-sub-percent"));
             }
             if cfg.show_temp {
-                parts.push("°");
+                parts.push(fl!("settings-top-bar-sub-temp"));
             }
             if cfg.show_vram {
-                parts.push("VRAM");
+                parts.push(fl!("settings-top-bar-sub-vram"));
             }
             if cfg.show_power {
-                parts.push("W");
+                parts.push(fl!("settings-top-bar-sub-watts"));
             }
             parts.push(match cfg.d3_sleep_mode {
-                D3SleepMode::DimZzz => "D3:Zzz",
-                D3SleepMode::HidePill => "D3:Hide",
-                D3SleepMode::ShowIgpu => "D3:iGPU",
+                D3SleepMode::DimZzz => fl!("settings-top-bar-sub-d3-zzz"),
+                D3SleepMode::HidePill => fl!("settings-top-bar-sub-d3-hide"),
+                D3SleepMode::ShowIgpu => fl!("settings-top-bar-sub-d3-igpu"),
             });
             parts.join(" · ")
         }
         TopBarItem::Memory(cfg) => {
-            let mut parts = Vec::with_capacity(3);
+            let mut parts: Vec<String> = Vec::with_capacity(3);
             parts.push(match cfg.display_mode {
-                MemoryDisplayMode::Off => "Visual",
-                MemoryDisplayMode::Percent => "%",
-                MemoryDisplayMode::UsedAmount => "Used",
-                MemoryDisplayMode::UsedOfTotal => "Used/Total",
-                MemoryDisplayMode::AvailableAmount => "Avail",
+                MemoryDisplayMode::Off => fl!("settings-top-bar-sub-visual"),
+                MemoryDisplayMode::Percent => fl!("settings-top-bar-sub-percent"),
+                MemoryDisplayMode::UsedAmount => fl!("settings-top-bar-mem-used"),
+                MemoryDisplayMode::UsedOfTotal => fl!("settings-top-bar-mem-used-total"),
+                MemoryDisplayMode::AvailableAmount => fl!("settings-top-bar-sub-avail"),
             });
             if cfg.show_swap {
-                parts.push("Swap");
+                parts.push(fl!("settings-top-bar-mem-swap"));
             }
             if cfg.show_zram {
-                parts.push("ZRAM");
+                parts.push(fl!("settings-top-bar-mem-zram"));
             }
             if cfg.visual != PillVisual::None {
                 parts.push(visual_short_label(cfg.visual));
@@ -252,12 +257,12 @@ pub(crate) fn item_subtitle(item: &TopBarItem, config: &PulseConfig) -> String {
         TopBarItem::FanSensor(cfg) => match &cfg.target {
             FanSensorTarget::MaxFan => {
                 if cfg.show_pwm_percent {
-                    String::from("Fastest fan · PWM %")
+                    fl!("settings-top-bar-sub-fastest-fan-pwm")
                 } else {
-                    String::from("Fastest fan RPM")
+                    fl!("settings-top-bar-sub-fastest-fan-rpm")
                 }
             }
-            FanSensorTarget::AllFans => String::from("All fans"),
+            FanSensorTarget::AllFans => fl!("settings-top-bar-sub-all-fans"),
             FanSensorTarget::SpecificSensor(key) => {
                 let resolved = config.resolve_sensor_label(key, key.as_str());
                 if let Some(lbl) = cfg
@@ -273,66 +278,79 @@ pub(crate) fn item_subtitle(item: &TopBarItem, config: &PulseConfig) -> String {
             }
         },
         TopBarItem::Storage(cfg) => {
-            let mut parts = Vec::with_capacity(3);
+            let mut parts: Vec<String> = Vec::with_capacity(3);
             if cfg.show_read {
-                parts.push("Read");
+                parts.push(fl!("settings-top-bar-storage-read"));
             }
             if cfg.show_write {
-                parts.push("Write");
+                parts.push(fl!("settings-top-bar-storage-write"));
             }
             if cfg.show_mount_usage {
-                parts.push(cfg.mount_point.as_deref().unwrap_or("Mount %"));
+                parts.push(
+                    cfg.mount_point
+                        .clone()
+                        .unwrap_or_else(|| fl!("settings-top-bar-storage-mount-pct")),
+                );
             }
             if parts.is_empty() {
-                String::from("Icon only")
+                fl!("settings-top-bar-sub-icon-only")
             } else {
                 parts.join(" · ")
             }
         }
         TopBarItem::Network(cfg) => {
-            let mut parts = Vec::with_capacity(4);
+            let mut parts: Vec<String> = Vec::with_capacity(4);
             if cfg.show_down {
-                parts.push("↓");
+                parts.push(String::from("↓"));
             }
             if cfg.show_up {
-                parts.push("↑");
+                parts.push(String::from("↑"));
             }
             if cfg.stacked_two_line {
-                parts.push("2-line");
+                parts.push(fl!("settings-top-bar-sub-two-line"));
             }
             if let Some(kbs) = cfg.effective_auto_hide_below_kbs() {
-                return format!("{} · Hide <{kbs:.0}K", parts.join(" · "));
+                let kbs_str = format!("{kbs:.0}");
+                return if parts.is_empty() {
+                    fl!("settings-top-bar-sub-hide-below-only", kbs = kbs_str)
+                } else {
+                    fl!(
+                        "settings-top-bar-sub-hide-below",
+                        parts = parts.join(" · "),
+                        kbs = kbs_str
+                    )
+                };
             }
             if parts.is_empty() {
-                String::from("Icon only")
+                fl!("settings-top-bar-sub-icon-only")
             } else {
                 parts.join(" · ")
             }
         }
         TopBarItem::Battery(cfg) => {
-            let mut parts = Vec::with_capacity(3);
+            let mut parts: Vec<String> = Vec::with_capacity(3);
             if cfg.show_percent {
-                parts.push("%");
+                parts.push(fl!("settings-top-bar-sub-percent"));
             }
             if cfg.show_watts {
-                parts.push("W");
+                parts.push(fl!("settings-top-bar-sub-watts"));
             }
             if cfg.show_time_remaining {
-                parts.push("ETA");
+                parts.push(fl!("settings-top-bar-battery-eta"));
             }
             if cfg.hide_when_full_on_ac {
-                parts.push("Auto-hide AC");
+                parts.push(fl!("settings-top-bar-sub-auto-hide-ac"));
             }
             if parts.is_empty() {
-                String::from("Icon only")
+                fl!("settings-top-bar-sub-icon-only")
             } else {
                 parts.join(" · ")
             }
         }
         TopBarItem::Separator(style) => match style {
-            SeparatorStyle::Pipe => String::from("Vertical Pipe (|)"),
-            SeparatorStyle::Dot => String::from("Centered Dot (·)"),
-            SeparatorStyle::Gap => String::from("Transparent Gap"),
+            SeparatorStyle::Pipe => fl!("settings-top-bar-sep-pipe-sub"),
+            SeparatorStyle::Dot => fl!("settings-top-bar-sep-dot-sub"),
+            SeparatorStyle::Gap => fl!("settings-top-bar-sep-gap-sub"),
         },
     }
 }
@@ -346,23 +364,23 @@ fn item_title(item: &TopBarItem, config: &PulseConfig) -> String {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
             {
-                return format!("Sensor · {lbl}");
+                return fl!("settings-top-bar-title-sensor-named", label = lbl);
             }
             match &cfg.target {
-                FanSensorTarget::MaxFan => String::from("Fan · Max RPM"),
-                FanSensorTarget::AllFans => String::from("Fan · All Fans"),
+                FanSensorTarget::MaxFan => fl!("settings-top-bar-title-fan-max"),
+                FanSensorTarget::AllFans => fl!("settings-top-bar-title-fan-all"),
                 FanSensorTarget::SpecificSensor(key) => {
                     let resolved = config.resolve_sensor_label(key, key.as_str());
-                    format!("Sensor · {resolved}")
+                    fl!("settings-top-bar-title-sensor-named", label = resolved)
                 }
             }
         }
         TopBarItem::Separator(style) => match style {
-            SeparatorStyle::Pipe => String::from("Separator · Pipe"),
-            SeparatorStyle::Dot => String::from("Separator · Dot"),
-            SeparatorStyle::Gap => String::from("Separator · Gap"),
+            SeparatorStyle::Pipe => fl!("settings-top-bar-title-sep-pipe"),
+            SeparatorStyle::Dot => fl!("settings-top-bar-title-sep-dot"),
+            SeparatorStyle::Gap => fl!("settings-top-bar-title-sep-gap"),
         },
-        other => String::from(other.display_name()),
+        other => top_bar_item_display_name(other),
     }
 }
 
@@ -382,14 +400,14 @@ const fn item_icon(item: &TopBarItem) -> PulseIcon {
     }
 }
 
-const fn visual_short_label(visual: PillVisual) -> &'static str {
+fn visual_short_label(visual: PillVisual) -> String {
     match visual {
-        PillVisual::None => "None",
-        PillVisual::SparklineArea => "Area",
-        PillVisual::SparklineLine => "Line",
-        PillVisual::RadialRing => "Ring",
-        PillVisual::Bar => "Bar",
-        PillVisual::PerCoreMiniBars => "Cores",
+        PillVisual::None => fl!("common-none"),
+        PillVisual::SparklineArea => fl!("settings-top-bar-visual-area"),
+        PillVisual::SparklineLine => fl!("settings-top-bar-visual-line"),
+        PillVisual::RadialRing => fl!("settings-top-bar-visual-ring"),
+        PillVisual::Bar => fl!("settings-top-bar-visual-bar"),
+        PillVisual::PerCoreMiniBars => fl!("settings-top-bar-visual-cores"),
     }
 }
 
@@ -444,8 +462,18 @@ fn render_preview_card<'a>(
     let badges = widget::row::with_capacity(2)
         .align_y(Alignment::Center)
         .spacing(4)
-        .push(status_badge(format!("{enabled}/{total} on"), secondary))
-        .push(status_badge(format!("{est_width} px"), accent));
+        .push(status_badge(
+            fl!(
+                "settings-top-bar-pills-on",
+                enabled = enabled,
+                total = total
+            ),
+            secondary,
+        ))
+        .push(status_badge(
+            fl!("settings-top-bar-px", value = est_width),
+            accent,
+        ));
 
     let preview = view_top_bar_preview(
         ctx.panel_frame,
@@ -461,12 +489,12 @@ fn render_preview_card<'a>(
         .push(bento_card_header(
             PulseIcon::Pulse,
             accent,
-            "Live Top-Bar Preview",
+            fl!("settings-top-bar-preview-title"),
             Some(badges.into()),
         ))
         .push(preview)
         .push(muted_caption(
-            "Inert live preview on your active COSMIC panel theme (scrolls if wide)",
+            fl!("settings-top-bar-preview-hint"),
             secondary,
         ));
 
@@ -484,17 +512,18 @@ fn render_presets_card<'a>(
 ) -> Element<'a, SettingsMessage> {
     let active_preset = matching_layout_preset(&ctx.config.top_bar);
     let active_badge = active_preset.map_or_else(
-        || status_badge("Custom", secondary),
-        |p| status_badge(p.display_name(), accent),
+        || status_badge(fl!("common-custom"), secondary),
+        |p| status_badge(layout_preset_display_name(p), accent),
     );
 
     let mut row1 = widget::row::with_capacity(3).spacing(6).width(Length::Fill);
     for &preset in &LayoutPreset::ALL[..3] {
+        let preset_name = layout_preset_display_name(preset);
         row1 = row1.push(
             chip_button(
-                preset.display_name(),
+                preset_name.clone(),
                 active_preset == Some(preset),
-                format!("Apply {} top-bar preset", preset.display_name()),
+                fl!("settings-top-bar-preset-apply-desc", preset = preset_name),
                 SettingsMessage::ApplyPreset(preset),
             )
             .width(Length::FillPortion(1)),
@@ -503,11 +532,12 @@ fn render_presets_card<'a>(
 
     let mut row2 = widget::row::with_capacity(2).spacing(6).width(Length::Fill);
     for &preset in &LayoutPreset::ALL[3..] {
+        let preset_name = layout_preset_display_name(preset);
         row2 = row2.push(
             chip_button(
-                preset.display_name(),
+                preset_name.clone(),
                 active_preset == Some(preset),
-                format!("Apply {} top-bar preset", preset.display_name()),
+                fl!("settings-top-bar-preset-apply-desc", preset = preset_name),
                 SettingsMessage::ApplyPreset(preset),
             )
             .width(Length::FillPortion(1)),
@@ -520,7 +550,7 @@ fn render_presets_card<'a>(
         .push(bento_card_header(
             PulseIcon::Cpu,
             accent,
-            "One-Click Layout Presets",
+            fl!("settings-top-bar-presets-title"),
             Some(active_badge),
         ))
         .push(row1)
@@ -540,7 +570,10 @@ fn render_modules_card<'a>(
     secondary: Rgba8,
 ) -> Element<'a, SettingsMessage> {
     let items = &ctx.config.top_bar.items;
-    let count_badge = status_badge(format!("{} items", items.len()), secondary);
+    let count_badge = status_badge(
+        fl!("settings-top-bar-items-count", count = items.len()),
+        secondary,
+    );
 
     let add_toolbar = widget::row::with_capacity(2)
         .spacing(6)
@@ -548,12 +581,12 @@ fn render_modules_card<'a>(
         .push(
             chip_button(
                 if ctx.state.show_add_module_picker {
-                    "− Close Module Picker"
+                    fl!("settings-top-bar-close-module-picker")
                 } else {
-                    "+ Add Module"
+                    fl!("settings-top-bar-add-module")
                 },
                 ctx.state.show_add_module_picker,
-                "Toggle inline picker to add a top-bar telemetry module",
+                fl!("settings-top-bar-add-module-desc"),
                 SettingsMessage::ToggleAddModulePicker,
             )
             .width(Length::FillPortion(1)),
@@ -561,12 +594,12 @@ fn render_modules_card<'a>(
         .push(
             chip_button(
                 if ctx.state.show_add_sensor_picker {
-                    "− Close Sensor Picker"
+                    fl!("settings-top-bar-close-sensor-picker")
                 } else {
-                    "+ Custom hwmon Sensor"
+                    fl!("settings-top-bar-add-sensor")
                 },
                 ctx.state.show_add_sensor_picker,
-                "Toggle live hwmon sensor picker to pin a custom sensor pill",
+                fl!("settings-top-bar-add-sensor-desc"),
                 SettingsMessage::ToggleAddSensorPicker,
             )
             .width(Length::FillPortion(1)),
@@ -576,23 +609,26 @@ fn render_modules_card<'a>(
         .align_y(Alignment::Center)
         .spacing(4)
         .width(Length::Fill)
-        .push(muted_caption("Add Separator:", secondary))
+        .push(muted_caption(
+            fl!("settings-top-bar-add-separator"),
+            secondary,
+        ))
         .push(chip_button(
-            "| Pipe",
+            fl!("settings-top-bar-sep-pipe"),
             false,
-            "Append a vertical pipe separator",
+            fl!("settings-top-bar-sep-pipe-append-desc"),
             SettingsMessage::AddItem(TopBarItem::Separator(SeparatorStyle::Pipe)),
         ))
         .push(chip_button(
-            "· Dot",
+            fl!("settings-top-bar-sep-dot"),
             false,
-            "Append a centered dot separator",
+            fl!("settings-top-bar-sep-dot-append-desc"),
             SettingsMessage::AddItem(TopBarItem::Separator(SeparatorStyle::Dot)),
         ))
         .push(chip_button(
-            "Gap",
+            fl!("settings-top-bar-sep-gap"),
             false,
-            "Append a spacing gap separator",
+            fl!("settings-top-bar-sep-gap-append-desc"),
             SettingsMessage::AddItem(TopBarItem::Separator(SeparatorStyle::Gap)),
         ));
 
@@ -602,7 +638,7 @@ fn render_modules_card<'a>(
         .push(bento_card_header(
             PulseIcon::Storage,
             accent,
-            "Ordered Top-Bar Modules",
+            fl!("settings-top-bar-modules-title"),
             Some(count_badge),
         ))
         .push(add_toolbar)
@@ -617,7 +653,7 @@ fn render_modules_card<'a>(
 
     if items.is_empty() {
         body = body.push(muted_caption(
-            "No modules or separators configured. Pick a preset or click '+ Add Module' above.",
+            fl!("settings-top-bar-modules-empty"),
             secondary,
         ));
     } else {
@@ -645,36 +681,36 @@ fn render_add_module_picker<'a>(secondary: Rgba8) -> Element<'a, SettingsMessage
         .width(Length::Fill)
         .push(
             chip_button(
-                "+ CPU",
+                fl!("settings-top-bar-pick-cpu"),
                 false,
-                "Add CPU telemetry pill",
+                fl!("settings-top-bar-pick-cpu-desc"),
                 SettingsMessage::AddItem(TopBarItem::Cpu(CpuPillConfig::default())),
             )
             .width(Length::FillPortion(1)),
         )
         .push(
             chip_button(
-                "+ GPU",
+                fl!("settings-top-bar-pick-gpu"),
                 false,
-                "Add GPU telemetry pill",
+                fl!("settings-top-bar-pick-gpu-desc"),
                 SettingsMessage::AddItem(TopBarItem::Gpu(GpuPillConfig::default())),
             )
             .width(Length::FillPortion(1)),
         )
         .push(
             chip_button(
-                "+ Memory",
+                fl!("settings-top-bar-pick-memory"),
                 false,
-                "Add Memory telemetry pill",
+                fl!("settings-top-bar-pick-memory-desc"),
                 SettingsMessage::AddItem(TopBarItem::Memory(MemoryPillConfig::default())),
             )
             .width(Length::FillPortion(1)),
         )
         .push(
             chip_button(
-                "+ Fan",
+                fl!("settings-top-bar-pick-fan"),
                 false,
-                "Add Fan / Sensor pill",
+                fl!("settings-top-bar-pick-fan-desc"),
                 SettingsMessage::AddItem(TopBarItem::FanSensor(FanSensorPillConfig::default())),
             )
             .width(Length::FillPortion(1)),
@@ -685,27 +721,27 @@ fn render_add_module_picker<'a>(secondary: Rgba8) -> Element<'a, SettingsMessage
         .width(Length::Fill)
         .push(
             chip_button(
-                "+ Storage",
+                fl!("settings-top-bar-pick-storage"),
                 false,
-                "Add Storage I/O pill",
+                fl!("settings-top-bar-pick-storage-desc"),
                 SettingsMessage::AddItem(TopBarItem::Storage(StoragePillConfig::default())),
             )
             .width(Length::FillPortion(1)),
         )
         .push(
             chip_button(
-                "+ Network",
+                fl!("settings-top-bar-pick-network"),
                 false,
-                "Add Network throughput pill",
+                fl!("settings-top-bar-pick-network-desc"),
                 SettingsMessage::AddItem(TopBarItem::Network(NetworkPillConfig::default())),
             )
             .width(Length::FillPortion(1)),
         )
         .push(
             chip_button(
-                "+ Battery",
+                fl!("settings-top-bar-pick-battery"),
                 false,
-                "Add Battery / Power pill",
+                fl!("settings-top-bar-pick-battery-desc"),
                 SettingsMessage::AddItem(TopBarItem::Battery(BatteryPillConfig::default())),
             )
             .width(Length::FillPortion(1)),
@@ -716,27 +752,27 @@ fn render_add_module_picker<'a>(secondary: Rgba8) -> Element<'a, SettingsMessage
         .width(Length::Fill)
         .push(
             chip_button(
-                "+ | Pipe",
+                fl!("settings-top-bar-pick-pipe"),
                 false,
-                "Add vertical pipe separator",
+                fl!("settings-top-bar-pick-pipe-desc"),
                 SettingsMessage::AddItem(TopBarItem::Separator(SeparatorStyle::Pipe)),
             )
             .width(Length::FillPortion(1)),
         )
         .push(
             chip_button(
-                "+ · Dot",
+                fl!("settings-top-bar-pick-dot"),
                 false,
-                "Add centered dot separator",
+                fl!("settings-top-bar-pick-dot-desc"),
                 SettingsMessage::AddItem(TopBarItem::Separator(SeparatorStyle::Dot)),
             )
             .width(Length::FillPortion(1)),
         )
         .push(
             chip_button(
-                "+ Gap",
+                fl!("settings-top-bar-pick-gap"),
                 false,
-                "Add transparent spacing gap",
+                fl!("settings-top-bar-pick-gap-desc"),
                 SettingsMessage::AddItem(TopBarItem::Separator(SeparatorStyle::Gap)),
             )
             .width(Length::FillPortion(1)),
@@ -747,7 +783,7 @@ fn render_add_module_picker<'a>(secondary: Rgba8) -> Element<'a, SettingsMessage
             .spacing(5)
             .width(Length::Fill)
             .push(muted_caption(
-                "Click a module or separator to append it:",
+                fl!("settings-top-bar-pick-module-hint"),
                 secondary,
             ))
             .push(row1)
@@ -768,9 +804,12 @@ fn render_add_sensor_picker<'a>(
             widget::column::with_capacity(2)
                 .spacing(4)
                 .width(Length::Fill)
-                .push(widget::text::caption("Available hwmon Sensors").font(font::semibold()))
+                .push(
+                    widget::text::caption(fl!("settings-top-bar-sensor-picker-title"))
+                        .font(font::semibold()),
+                )
                 .push(muted_caption(
-                    "Sampling hwmon chips… slow-bus sensors (NVMe, SPD5118 DDR5, fans) appear shortly.",
+                    fl!("settings-top-bar-sensor-picker-sampling"),
                     secondary,
                 )),
             false,
@@ -810,12 +849,15 @@ fn render_add_sensor_picker<'a>(
             .wrapping(Wrapping::None);
 
         let add_btn = if opt.already_added {
-            status_badge("Pinned", ok_color)
+            status_badge(fl!("settings-top-bar-sensor-pinned"), ok_color)
         } else {
             chip_button(
-                "+ Add",
+                fl!("settings-top-bar-sensor-add"),
                 false,
-                format!("Pin {} to top bar", opt.friendly_label),
+                fl!(
+                    "settings-top-bar-sensor-pin-desc",
+                    sensor = opt.friendly_label.as_str()
+                ),
                 SettingsMessage::AddItem(new_item),
             )
             .into()
@@ -857,7 +899,7 @@ fn render_add_sensor_picker<'a>(
             .spacing(5)
             .width(Length::Fill)
             .push(muted_caption(
-                "Pick any detected hwmon channel to add as a custom pill:",
+                fl!("settings-top-bar-sensor-picker-hint"),
                 secondary,
             ))
             .push(bounded_scroller),
@@ -881,14 +923,14 @@ fn render_ordered_item_row<'a>(
         "↑",
         idx > 0,
         false,
-        "Move item left / up on top bar",
+        fl!("settings-top-bar-move-up-desc"),
         SettingsMessage::MoveItemUp(idx),
     );
     let down_btn = small_icon_button(
         "↓",
         idx + 1 < total_len,
         false,
-        "Move item right / down on top bar",
+        fl!("settings-top-bar-move-down-desc"),
         SettingsMessage::MoveItemDown(idx),
     );
 
@@ -930,9 +972,13 @@ fn render_ordered_item_row<'a>(
     }
 
     controls = controls.push(chip_button(
-        if expanded { "Done" } else { "Edit" },
+        if expanded {
+            fl!("settings-top-bar-item-done")
+        } else {
+            fl!("settings-top-bar-item-edit")
+        },
         expanded,
-        "Expand or collapse granular sub-field options",
+        fl!("settings-top-bar-item-edit-desc"),
         SettingsMessage::ToggleExpandItem(idx),
     ));
 
@@ -940,7 +986,7 @@ fn render_ordered_item_row<'a>(
         "×",
         true,
         true,
-        "Remove this item from top bar",
+        fl!("settings-top-bar-item-remove-desc"),
         SettingsMessage::RemoveItem(idx),
     ));
 
@@ -1019,9 +1065,9 @@ fn render_cpu_editor(
         .width(Length::Fill)
         .push(
             chip_button(
-                "Usage Only",
+                fl!("settings-top-bar-cpu-usage-only"),
                 usage_only_active,
-                "Show CPU usage % without temperature or graph",
+                fl!("settings-top-bar-cpu-usage-only-desc"),
                 SettingsMessage::UpdateItem(
                     idx,
                     TopBarItem::Cpu(CpuPillConfig {
@@ -1038,9 +1084,9 @@ fn render_cpu_editor(
         )
         .push(
             chip_button(
-                "Usage + °C",
+                fl!("settings-top-bar-cpu-usage-temp"),
                 usage_pkg_active,
-                "Show CPU usage % and package temperature",
+                fl!("settings-top-bar-cpu-usage-temp-desc"),
                 SettingsMessage::UpdateItem(
                     idx,
                     TopBarItem::Cpu(CpuPillConfig {
@@ -1055,9 +1101,9 @@ fn render_cpu_editor(
         )
         .push(
             chip_button(
-                "GHz + Spark",
+                fl!("settings-top-bar-cpu-ghz-spark"),
                 usage_ghz_spark_active,
-                "Show CPU usage %, frequency in GHz, and area sparkline",
+                fl!("settings-top-bar-cpu-ghz-spark-desc"),
                 SettingsMessage::UpdateItem(
                     idx,
                     TopBarItem::Cpu(CpuPillConfig {
@@ -1075,27 +1121,42 @@ fn render_cpu_editor(
         .spacing(4)
         .width(Length::Fill)
         .push(
-            toggle_chip("Icon", cfg.show_icon, "Toggle CPU icon", {
-                let mut next = cfg.clone();
-                next.show_icon = !cfg.show_icon;
-                SettingsMessage::UpdateItem(idx, TopBarItem::Cpu(next))
-            })
+            toggle_chip(
+                fl!("settings-top-bar-toggle-icon"),
+                cfg.show_icon,
+                fl!("settings-top-bar-cpu-icon-desc"),
+                {
+                    let mut next = cfg.clone();
+                    next.show_icon = !cfg.show_icon;
+                    SettingsMessage::UpdateItem(idx, TopBarItem::Cpu(next))
+                },
+            )
             .width(Length::FillPortion(1)),
         )
         .push(
-            toggle_chip("Usage %", cfg.show_usage, "Toggle CPU usage %", {
-                let mut next = cfg.clone();
-                next.show_usage = !cfg.show_usage;
-                SettingsMessage::UpdateItem(idx, TopBarItem::Cpu(next))
-            })
+            toggle_chip(
+                fl!("settings-top-bar-toggle-usage"),
+                cfg.show_usage,
+                fl!("settings-top-bar-cpu-usage-desc"),
+                {
+                    let mut next = cfg.clone();
+                    next.show_usage = !cfg.show_usage;
+                    SettingsMessage::UpdateItem(idx, TopBarItem::Cpu(next))
+                },
+            )
             .width(Length::FillPortion(1)),
         )
         .push(
-            toggle_chip("Clock GHz", cfg.show_freq, "Toggle CPU clock frequency", {
-                let mut next = cfg.clone();
-                next.show_freq = !cfg.show_freq;
-                SettingsMessage::UpdateItem(idx, TopBarItem::Cpu(next))
-            })
+            toggle_chip(
+                fl!("settings-top-bar-cpu-clock"),
+                cfg.show_freq,
+                fl!("settings-top-bar-cpu-clock-desc"),
+                {
+                    let mut next = cfg.clone();
+                    next.show_freq = !cfg.show_freq;
+                    SettingsMessage::UpdateItem(idx, TopBarItem::Cpu(next))
+                },
+            )
             .width(Length::FillPortion(1)),
         );
 
@@ -1103,18 +1164,23 @@ fn render_cpu_editor(
         .spacing(4)
         .width(Length::Fill)
         .push(
-            toggle_chip("Load Avg", cfg.show_load, "Toggle 1-min kernel load", {
-                let mut next = cfg.clone();
-                next.show_load = !cfg.show_load;
-                SettingsMessage::UpdateItem(idx, TopBarItem::Cpu(next))
-            })
+            toggle_chip(
+                fl!("settings-top-bar-cpu-load"),
+                cfg.show_load,
+                fl!("settings-top-bar-cpu-load-desc"),
+                {
+                    let mut next = cfg.clone();
+                    next.show_load = !cfg.show_load;
+                    SettingsMessage::UpdateItem(idx, TopBarItem::Cpu(next))
+                },
+            )
             .width(Length::FillPortion(1)),
         )
         .push(
             toggle_chip(
-                "2-Line Stack",
+                fl!("settings-top-bar-toggle-two-line-stack"),
                 cfg.stacked_two_line,
-                "Stack secondary CPU readouts on 2 lines",
+                fl!("settings-top-bar-cpu-stack-desc"),
                 {
                     let mut next = cfg.clone();
                     next.stacked_two_line = !cfg.stacked_two_line;
@@ -1129,9 +1195,9 @@ fn render_cpu_editor(
         .width(Length::Fill)
         .push(
             chip_button(
-                "Temp: Off",
+                fl!("settings-top-bar-cpu-temp-off"),
                 cfg.temp_mode == CpuTempDisplay::Off,
-                "Hide CPU temperature",
+                fl!("settings-top-bar-cpu-temp-off-desc"),
                 {
                     let mut next = cfg.clone();
                     next.temp_mode = CpuTempDisplay::Off;
@@ -1142,9 +1208,9 @@ fn render_cpu_editor(
         )
         .push(
             chip_button(
-                "Package",
+                fl!("settings-top-bar-cpu-temp-pkg"),
                 cfg.temp_mode == CpuTempDisplay::Package,
-                "Show CPU package temperature (Hot-Tier FD)",
+                fl!("settings-top-bar-cpu-temp-pkg-desc"),
                 {
                     let mut next = cfg.clone();
                     next.temp_mode = CpuTempDisplay::Package;
@@ -1155,9 +1221,9 @@ fn render_cpu_editor(
         )
         .push(
             chip_button(
-                "Max Core",
+                fl!("settings-top-bar-cpu-temp-max"),
                 cfg.temp_mode == CpuTempDisplay::MaxCore,
-                "Show hottest individual core temperature",
+                fl!("settings-top-bar-cpu-temp-max-desc"),
                 {
                     let mut next = cfg.clone();
                     next.temp_mode = CpuTempDisplay::MaxCore;
@@ -1196,8 +1262,8 @@ fn render_cpu_editor(
     );
 
     let label_row = render_optional_text_row(
-        "Label",
-        "Optional prefix (e.g. CPU)",
+        fl!("settings-top-bar-field-label"),
+        fl!("settings-top-bar-cpu-label-placeholder"),
         cfg.label.as_deref().unwrap_or(""),
         move |val| {
             let mut next = cfg.clone();
@@ -1210,11 +1276,17 @@ fn render_cpu_editor(
     widget::column::with_capacity(8)
         .spacing(5)
         .width(Length::Fill)
-        .push(muted_caption("Quick combos:", secondary))
+        .push(muted_caption(
+            fl!("settings-top-bar-quick-combos"),
+            secondary,
+        ))
         .push(quick_row)
         .push(toggles1)
         .push(toggles2)
-        .push(muted_caption("Temperature source:", secondary))
+        .push(muted_caption(
+            fl!("settings-top-bar-cpu-temp-source"),
+            secondary,
+        ))
         .push(temp_row)
         .push(visual_picker)
         .push(decimals)
@@ -1232,35 +1304,55 @@ fn render_gpu_editor(
         .spacing(4)
         .width(Length::Fill)
         .push(
-            toggle_chip("Icon", cfg.show_icon, "Toggle GPU icon", {
-                let mut next = cfg.clone();
-                next.show_icon = !cfg.show_icon;
-                SettingsMessage::UpdateItem(idx, TopBarItem::Gpu(next))
-            })
+            toggle_chip(
+                fl!("settings-top-bar-toggle-icon"),
+                cfg.show_icon,
+                fl!("settings-top-bar-gpu-icon-desc"),
+                {
+                    let mut next = cfg.clone();
+                    next.show_icon = !cfg.show_icon;
+                    SettingsMessage::UpdateItem(idx, TopBarItem::Gpu(next))
+                },
+            )
             .width(Length::FillPortion(1)),
         )
         .push(
-            toggle_chip("Usage %", cfg.show_usage, "Toggle GPU utilization %", {
-                let mut next = cfg.clone();
-                next.show_usage = !cfg.show_usage;
-                SettingsMessage::UpdateItem(idx, TopBarItem::Gpu(next))
-            })
+            toggle_chip(
+                fl!("settings-top-bar-toggle-usage"),
+                cfg.show_usage,
+                fl!("settings-top-bar-gpu-usage-desc"),
+                {
+                    let mut next = cfg.clone();
+                    next.show_usage = !cfg.show_usage;
+                    SettingsMessage::UpdateItem(idx, TopBarItem::Gpu(next))
+                },
+            )
             .width(Length::FillPortion(1)),
         )
         .push(
-            toggle_chip("Temp", cfg.show_temp, "Toggle GPU temperature", {
-                let mut next = cfg.clone();
-                next.show_temp = !cfg.show_temp;
-                SettingsMessage::UpdateItem(idx, TopBarItem::Gpu(next))
-            })
+            toggle_chip(
+                fl!("settings-top-bar-gpu-temp"),
+                cfg.show_temp,
+                fl!("settings-top-bar-gpu-temp-desc"),
+                {
+                    let mut next = cfg.clone();
+                    next.show_temp = !cfg.show_temp;
+                    SettingsMessage::UpdateItem(idx, TopBarItem::Gpu(next))
+                },
+            )
             .width(Length::FillPortion(1)),
         )
         .push(
-            toggle_chip("VRAM", cfg.show_vram, "Toggle VRAM usage", {
-                let mut next = cfg.clone();
-                next.show_vram = !cfg.show_vram;
-                SettingsMessage::UpdateItem(idx, TopBarItem::Gpu(next))
-            })
+            toggle_chip(
+                fl!("settings-top-bar-gpu-vram"),
+                cfg.show_vram,
+                fl!("settings-top-bar-gpu-vram-desc"),
+                {
+                    let mut next = cfg.clone();
+                    next.show_vram = !cfg.show_vram;
+                    SettingsMessage::UpdateItem(idx, TopBarItem::Gpu(next))
+                },
+            )
             .width(Length::FillPortion(1)),
         );
 
@@ -1268,26 +1360,36 @@ fn render_gpu_editor(
         .spacing(4)
         .width(Length::Fill)
         .push(
-            toggle_chip("Power W", cfg.show_power, "Toggle GPU wattage", {
-                let mut next = cfg.clone();
-                next.show_power = !cfg.show_power;
-                SettingsMessage::UpdateItem(idx, TopBarItem::Gpu(next))
-            })
-            .width(Length::FillPortion(1)),
-        )
-        .push(
-            toggle_chip("Clock", cfg.show_freq, "Toggle GPU graphics clock", {
-                let mut next = cfg.clone();
-                next.show_freq = !cfg.show_freq;
-                SettingsMessage::UpdateItem(idx, TopBarItem::Gpu(next))
-            })
+            toggle_chip(
+                fl!("settings-top-bar-toggle-power"),
+                cfg.show_power,
+                fl!("settings-top-bar-gpu-power-desc"),
+                {
+                    let mut next = cfg.clone();
+                    next.show_power = !cfg.show_power;
+                    SettingsMessage::UpdateItem(idx, TopBarItem::Gpu(next))
+                },
+            )
             .width(Length::FillPortion(1)),
         )
         .push(
             toggle_chip(
-                "2-Line",
+                fl!("settings-top-bar-gpu-clock"),
+                cfg.show_freq,
+                fl!("settings-top-bar-gpu-clock-desc"),
+                {
+                    let mut next = cfg.clone();
+                    next.show_freq = !cfg.show_freq;
+                    SettingsMessage::UpdateItem(idx, TopBarItem::Gpu(next))
+                },
+            )
+            .width(Length::FillPortion(1)),
+        )
+        .push(
+            toggle_chip(
+                fl!("settings-top-bar-toggle-two-line"),
                 cfg.stacked_two_line,
-                "Stack secondary GPU readouts",
+                fl!("settings-top-bar-gpu-stack-desc"),
                 {
                     let mut next = cfg.clone();
                     next.stacked_two_line = !cfg.stacked_two_line;
@@ -1302,9 +1404,9 @@ fn render_gpu_editor(
         .width(Length::Fill)
         .push(
             chip_button(
-                "Auto",
+                fl!("settings-top-bar-gpu-auto"),
                 cfg.selector == GpuSelector::Auto,
-                "Prefer active dGPU, fall back to iGPU",
+                fl!("settings-top-bar-gpu-auto-desc"),
                 {
                     let mut next = cfg.clone();
                     next.selector = GpuSelector::Auto;
@@ -1315,9 +1417,9 @@ fn render_gpu_editor(
         )
         .push(
             chip_button(
-                "dGPU",
+                fl!("settings-top-bar-gpu-dgpu"),
                 cfg.selector == GpuSelector::Dgpu,
-                "Pin discrete GPU",
+                fl!("settings-top-bar-gpu-dgpu-desc"),
                 {
                     let mut next = cfg.clone();
                     next.selector = GpuSelector::Dgpu;
@@ -1328,9 +1430,9 @@ fn render_gpu_editor(
         )
         .push(
             chip_button(
-                "iGPU",
+                fl!("settings-top-bar-gpu-igpu"),
                 cfg.selector == GpuSelector::Igpu,
-                "Pin integrated GPU",
+                fl!("settings-top-bar-gpu-igpu-desc"),
                 {
                     let mut next = cfg.clone();
                     next.selector = GpuSelector::Igpu;
@@ -1341,9 +1443,9 @@ fn render_gpu_editor(
         )
         .push(
             chip_button(
-                "Both",
+                fl!("settings-top-bar-gpu-both"),
                 cfg.selector == GpuSelector::Both,
-                "Display both dGPU and iGPU",
+                fl!("settings-top-bar-gpu-both-desc"),
                 {
                     let mut next = cfg.clone();
                     next.selector = GpuSelector::Both;
@@ -1358,9 +1460,9 @@ fn render_gpu_editor(
         .width(Length::Fill)
         .push(
             chip_button(
-                "Dim Zzz",
+                fl!("settings-top-bar-gpu-d3-zzz"),
                 cfg.d3_sleep_mode == D3SleepMode::DimZzz,
-                "Show dimmed Zzz while dGPU sleeps in D3cold",
+                fl!("settings-top-bar-gpu-d3-zzz-desc"),
                 {
                     let mut next = cfg.clone();
                     next.d3_sleep_mode = D3SleepMode::DimZzz;
@@ -1371,9 +1473,9 @@ fn render_gpu_editor(
         )
         .push(
             chip_button(
-                "Hide Pill",
+                fl!("settings-top-bar-gpu-d3-hide"),
                 cfg.d3_sleep_mode == D3SleepMode::HidePill,
-                "Hide GPU pill while dGPU sleeps in D3cold",
+                fl!("settings-top-bar-gpu-d3-hide-desc"),
                 {
                     let mut next = cfg.clone();
                     next.d3_sleep_mode = D3SleepMode::HidePill;
@@ -1384,9 +1486,9 @@ fn render_gpu_editor(
         )
         .push(
             chip_button(
-                "Show iGPU",
+                fl!("settings-top-bar-gpu-d3-igpu"),
                 cfg.d3_sleep_mode == D3SleepMode::ShowIgpu,
-                "Fall back to iGPU telemetry while dGPU sleeps in D3cold",
+                fl!("settings-top-bar-gpu-d3-igpu-desc"),
                 {
                     let mut next = cfg.clone();
                     next.d3_sleep_mode = D3SleepMode::ShowIgpu;
@@ -1424,8 +1526,8 @@ fn render_gpu_editor(
     );
 
     let label_row = render_optional_text_row(
-        "Label",
-        "Optional prefix (e.g. GPU)",
+        fl!("settings-top-bar-field-label"),
+        fl!("settings-top-bar-gpu-label-placeholder"),
         cfg.label.as_deref().unwrap_or(""),
         move |val| {
             let mut next = cfg.clone();
@@ -1440,9 +1542,15 @@ fn render_gpu_editor(
         .width(Length::Fill)
         .push(toggles1)
         .push(toggles2)
-        .push(muted_caption("GPU selector:", secondary))
+        .push(muted_caption(
+            fl!("settings-top-bar-gpu-selector"),
+            secondary,
+        ))
         .push(selector_row)
-        .push(muted_caption("D3cold sleep behavior:", secondary))
+        .push(muted_caption(
+            fl!("settings-top-bar-gpu-d3-label"),
+            secondary,
+        ))
         .push(d3_row)
         .push(visual_picker)
         .push(decimals)
@@ -1461,9 +1569,9 @@ fn render_memory_editor(
         .width(Length::Fill)
         .push(
             chip_button(
-                "Percent %",
+                fl!("settings-top-bar-toggle-percent"),
                 cfg.display_mode == MemoryDisplayMode::Percent,
-                "Show used RAM percentage",
+                fl!("settings-top-bar-mem-percent-desc"),
                 {
                     let mut next = cfg.clone();
                     next.display_mode = MemoryDisplayMode::Percent;
@@ -1474,9 +1582,9 @@ fn render_memory_editor(
         )
         .push(
             chip_button(
-                "Used",
+                fl!("settings-top-bar-mem-used"),
                 cfg.display_mode == MemoryDisplayMode::UsedAmount,
-                "Show used RAM amount",
+                fl!("settings-top-bar-mem-used-desc"),
                 {
                     let mut next = cfg.clone();
                     next.display_mode = MemoryDisplayMode::UsedAmount;
@@ -1487,9 +1595,9 @@ fn render_memory_editor(
         )
         .push(
             chip_button(
-                "Used/Total",
+                fl!("settings-top-bar-mem-used-total"),
                 cfg.display_mode == MemoryDisplayMode::UsedOfTotal,
-                "Show used/total RAM",
+                fl!("settings-top-bar-mem-used-total-desc"),
                 {
                     let mut next = cfg.clone();
                     next.display_mode = MemoryDisplayMode::UsedOfTotal;
@@ -1504,9 +1612,9 @@ fn render_memory_editor(
         .width(Length::Fill)
         .push(
             chip_button(
-                "Available",
+                fl!("settings-top-bar-mem-available"),
                 cfg.display_mode == MemoryDisplayMode::AvailableAmount,
-                "Show available RAM",
+                fl!("settings-top-bar-mem-available-desc"),
                 {
                     let mut next = cfg.clone();
                     next.display_mode = MemoryDisplayMode::AvailableAmount;
@@ -1517,9 +1625,9 @@ fn render_memory_editor(
         )
         .push(
             chip_button(
-                "Text Off",
+                fl!("settings-top-bar-mem-text-off"),
                 cfg.display_mode == MemoryDisplayMode::Off,
-                "Render icon/visual only without RAM text",
+                fl!("settings-top-bar-mem-text-off-desc"),
                 {
                     let mut next = cfg.clone();
                     next.display_mode = MemoryDisplayMode::Off;
@@ -1533,34 +1641,49 @@ fn render_memory_editor(
         .spacing(4)
         .width(Length::Fill)
         .push(
-            toggle_chip("Icon", cfg.show_icon, "Toggle memory icon", {
-                let mut next = cfg.clone();
-                next.show_icon = !cfg.show_icon;
-                SettingsMessage::UpdateItem(idx, TopBarItem::Memory(next))
-            })
-            .width(Length::FillPortion(1)),
-        )
-        .push(
-            toggle_chip("Swap", cfg.show_swap, "Show active swap usage", {
-                let mut next = cfg.clone();
-                next.show_swap = !cfg.show_swap;
-                SettingsMessage::UpdateItem(idx, TopBarItem::Memory(next))
-            })
-            .width(Length::FillPortion(1)),
-        )
-        .push(
-            toggle_chip("ZRAM", cfg.show_zram, "Show ZRAM compression ratio", {
-                let mut next = cfg.clone();
-                next.show_zram = !cfg.show_zram;
-                SettingsMessage::UpdateItem(idx, TopBarItem::Memory(next))
-            })
+            toggle_chip(
+                fl!("settings-top-bar-toggle-icon"),
+                cfg.show_icon,
+                fl!("settings-top-bar-mem-icon-desc"),
+                {
+                    let mut next = cfg.clone();
+                    next.show_icon = !cfg.show_icon;
+                    SettingsMessage::UpdateItem(idx, TopBarItem::Memory(next))
+                },
+            )
             .width(Length::FillPortion(1)),
         )
         .push(
             toggle_chip(
-                "2-Line",
+                fl!("settings-top-bar-mem-swap"),
+                cfg.show_swap,
+                fl!("settings-top-bar-mem-swap-desc"),
+                {
+                    let mut next = cfg.clone();
+                    next.show_swap = !cfg.show_swap;
+                    SettingsMessage::UpdateItem(idx, TopBarItem::Memory(next))
+                },
+            )
+            .width(Length::FillPortion(1)),
+        )
+        .push(
+            toggle_chip(
+                fl!("settings-top-bar-mem-zram"),
+                cfg.show_zram,
+                fl!("settings-top-bar-mem-zram-desc"),
+                {
+                    let mut next = cfg.clone();
+                    next.show_zram = !cfg.show_zram;
+                    SettingsMessage::UpdateItem(idx, TopBarItem::Memory(next))
+                },
+            )
+            .width(Length::FillPortion(1)),
+        )
+        .push(
+            toggle_chip(
+                fl!("settings-top-bar-toggle-two-line"),
                 cfg.stacked_two_line,
-                "Stack secondary memory metrics",
+                fl!("settings-top-bar-mem-stack-desc"),
                 {
                     let mut next = cfg.clone();
                     next.stacked_two_line = !cfg.stacked_two_line;
@@ -1598,8 +1721,8 @@ fn render_memory_editor(
     );
 
     let label_row = render_optional_text_row(
-        "Label",
-        "Optional prefix (e.g. RAM)",
+        fl!("settings-top-bar-field-label"),
+        fl!("settings-top-bar-mem-label-placeholder"),
         cfg.label.as_deref().unwrap_or(""),
         move |val| {
             let mut next = cfg.clone();
@@ -1612,7 +1735,7 @@ fn render_memory_editor(
     widget::column::with_capacity(7)
         .spacing(5)
         .width(Length::Fill)
-        .push(muted_caption("RAM display format:", secondary))
+        .push(muted_caption(fl!("settings-top-bar-mem-format"), secondary))
         .push(modes_row1)
         .push(modes_row2)
         .push(toggles)
@@ -1636,9 +1759,9 @@ fn render_fan_sensor_editor<'a>(
         .width(Length::Fill)
         .push(
             chip_button(
-                "Fastest Fan",
+                fl!("settings-top-bar-fan-fastest"),
                 cfg.target == FanSensorTarget::MaxFan,
-                "Show fastest detected fan tachometer RPM",
+                fl!("settings-top-bar-fan-fastest-desc"),
                 {
                     let mut next = cfg.clone();
                     next.target = FanSensorTarget::MaxFan;
@@ -1649,9 +1772,9 @@ fn render_fan_sensor_editor<'a>(
         )
         .push(
             chip_button(
-                "All Fans",
+                fl!("settings-top-bar-fan-all"),
                 cfg.target == FanSensorTarget::AllFans,
-                "Show all detected fan tachometers",
+                fl!("settings-top-bar-fan-all-desc"),
                 {
                     let mut next = cfg.clone();
                     next.target = FanSensorTarget::AllFans;
@@ -1662,9 +1785,9 @@ fn render_fan_sensor_editor<'a>(
         )
         .push(
             chip_button(
-                "Pick Sensor",
+                fl!("settings-top-bar-fan-pick-sensor"),
                 specific_active && ctx.state.show_add_sensor_picker,
-                "Open hwmon sensor picker to add a specific sensor pill",
+                fl!("settings-top-bar-fan-pick-sensor-desc"),
                 SettingsMessage::ToggleAddSensorPicker,
             )
             .width(Length::FillPortion(1)),
@@ -1673,13 +1796,17 @@ fn render_fan_sensor_editor<'a>(
     let mut col = widget::column::with_capacity(8)
         .spacing(5)
         .width(Length::Fill)
-        .push(muted_caption("Sensor target:", secondary))
+        .push(muted_caption(fl!("settings-top-bar-fan-target"), secondary))
         .push(target_row);
 
     if let FanSensorTarget::SpecificSensor(ref key) = cfg.target {
         let resolved = ctx.config.resolve_sensor_label(key, key.as_str());
         col = col.push(muted_caption(
-            format!("Bound key: {} ({})", truncate_chars(key, 32), resolved),
+            fl!(
+                "settings-top-bar-fan-bound-key",
+                key = truncate_chars(key, 32),
+                label = resolved
+            ),
             secondary,
         ));
     }
@@ -1688,26 +1815,36 @@ fn render_fan_sensor_editor<'a>(
         .spacing(4)
         .width(Length::Fill)
         .push(
-            toggle_chip("Icon", cfg.show_icon, "Toggle fan/sensor icon", {
-                let mut next = cfg.clone();
-                next.show_icon = !cfg.show_icon;
-                SettingsMessage::UpdateItem(idx, TopBarItem::FanSensor(next))
-            })
-            .width(Length::FillPortion(1)),
-        )
-        .push(
-            toggle_chip("PWM %", cfg.show_pwm_percent, "Show PWM duty percentage", {
-                let mut next = cfg.clone();
-                next.show_pwm_percent = !cfg.show_pwm_percent;
-                SettingsMessage::UpdateItem(idx, TopBarItem::FanSensor(next))
-            })
+            toggle_chip(
+                fl!("settings-top-bar-toggle-icon"),
+                cfg.show_icon,
+                fl!("settings-top-bar-fan-icon-desc"),
+                {
+                    let mut next = cfg.clone();
+                    next.show_icon = !cfg.show_icon;
+                    SettingsMessage::UpdateItem(idx, TopBarItem::FanSensor(next))
+                },
+            )
             .width(Length::FillPortion(1)),
         )
         .push(
             toggle_chip(
-                "Hide 0 RPM",
+                fl!("settings-top-bar-fan-pwm"),
+                cfg.show_pwm_percent,
+                fl!("settings-top-bar-fan-pwm-desc"),
+                {
+                    let mut next = cfg.clone();
+                    next.show_pwm_percent = !cfg.show_pwm_percent;
+                    SettingsMessage::UpdateItem(idx, TopBarItem::FanSensor(next))
+                },
+            )
+            .width(Length::FillPortion(1)),
+        )
+        .push(
+            toggle_chip(
+                fl!("settings-top-bar-fan-hide-zero"),
                 cfg.hide_when_zero,
-                "Hide pill when fan speed is 0 RPM",
+                fl!("settings-top-bar-fan-hide-zero-desc"),
                 {
                     let mut next = cfg.clone();
                     next.hide_when_zero = !cfg.hide_when_zero;
@@ -1717,11 +1854,16 @@ fn render_fan_sensor_editor<'a>(
             .width(Length::FillPortion(1)),
         )
         .push(
-            toggle_chip("2-Line", cfg.stacked_two_line, "Stack secondary reading", {
-                let mut next = cfg.clone();
-                next.stacked_two_line = !cfg.stacked_two_line;
-                SettingsMessage::UpdateItem(idx, TopBarItem::FanSensor(next))
-            })
+            toggle_chip(
+                fl!("settings-top-bar-toggle-two-line"),
+                cfg.stacked_two_line,
+                fl!("settings-top-bar-fan-stack-desc"),
+                {
+                    let mut next = cfg.clone();
+                    next.stacked_two_line = !cfg.stacked_two_line;
+                    SettingsMessage::UpdateItem(idx, TopBarItem::FanSensor(next))
+                },
+            )
             .width(Length::FillPortion(1)),
         );
 
@@ -1747,8 +1889,8 @@ fn render_fan_sensor_editor<'a>(
     );
 
     let label_row = render_optional_text_row(
-        "Label",
-        "Custom pill label (e.g. DIMM)",
+        fl!("settings-top-bar-field-label"),
+        fl!("settings-top-bar-fan-label-placeholder"),
         cfg.label.as_deref().unwrap_or(""),
         move |val| {
             let mut next = cfg.clone();
@@ -1776,34 +1918,49 @@ fn render_storage_editor<'a>(
         .spacing(4)
         .width(Length::Fill)
         .push(
-            toggle_chip("Icon", cfg.show_icon, "Toggle storage icon", {
-                let mut next = cfg.clone();
-                next.show_icon = !cfg.show_icon;
-                SettingsMessage::UpdateItem(idx, TopBarItem::Storage(next))
-            })
-            .width(Length::FillPortion(1)),
-        )
-        .push(
-            toggle_chip("Read", cfg.show_read, "Show disk read throughput", {
-                let mut next = cfg.clone();
-                next.show_read = !cfg.show_read;
-                SettingsMessage::UpdateItem(idx, TopBarItem::Storage(next))
-            })
-            .width(Length::FillPortion(1)),
-        )
-        .push(
-            toggle_chip("Write", cfg.show_write, "Show disk write throughput", {
-                let mut next = cfg.clone();
-                next.show_write = !cfg.show_write;
-                SettingsMessage::UpdateItem(idx, TopBarItem::Storage(next))
-            })
+            toggle_chip(
+                fl!("settings-top-bar-toggle-icon"),
+                cfg.show_icon,
+                fl!("settings-top-bar-storage-icon-desc"),
+                {
+                    let mut next = cfg.clone();
+                    next.show_icon = !cfg.show_icon;
+                    SettingsMessage::UpdateItem(idx, TopBarItem::Storage(next))
+                },
+            )
             .width(Length::FillPortion(1)),
         )
         .push(
             toggle_chip(
-                "Mount %",
+                fl!("settings-top-bar-storage-read"),
+                cfg.show_read,
+                fl!("settings-top-bar-storage-read-desc"),
+                {
+                    let mut next = cfg.clone();
+                    next.show_read = !cfg.show_read;
+                    SettingsMessage::UpdateItem(idx, TopBarItem::Storage(next))
+                },
+            )
+            .width(Length::FillPortion(1)),
+        )
+        .push(
+            toggle_chip(
+                fl!("settings-top-bar-storage-write"),
+                cfg.show_write,
+                fl!("settings-top-bar-storage-write-desc"),
+                {
+                    let mut next = cfg.clone();
+                    next.show_write = !cfg.show_write;
+                    SettingsMessage::UpdateItem(idx, TopBarItem::Storage(next))
+                },
+            )
+            .width(Length::FillPortion(1)),
+        )
+        .push(
+            toggle_chip(
+                fl!("settings-top-bar-storage-mount-pct"),
                 cfg.show_mount_usage,
-                "Show filesystem capacity %",
+                fl!("settings-top-bar-storage-mount-pct-desc"),
                 {
                     let mut next = cfg.clone();
                     next.show_mount_usage = !cfg.show_mount_usage;
@@ -1815,9 +1972,9 @@ fn render_storage_editor<'a>(
 
     let stack_row = widget::row::with_capacity(1).width(Length::Fill).push(
         toggle_chip(
-            "2-Line R/W Stack",
+            fl!("settings-top-bar-storage-stack"),
             cfg.stacked_two_line,
-            "Stack read and write rates vertically",
+            fl!("settings-top-bar-storage-stack-desc"),
             {
                 let mut next = cfg.clone();
                 next.stacked_two_line = !cfg.stacked_two_line;
@@ -1828,8 +1985,8 @@ fn render_storage_editor<'a>(
     );
 
     let mount_row = render_optional_text_row(
-        "Mount",
-        "Mount path (e.g. / or /home)",
+        fl!("settings-top-bar-storage-mount"),
+        fl!("settings-top-bar-storage-mount-placeholder"),
         cfg.mount_point.as_deref().unwrap_or(""),
         move |val| {
             let mut next = cfg.clone();
@@ -1840,8 +1997,8 @@ fn render_storage_editor<'a>(
     );
 
     let device_row = render_optional_text_row(
-        "Device",
-        "Disk filter (blank = all physical)",
+        fl!("settings-top-bar-storage-device"),
+        fl!("settings-top-bar-storage-device-placeholder"),
         cfg.device_filter.as_deref().unwrap_or(""),
         move |val| {
             let mut next = cfg.clone();
@@ -1863,9 +2020,9 @@ fn render_storage_editor<'a>(
     {
         let mut disk_chips = widget::row::with_capacity(4).spacing(4).width(Length::Fill);
         disk_chips = disk_chips.push(chip_button(
-            "All Disks",
+            fl!("settings-top-bar-storage-all-disks"),
             cfg.device_filter.is_none(),
-            "Aggregate all physical disks",
+            fl!("settings-top-bar-storage-all-disks-desc"),
             {
                 let mut next = cfg.clone();
                 next.device_filter = None;
@@ -1877,7 +2034,10 @@ fn render_storage_editor<'a>(
             disk_chips = disk_chips.push(chip_button(
                 truncate_chars(&name, 10),
                 cfg.device_filter.as_deref() == Some(name.as_str()),
-                format!("Filter storage pill to {name}"),
+                fl!(
+                    "settings-top-bar-storage-filter-disk-desc",
+                    disk = name.as_str()
+                ),
                 {
                     let mut next = cfg.clone();
                     next.device_filter = Some(name);
@@ -1915,8 +2075,8 @@ fn render_storage_editor<'a>(
     );
 
     let label_row = render_optional_text_row(
-        "Label",
-        "Optional prefix (e.g. SSD)",
+        fl!("settings-top-bar-field-label"),
+        fl!("settings-top-bar-storage-label-placeholder"),
         cfg.label.as_deref().unwrap_or(""),
         move |val| {
             let mut next = cfg.clone();
@@ -1945,9 +2105,9 @@ fn render_network_editor<'a>(
         .width(Length::Fill)
         .push(
             chip_button(
-                "↓/↑ 2-Line",
+                fl!("settings-top-bar-net-two-line"),
                 cfg.show_down && cfg.show_up && cfg.stacked_two_line,
-                "Show stacked 2-line download and upload rates",
+                fl!("settings-top-bar-net-two-line-desc"),
                 SettingsMessage::UpdateItem(
                     idx,
                     TopBarItem::Network(NetworkPillConfig {
@@ -1962,9 +2122,9 @@ fn render_network_editor<'a>(
         )
         .push(
             chip_button(
-                "Download Only",
+                fl!("settings-top-bar-net-down-only"),
                 cfg.show_down && !cfg.show_up,
-                "Show download (RX) rate only",
+                fl!("settings-top-bar-net-down-only-desc"),
                 SettingsMessage::UpdateItem(
                     idx,
                     TopBarItem::Network(NetworkPillConfig {
@@ -1979,9 +2139,9 @@ fn render_network_editor<'a>(
         )
         .push(
             chip_button(
-                "Upload Only",
+                fl!("settings-top-bar-net-up-only"),
                 !cfg.show_down && cfg.show_up,
-                "Show upload (TX) rate only",
+                fl!("settings-top-bar-net-up-only-desc"),
                 SettingsMessage::UpdateItem(
                     idx,
                     TopBarItem::Network(NetworkPillConfig {
@@ -1999,34 +2159,49 @@ fn render_network_editor<'a>(
         .spacing(4)
         .width(Length::Fill)
         .push(
-            toggle_chip("Icon", cfg.show_icon, "Toggle network icon", {
-                let mut next = cfg.clone();
-                next.show_icon = !cfg.show_icon;
-                SettingsMessage::UpdateItem(idx, TopBarItem::Network(next))
-            })
-            .width(Length::FillPortion(1)),
-        )
-        .push(
-            toggle_chip("Down ↓", cfg.show_down, "Show download rate", {
-                let mut next = cfg.clone();
-                next.show_down = !cfg.show_down;
-                SettingsMessage::UpdateItem(idx, TopBarItem::Network(next))
-            })
-            .width(Length::FillPortion(1)),
-        )
-        .push(
-            toggle_chip("Up ↑", cfg.show_up, "Show upload rate", {
-                let mut next = cfg.clone();
-                next.show_up = !cfg.show_up;
-                SettingsMessage::UpdateItem(idx, TopBarItem::Network(next))
-            })
+            toggle_chip(
+                fl!("settings-top-bar-toggle-icon"),
+                cfg.show_icon,
+                fl!("settings-top-bar-net-icon-desc"),
+                {
+                    let mut next = cfg.clone();
+                    next.show_icon = !cfg.show_icon;
+                    SettingsMessage::UpdateItem(idx, TopBarItem::Network(next))
+                },
+            )
             .width(Length::FillPortion(1)),
         )
         .push(
             toggle_chip(
-                "2-Line",
+                fl!("settings-top-bar-net-down"),
+                cfg.show_down,
+                fl!("settings-top-bar-net-down-desc"),
+                {
+                    let mut next = cfg.clone();
+                    next.show_down = !cfg.show_down;
+                    SettingsMessage::UpdateItem(idx, TopBarItem::Network(next))
+                },
+            )
+            .width(Length::FillPortion(1)),
+        )
+        .push(
+            toggle_chip(
+                fl!("settings-top-bar-net-up"),
+                cfg.show_up,
+                fl!("settings-top-bar-net-up-desc"),
+                {
+                    let mut next = cfg.clone();
+                    next.show_up = !cfg.show_up;
+                    SettingsMessage::UpdateItem(idx, TopBarItem::Network(next))
+                },
+            )
+            .width(Length::FillPortion(1)),
+        )
+        .push(
+            toggle_chip(
+                fl!("settings-top-bar-toggle-two-line"),
                 cfg.stacked_two_line,
-                "Stack ↓ and ↑ rates vertically",
+                fl!("settings-top-bar-net-stack-desc"),
                 {
                     let mut next = cfg.clone();
                     next.stacked_two_line = !cfg.stacked_two_line;
@@ -2038,9 +2213,9 @@ fn render_network_editor<'a>(
 
     let wifi_row = widget::row::with_capacity(1).width(Length::Fill).push(
         toggle_chip(
-            "Wi-Fi Signal %",
+            fl!("settings-top-bar-net-wifi"),
             cfg.show_wifi_signal,
-            "Show Wi-Fi signal percentage (enables Wi-Fi D-Bus polling)",
+            fl!("settings-top-bar-net-wifi-desc"),
             {
                 let mut next = cfg.clone();
                 next.show_wifi_signal = !cfg.show_wifi_signal;
@@ -2056,7 +2231,7 @@ fn render_network_editor<'a>(
         .align_y(Alignment::Center)
         .spacing(6)
         .width(Length::Fill)
-        .push(widget::text::caption("Auto-hide when idle").size(11.0))
+        .push(widget::text::caption(fl!("settings-top-bar-net-auto-hide")).size(11.0))
         .push(widget::space::horizontal().width(Length::Fill))
         .push(
             widget::toggler(auto_hide_enabled)
@@ -2075,7 +2250,7 @@ fn render_network_editor<'a>(
     let mut col = widget::column::with_capacity(11)
         .spacing(5)
         .width(Length::Fill)
-        .push(muted_caption("Direction layout:", secondary))
+        .push(muted_caption(fl!("settings-top-bar-net-layout"), secondary))
         .push(quick_row)
         .push(toggles1)
         .push(wifi_row)
@@ -2098,17 +2273,20 @@ fn render_network_editor<'a>(
                 .width(Length::Fill),
             )
             .push(
-                widget::text::caption(format!("< {clamped:.0} KB/s"))
-                    .size(10.5)
-                    .font(font::mono())
-                    .wrapping(Wrapping::None),
+                widget::text::caption(fl!(
+                    "settings-top-bar-net-auto-hide-threshold",
+                    kbs = format!("{clamped:.0}")
+                ))
+                .size(10.5)
+                .font(font::mono())
+                .wrapping(Wrapping::None),
             );
         col = col.push(slider_row);
     }
 
     let nic_row = render_optional_text_row(
-        "Interface",
-        "NIC filter (blank = physical aggregate)",
+        fl!("settings-top-bar-net-interface"),
+        fl!("settings-top-bar-net-interface-placeholder"),
         cfg.nic_filter.as_deref().unwrap_or(""),
         move |val| {
             let mut next = cfg.clone();
@@ -2131,9 +2309,9 @@ fn render_network_editor<'a>(
         if !phys.is_empty() {
             let mut nic_chips = widget::row::with_capacity(4).spacing(4).width(Length::Fill);
             nic_chips = nic_chips.push(chip_button(
-                "All Phys",
+                fl!("settings-top-bar-net-all-phys"),
                 cfg.nic_filter.is_none(),
-                "Aggregate all physical NICs",
+                fl!("settings-top-bar-net-all-phys-desc"),
                 {
                     let mut next = cfg.clone();
                     next.nic_filter = None;
@@ -2145,7 +2323,7 @@ fn render_network_editor<'a>(
                 nic_chips = nic_chips.push(chip_button(
                     truncate_chars(name, 10),
                     cfg.nic_filter.as_deref() == Some(name),
-                    format!("Pin NIC {name}"),
+                    fl!("settings-top-bar-net-pin-nic-desc", nic = name),
                     {
                         let mut next = cfg.clone();
                         next.nic_filter = Some(owned);
@@ -2184,8 +2362,8 @@ fn render_network_editor<'a>(
     );
 
     let label_row = render_optional_text_row(
-        "Label",
-        "Optional prefix (e.g. NET)",
+        fl!("settings-top-bar-field-label"),
+        fl!("settings-top-bar-net-label-placeholder"),
         cfg.label.as_deref().unwrap_or(""),
         move |val| {
             let mut next = cfg.clone();
@@ -2211,34 +2389,49 @@ fn render_battery_editor(
         .spacing(4)
         .width(Length::Fill)
         .push(
-            toggle_chip("Icon", cfg.show_icon, "Toggle battery icon", {
-                let mut next = cfg.clone();
-                next.show_icon = !cfg.show_icon;
-                SettingsMessage::UpdateItem(idx, TopBarItem::Battery(next))
-            })
-            .width(Length::FillPortion(1)),
-        )
-        .push(
-            toggle_chip("Percent %", cfg.show_percent, "Show charge percentage", {
-                let mut next = cfg.clone();
-                next.show_percent = !cfg.show_percent;
-                SettingsMessage::UpdateItem(idx, TopBarItem::Battery(next))
-            })
-            .width(Length::FillPortion(1)),
-        )
-        .push(
-            toggle_chip("Power W", cfg.show_watts, "Show charge/discharge watts", {
-                let mut next = cfg.clone();
-                next.show_watts = !cfg.show_watts;
-                SettingsMessage::UpdateItem(idx, TopBarItem::Battery(next))
-            })
+            toggle_chip(
+                fl!("settings-top-bar-toggle-icon"),
+                cfg.show_icon,
+                fl!("settings-top-bar-battery-icon-desc"),
+                {
+                    let mut next = cfg.clone();
+                    next.show_icon = !cfg.show_icon;
+                    SettingsMessage::UpdateItem(idx, TopBarItem::Battery(next))
+                },
+            )
             .width(Length::FillPortion(1)),
         )
         .push(
             toggle_chip(
-                "ETA",
+                fl!("settings-top-bar-toggle-percent"),
+                cfg.show_percent,
+                fl!("settings-top-bar-battery-percent-desc"),
+                {
+                    let mut next = cfg.clone();
+                    next.show_percent = !cfg.show_percent;
+                    SettingsMessage::UpdateItem(idx, TopBarItem::Battery(next))
+                },
+            )
+            .width(Length::FillPortion(1)),
+        )
+        .push(
+            toggle_chip(
+                fl!("settings-top-bar-toggle-power"),
+                cfg.show_watts,
+                fl!("settings-top-bar-battery-power-desc"),
+                {
+                    let mut next = cfg.clone();
+                    next.show_watts = !cfg.show_watts;
+                    SettingsMessage::UpdateItem(idx, TopBarItem::Battery(next))
+                },
+            )
+            .width(Length::FillPortion(1)),
+        )
+        .push(
+            toggle_chip(
+                fl!("settings-top-bar-battery-eta"),
                 cfg.show_time_remaining,
-                "Show time remaining to full/empty",
+                fl!("settings-top-bar-battery-eta-desc"),
                 {
                     let mut next = cfg.clone();
                     next.show_time_remaining = !cfg.show_time_remaining;
@@ -2253,9 +2446,9 @@ fn render_battery_editor(
         .width(Length::Fill)
         .push(
             toggle_chip(
-                "Hide Full on AC",
+                fl!("settings-top-bar-battery-hide-full"),
                 cfg.hide_when_full_on_ac,
-                "Hide battery pill when full and on AC",
+                fl!("settings-top-bar-battery-hide-full-desc"),
                 {
                     let mut next = cfg.clone();
                     next.hide_when_full_on_ac = !cfg.hide_when_full_on_ac;
@@ -2266,9 +2459,9 @@ fn render_battery_editor(
         )
         .push(
             toggle_chip(
-                "2-Line Stack",
+                fl!("settings-top-bar-toggle-two-line-stack"),
                 cfg.stacked_two_line,
-                "Stack secondary battery metric",
+                fl!("settings-top-bar-battery-stack-desc"),
                 {
                     let mut next = cfg.clone();
                     next.stacked_two_line = !cfg.stacked_two_line;
@@ -2300,8 +2493,8 @@ fn render_battery_editor(
     );
 
     let label_row = render_optional_text_row(
-        "Label",
-        "Optional prefix (e.g. BAT)",
+        fl!("settings-top-bar-field-label"),
+        fl!("settings-top-bar-battery-label-placeholder"),
         cfg.label.as_deref().unwrap_or(""),
         move |val| {
             let mut next = cfg.clone();
@@ -2332,27 +2525,27 @@ fn render_separator_editor<'a>(
         .width(Length::Fill)
         .push(
             chip_button(
-                "| Pipe",
+                fl!("settings-top-bar-sep-pipe"),
                 style == SeparatorStyle::Pipe,
-                "Render subtle vertical divider line",
+                fl!("settings-top-bar-sep-pipe-desc"),
                 SettingsMessage::UpdateItem(idx, TopBarItem::Separator(SeparatorStyle::Pipe)),
             )
             .width(Length::FillPortion(1)),
         )
         .push(
             chip_button(
-                "· Dot",
+                fl!("settings-top-bar-sep-dot"),
                 style == SeparatorStyle::Dot,
-                "Render subtle centered dot",
+                fl!("settings-top-bar-sep-dot-desc"),
                 SettingsMessage::UpdateItem(idx, TopBarItem::Separator(SeparatorStyle::Dot)),
             )
             .width(Length::FillPortion(1)),
         )
         .push(
             chip_button(
-                "Gap",
+                fl!("settings-top-bar-sep-gap"),
                 style == SeparatorStyle::Gap,
-                "Render transparent spacing gap",
+                fl!("settings-top-bar-sep-gap-desc"),
                 SettingsMessage::UpdateItem(idx, TopBarItem::Separator(SeparatorStyle::Gap)),
             )
             .width(Length::FillPortion(1)),
@@ -2361,7 +2554,7 @@ fn render_separator_editor<'a>(
     widget::column::with_capacity(2)
         .spacing(4)
         .width(Length::Fill)
-        .push(muted_caption("Separator style:", secondary))
+        .push(muted_caption(fl!("settings-top-bar-sep-style"), secondary))
         .push(row)
         .into()
 }
@@ -2383,27 +2576,27 @@ fn render_global_controls_card<'a>(
         .width(Length::Fill)
         .push(
             chip_button(
-                "Unified",
+                fl!("settings-top-bar-container-unified"),
                 top_bar.container_style == PillContainerStyle::Unified,
-                "Single shared capsule behind all top-bar items",
+                fl!("settings-top-bar-container-unified-desc"),
                 SettingsMessage::SetContainerStyle(PillContainerStyle::Unified),
             )
             .width(Length::FillPortion(1)),
         )
         .push(
             chip_button(
-                "Individual",
+                fl!("settings-top-bar-container-individual"),
                 top_bar.container_style == PillContainerStyle::Individual,
-                "Separate capsule around each top-bar pill",
+                fl!("settings-top-bar-container-individual-desc"),
                 SettingsMessage::SetContainerStyle(PillContainerStyle::Individual),
             )
             .width(Length::FillPortion(1)),
         )
         .push(
             chip_button(
-                "Borderless",
+                fl!("settings-top-bar-container-borderless"),
                 top_bar.container_style == PillContainerStyle::Borderless,
-                "Transparent readouts directly on the COSMIC panel",
+                fl!("settings-top-bar-container-borderless-desc"),
                 SettingsMessage::SetContainerStyle(PillContainerStyle::Borderless),
             )
             .width(Length::FillPortion(1)),
@@ -2418,13 +2611,16 @@ fn render_global_controls_card<'a>(
             widget::row::with_capacity(3)
                 .align_y(Alignment::Center)
                 .width(Length::Fill)
-                .push(widget::text::caption("Corner Radius").size(11.0))
+                .push(widget::text::caption(fl!("settings-top-bar-corner-radius")).size(11.0))
                 .push(widget::space::horizontal().width(Length::Fill))
                 .push(
-                    widget::text::caption(format!("{radius_val:.0} px"))
-                        .size(11.0)
-                        .font(font::mono())
-                        .wrapping(Wrapping::None),
+                    widget::text::caption(fl!(
+                        "settings-top-bar-px",
+                        value = format!("{radius_val:.0}")
+                    ))
+                    .size(11.0)
+                    .font(font::mono())
+                    .wrapping(Wrapping::None),
                 ),
         )
         .push(
@@ -2446,10 +2642,10 @@ fn render_global_controls_card<'a>(
             widget::row::with_capacity(3)
                 .align_y(Alignment::Center)
                 .width(Length::Fill)
-                .push(widget::text::caption("Inner Pill Padding").size(11.0))
+                .push(widget::text::caption(fl!("settings-top-bar-pill-padding")).size(11.0))
                 .push(widget::space::horizontal().width(Length::Fill))
                 .push(
-                    widget::text::caption(format!("{pad_val} px"))
+                    widget::text::caption(fl!("settings-top-bar-px", value = pad_val))
                         .size(11.0)
                         .font(font::mono())
                         .wrapping(Wrapping::None),
@@ -2470,27 +2666,27 @@ fn render_global_controls_card<'a>(
         .width(Length::Fill)
         .push(
             chip_button(
-                "Small (0.88×)",
+                fl!("settings-top-bar-font-compact"),
                 top_bar.font_scale == FontScale::Compact,
-                "Compact top-bar typography",
+                fl!("settings-top-bar-font-compact-desc"),
                 SettingsMessage::SetFontScale(FontScale::Compact),
             )
             .width(Length::FillPortion(1)),
         )
         .push(
             chip_button(
-                "Normal (1.0×)",
+                fl!("settings-top-bar-font-default"),
                 top_bar.font_scale == FontScale::Default,
-                "Default COSMIC panel typography",
+                fl!("settings-top-bar-font-default-desc"),
                 SettingsMessage::SetFontScale(FontScale::Default),
             )
             .width(Length::FillPortion(1)),
         )
         .push(
             chip_button(
-                "Large (1.15×)",
+                fl!("settings-top-bar-font-large"),
                 top_bar.font_scale == FontScale::Large,
-                "High-legibility enlarged typography",
+                fl!("settings-top-bar-font-large-desc"),
                 SettingsMessage::SetFontScale(FontScale::Large),
             )
             .width(Length::FillPortion(1)),
@@ -2506,27 +2702,27 @@ fn render_global_controls_card<'a>(
         .width(Length::Fill)
         .push(
             chip_button(
-                "Open Overview",
+                fl!("settings-top-bar-click-overview"),
                 !is_jump_to_tab,
-                "Clicking any panel pill opens the Overview Bento dashboard",
+                fl!("settings-top-bar-click-overview-desc"),
                 SettingsMessage::SetClickBehavior(ClickBehavior::OpenOverview),
             )
             .width(Length::FillPortion(1)),
         )
         .push(
             chip_button(
-                "Jump to Tab",
+                fl!("settings-top-bar-click-jump"),
                 is_jump_to_tab,
-                "Clicking a pill opens that module's dedicated telemetry tab",
+                fl!("settings-top-bar-click-jump-desc"),
                 SettingsMessage::SetClickBehavior(jump_target),
             )
             .width(Length::FillPortion(1)),
         );
 
     let click_hint = if is_jump_to_tab {
-        "Clicking a pill jumps straight to its matching tab (CPU, GPU, Memory, etc.)"
+        fl!("settings-top-bar-click-jump-hint")
     } else {
-        "Clicking any top-bar pill opens the unified Overview Bento dashboard"
+        fl!("settings-top-bar-click-overview-hint")
     };
 
     let body = widget::column::with_capacity(10)
@@ -2535,16 +2731,22 @@ fn render_global_controls_card<'a>(
         .push(bento_card_header(
             PulseIcon::Pulse,
             accent,
-            "Global Panel Controls",
+            fl!("settings-top-bar-global-title"),
             None,
         ))
-        .push(muted_caption("Container style:", secondary))
+        .push(muted_caption(
+            fl!("settings-top-bar-container-style"),
+            secondary,
+        ))
         .push(container_row)
         .push(radius_row)
         .push(padding_row)
-        .push(muted_caption("Font scale:", secondary))
+        .push(muted_caption(fl!("settings-top-bar-font-scale"), secondary))
         .push(font_row)
-        .push(muted_caption("Panel click behavior:", secondary))
+        .push(muted_caption(
+            fl!("settings-top-bar-click-behavior"),
+            secondary,
+        ))
         .push(click_row)
         .push(muted_caption(click_hint, secondary));
 
@@ -2564,18 +2766,22 @@ fn render_visual_picker<'a>(
     let mut col = widget::column::with_capacity(3)
         .spacing(4)
         .width(Length::Fill)
-        .push(muted_caption("Inline visual style:", secondary));
+        .push(muted_caption(
+            fl!("settings-top-bar-visual-style"),
+            secondary,
+        ));
 
     for chunk in options.chunks(3) {
         let mut row = widget::row::with_capacity(chunk.len())
             .spacing(4)
             .width(Length::Fill);
         for &vis in chunk {
+            let label = visual_short_label(vis);
             row = row.push(
                 chip_button(
-                    visual_short_label(vis),
+                    label.clone(),
                     current == vis,
-                    format!("Set inline visual to {}", visual_short_label(vis)),
+                    fl!("settings-top-bar-visual-set-desc", style = label),
                     on_pick(vis),
                 )
                 .width(Length::FillPortion(1)),
@@ -2596,13 +2802,13 @@ fn render_decimal_picker<'a>(
         .align_y(Alignment::Center)
         .spacing(4)
         .width(Length::Fill)
-        .push(muted_caption("Decimals:", secondary));
+        .push(muted_caption(fl!("settings-top-bar-decimals"), secondary));
 
     for dp in 0..=2_u8 {
         row = row.push(chip_button(
             format!("{dp}"),
             clamped == dp,
-            format!("Display {dp} decimal places"),
+            fl!("settings-top-bar-decimals-desc", count = dp),
             on_pick(dp),
         ));
     }
@@ -2610,14 +2816,15 @@ fn render_decimal_picker<'a>(
 }
 
 fn render_optional_text_row<'a>(
-    field_label: &'static str,
-    placeholder: &'static str,
+    field_label: impl Into<String>,
+    placeholder: impl Into<String>,
     value: &'a str,
     on_input: impl Fn(String) -> SettingsMessage + 'a,
     secondary: Rgba8,
 ) -> Element<'a, SettingsMessage> {
+    let label_text = field_label.into();
     let clear_msg = (!value.is_empty()).then(|| on_input(String::new()));
-    let input = widget::inline_input(placeholder, value)
+    let input = widget::inline_input(placeholder.into(), value)
         .on_input(on_input)
         .size(11.0)
         .padding([3, 6])
@@ -2627,14 +2834,17 @@ fn render_optional_text_row<'a>(
         .align_y(Alignment::Center)
         .spacing(6)
         .width(Length::Fill)
-        .push(muted_caption(format!("{field_label}:"), secondary))
+        .push(muted_caption(
+            fl!("settings-top-bar-field-prefix", label = label_text.clone()),
+            secondary,
+        ))
         .push(input);
 
     if let Some(msg) = clear_msg {
         row = row.push(chip_button(
-            "Clear",
+            fl!("settings-top-bar-clear"),
             false,
-            format!("Clear {field_label}"),
+            fl!("settings-top-bar-clear-field-desc", label = label_text),
             msg,
         ));
     }
@@ -2684,7 +2894,7 @@ fn small_icon_button<'a>(
     glyph: &'static str,
     enabled: bool,
     danger: bool,
-    a11y_desc: &'static str,
+    a11y_desc: impl Into<String>,
     on_press: SettingsMessage,
 ) -> Element<'a, SettingsMessage> {
     let mut btn = widget::button::custom(
@@ -2694,7 +2904,7 @@ fn small_icon_button<'a>(
             .wrapping(Wrapping::None),
     )
     .name(glyph)
-    .description(a11y_desc)
+    .description(a11y_desc.into())
     .padding(Padding::from([3, 6]))
     .class(small_action_button_class(danger));
 

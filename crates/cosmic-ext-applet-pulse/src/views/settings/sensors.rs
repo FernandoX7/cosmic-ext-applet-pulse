@@ -15,6 +15,7 @@ use pulse_telemetry::{
 };
 
 use super::{SettingsContext, SettingsMessage};
+use crate::fl;
 use crate::format::fmt_temp;
 use crate::icons::PulseIcon;
 use crate::views::tabs::{is_sensor_pinned, truncate_ellipsis};
@@ -66,8 +67,9 @@ struct ChipSettingsGroup {
 struct NicSettingsItem {
     name: String,
     display_name: String,
-    category_tag: &'static str,
-    link_label: &'static str,
+    category_tag: String,
+    link_label: String,
+    link_up: bool,
     hidden: bool,
     present_in_snapshot: bool,
 }
@@ -120,7 +122,7 @@ fn build_sensors_settings_model(ctx: &SettingsContext<'_>) -> SensorsSettingsMod
     let critical = resolve_swatch(&resolver, ctx.config, PresetSwatch::Critical);
     let ok = resolve_swatch(&resolver, ctx.config, PresetSwatch::Ok);
 
-    let query = ctx.state.sensor_search.trim().to_ascii_lowercase();
+    let query = ctx.state.sensor_search.trim().to_lowercase();
     let (total_hwmon_sensors, matching_hwmon_sensors, seen_keys, chips) =
         build_hwmon_groups(ctx.snapshot, ctx.config, &query);
     let offline_configured_keys = collect_offline_sensor_keys(ctx.config, &seen_keys, &query);
@@ -272,6 +274,7 @@ fn build_nic_items(
                 name: nic.name.clone(),
                 category_tag: nic_category_label(nic),
                 link_label: link_state_label(nic.link_state),
+                link_up: nic.link_state == LinkState::Up,
                 hidden: config.is_nic_hidden(&nic.name),
                 present_in_snapshot: true,
             });
@@ -282,14 +285,15 @@ fn build_nic_items(
         if seen.contains(hidden_name) {
             continue;
         }
-        if !query.is_empty() && !hidden_name.to_ascii_lowercase().contains(query) {
+        if !query.is_empty() && !hidden_name.to_lowercase().contains(query) {
             continue;
         }
         items.push(NicSettingsItem {
             display_name: truncate_ellipsis(hidden_name, MAX_NIC_NAME_CHARS),
             name: hidden_name.clone(),
-            category_tag: "Saved",
-            link_label: "Offline",
+            category_tag: fl!("settings-sensors-nic-cat-saved"),
+            link_label: fl!("settings-sensors-link-offline"),
+            link_up: false,
             hidden: true,
             present_in_snapshot: false,
         });
@@ -324,32 +328,30 @@ fn matches_sensor_query(
 }
 
 fn matches_nic_query(nic: &NetworkInterfaceSnapshot, query_lower: &str) -> bool {
-    nic.name.to_ascii_lowercase().contains(query_lower)
+    nic.name.to_lowercase().contains(query_lower)
         || nic
             .driver
             .as_deref()
-            .is_some_and(|d| d.to_ascii_lowercase().contains(query_lower))
-        || nic_category_label(nic)
-            .to_ascii_lowercase()
-            .contains(query_lower)
+            .is_some_and(|d| d.to_lowercase().contains(query_lower))
+        || nic_category_label(nic).to_lowercase().contains(query_lower)
 }
 
-const fn nic_category_label(nic: &NetworkInterfaceSnapshot) -> &'static str {
+fn nic_category_label(nic: &NetworkInterfaceSnapshot) -> String {
     if nic.is_vpn || matches!(nic.kind, InterfaceKind::Vpn) {
-        "VPN"
+        fl!("settings-sensors-nic-cat-vpn")
     } else if nic.is_virtual {
-        "Virtual"
+        fl!("settings-sensors-nic-cat-virtual")
     } else {
-        "Physical"
+        fl!("settings-sensors-nic-cat-physical")
     }
 }
 
-const fn link_state_label(state: LinkState) -> &'static str {
+fn link_state_label(state: LinkState) -> String {
     match state {
-        LinkState::Up => "Up",
-        LinkState::Down => "Down",
-        LinkState::Dormant => "Dormant",
-        LinkState::Unknown => "Unknown",
+        LinkState::Up => fl!("settings-sensors-link-up"),
+        LinkState::Down => fl!("settings-sensors-link-down"),
+        LinkState::Dormant => fl!("settings-sensors-link-dormant"),
+        LinkState::Unknown => fl!("common-unknown"),
     }
 }
 
@@ -376,7 +378,7 @@ fn format_chip_title(chip: &HwmonChip) -> String {
 
 fn format_hwmon_reading(sensor: &HwmonSensor, temp_unit: TempUnit) -> String {
     if sensor.fault {
-        return String::from("Fault");
+        return fl!("settings-sensors-fault");
     }
     if !sensor.value.is_finite() {
         return String::from("--");
@@ -386,12 +388,24 @@ fn format_hwmon_reading(sensor: &HwmonSensor, temp_unit: TempUnit) -> String {
         SensorKind::Fan => {
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
             let rpm = sensor.value.max(0.0).round() as u32;
-            format!("{rpm} RPM")
+            fl!("settings-sensors-val-rpm", value = rpm)
         }
-        SensorKind::Voltage => format!("{:.2} V", sensor.value),
-        SensorKind::Current => format!("{:.2} A", sensor.value),
-        SensorKind::Power => format!("{:.1} W", sensor.value),
-        SensorKind::Pwm => format!("{:.0}%", sensor.value.clamp(0.0, 100.0)),
+        SensorKind::Voltage => fl!(
+            "settings-sensors-val-volts",
+            value = format!("{:.2}", sensor.value)
+        ),
+        SensorKind::Current => fl!(
+            "settings-sensors-val-amps",
+            value = format!("{:.2}", sensor.value)
+        ),
+        SensorKind::Power => fl!(
+            "settings-sensors-val-watts",
+            value = format!("{:.1}", sensor.value)
+        ),
+        SensorKind::Pwm => fl!(
+            "settings-sensors-val-percent",
+            value = format!("{:.0}", sensor.value.clamp(0.0, 100.0))
+        ),
     }
 }
 
@@ -417,10 +431,13 @@ fn render_search_bar<'a>(
     ctx: &SettingsContext<'a>,
     model: &SensorsSettingsModel,
 ) -> Element<'a, SettingsMessage> {
-    let input = widget::text_input("Filter sensors or NICs…", &ctx.state.sensor_search)
-        .on_input(SettingsMessage::SetSensorSearch)
-        .size(12.0)
-        .width(Length::Fill);
+    let input = widget::text_input(
+        fl!("settings-sensors-search-placeholder"),
+        &ctx.state.sensor_search,
+    )
+    .on_input(SettingsMessage::SetSensorSearch)
+    .size(12.0)
+    .width(Length::Fill);
 
     let mut row = widget::row::with_capacity(2)
         .align_y(Alignment::Center)
@@ -430,9 +447,9 @@ fn render_search_bar<'a>(
 
     if !ctx.state.sensor_search.is_empty() {
         row = row.push(pill_button(
-            "Clear",
+            fl!("settings-sensors-clear"),
             false,
-            "Clear sensor search filter",
+            fl!("settings-sensors-clear-search-desc"),
             SettingsMessage::SetSensorSearch(String::new()),
         ));
     }
@@ -444,11 +461,11 @@ fn render_search_bar<'a>(
 
     if !model.query.is_empty() {
         content = content.push(muted_caption(
-            format!(
-                "Showing {} of {} hwmon sensor(s) · {} NIC(s)",
-                model.matching_hwmon_sensors,
-                model.total_hwmon_sensors,
-                model.nics.len()
+            fl!(
+                "settings-sensors-search-summary",
+                matching = model.matching_hwmon_sensors,
+                total = model.total_hwmon_sensors,
+                nics = model.nics.len()
             ),
             model.secondary_text,
         ));
@@ -464,7 +481,7 @@ fn render_hardware_probes_card<'a>(
     let header = card_header(
         PulseIcon::Gpu,
         model.accent,
-        "Hardware & GPU Telemetry",
+        fl!("settings-sensors-probes-title"),
         None,
     );
 
@@ -477,13 +494,13 @@ fn render_hardware_probes_card<'a>(
                 .spacing(2)
                 .width(Length::Fill)
                 .push(
-                    widget::text::caption("NVIDIA RTD3 D3cold Sleep Guard")
+                    widget::text::caption(fl!("settings-sensors-rtd3-title"))
                         .size(12.0)
                         .font(font::semibold())
                         .class(theme::Text::Color(rgba8_to_color(model.primary_text))),
                 )
                 .push(muted_caption(
-                    "Checks PCI runtime_status before NVML calls and throttles idle awake checks to 15 s after 3× 0% samples.",
+                    fl!("settings-sensors-rtd3-desc"),
                     model.secondary_text,
                 )),
         )
@@ -494,9 +511,9 @@ fn render_hardware_probes_card<'a>(
         );
 
     let fdinfo_desc = if ctx.in_flatpak {
-        "Opt-in same-UID /proc/<pid>/fdinfo engine profiling while the GPU tab is open."
+        fl!("settings-sensors-fdinfo-desc-flatpak")
     } else {
-        "Opt-in same-UID /proc/<pid>/fdinfo Intel/DRM engine breakdown (active only while GPU tab is open; Flatpak sandboxes isolate host PIDs)."
+        fl!("settings-sensors-fdinfo-desc-native")
     };
 
     let fdinfo_row = widget::row::with_capacity(2)
@@ -508,7 +525,7 @@ fn render_hardware_probes_card<'a>(
                 .spacing(2)
                 .width(Length::Fill)
                 .push(
-                    widget::text::caption("GPU fdinfo Engine Breakdown")
+                    widget::text::caption(fl!("settings-sensors-fdinfo-title"))
                         .size(12.0)
                         .font(font::semibold())
                         .class(theme::Text::Color(rgba8_to_color(model.primary_text))),
@@ -533,11 +550,9 @@ fn render_hardware_probes_card<'a>(
         let warn_rgba = model.warn;
         col = col.push(
             widget::container(
-                widget::text::caption(
-                    "Flatpak sandbox detected: host PID namespaces are isolated, so fdinfo only inspects processes inside this sandbox.",
-                )
-                .size(10.5)
-                .class(theme::Text::Color(rgba8_to_color(warn_rgba))),
+                widget::text::caption(fl!("settings-sensors-flatpak-fdinfo-warning"))
+                    .size(10.5)
+                    .class(theme::Text::Color(rgba8_to_color(warn_rgba))),
             )
             .padding(Padding::from([5, 7]))
             .width(Length::Fill)
@@ -564,16 +579,14 @@ fn render_rapl_info_card<'a>(model: &SensorsSettingsModel) -> Element<'a, Settin
     let header = card_header(
         PulseIcon::Thermal,
         model.secondary_text,
-        "Intel RAPL Package Watts (Optional)",
-        Some(status_badge("Read-Only Note", model.secondary_text)),
+        fl!("settings-sensors-rapl-title"),
+        Some(status_badge(
+            fl!("settings-sensors-rapl-badge"),
+            model.secondary_text,
+        )),
     );
 
-    let note = muted_caption(
-        "Linux restricts /sys/class/powercap/intel-rapl:*/energy_uj to root (CVE-2020-8694). \
-         Pulse never asks for root or Polkit. If you want unprivileged RAPL package power, \
-         you can optionally add a user-managed udev rule in /etc/udev/rules.d/99-rapl-read.rules:",
-        model.secondary_text,
-    );
+    let note = muted_caption(fl!("settings-sensors-rapl-note"), model.secondary_text);
 
     let snippet = widget::container(
         widget::text::caption(RAPL_UDEV_SNIPPET)
@@ -617,9 +630,9 @@ fn render_nic_visibility_card<'a>(
     let header = card_header(
         PulseIcon::Network,
         model.accent,
-        "Network Interfaces",
+        fl!("settings-sensors-nics-title"),
         Some(status_badge(
-            format!("{} detected", model.total_nics),
+            fl!("settings-sensors-nics-detected", count = model.total_nics),
             model.secondary_text,
         )),
     );
@@ -629,7 +642,7 @@ fn render_nic_visibility_card<'a>(
         .spacing(8)
         .width(Length::Fill)
         .push(
-            widget::text::caption("Show Virtual & Container NICs (lo, docker, veth)")
+            widget::text::caption(fl!("settings-sensors-show-virtual-nics"))
                 .size(11.5)
                 .width(Length::Fill)
                 .class(theme::Text::Color(rgba8_to_color(model.primary_text))),
@@ -645,7 +658,7 @@ fn render_nic_visibility_card<'a>(
         .spacing(8)
         .width(Length::Fill)
         .push(
-            widget::text::caption("Show VPN Tunnels (WireGuard, Tailscale, tun)")
+            widget::text::caption(fl!("settings-sensors-show-vpn-nics"))
                 .size(11.5)
                 .width(Length::Fill)
                 .class(theme::Text::Color(rgba8_to_color(model.primary_text))),
@@ -670,12 +683,12 @@ fn render_nic_visibility_card<'a>(
         }
     } else if ctx.snapshot.is_none() {
         col = col.push(muted_caption(
-            "Waiting for initial telemetry snapshot to list interfaces…",
+            fl!("settings-sensors-nics-waiting"),
             model.secondary_text,
         ));
     } else if !model.query.is_empty() {
         col = col.push(muted_caption(
-            "No network interfaces match the current filter.",
+            fl!("settings-sensors-nics-no-match"),
             model.secondary_text,
         ));
     }
@@ -687,16 +700,20 @@ fn render_nic_row<'a>(
     nic: &NicSettingsItem,
     model: &SensorsSettingsModel,
 ) -> Element<'a, SettingsMessage> {
-    let link_color = if nic.link_label == "Up" {
+    let link_color = if nic.link_up {
         model.ok
     } else {
         model.secondary_text
     };
-    let toggle_label = if nic.hidden { "Hidden" } else { "Visible" };
-    let toggle_desc = if nic.hidden {
-        format!("Show {} in Network diagnostics", nic.name)
+    let toggle_label = if nic.hidden {
+        fl!("settings-sensors-hidden")
     } else {
-        format!("Hide {} from Network diagnostics", nic.name)
+        fl!("settings-sensors-visible")
+    };
+    let toggle_desc = if nic.hidden {
+        fl!("settings-sensors-nic-show-desc", nic = nic.name.as_str())
+    } else {
+        fl!("settings-sensors-nic-hide-desc", nic = nic.name.as_str())
     };
 
     widget::row::with_capacity(5)
@@ -714,8 +731,8 @@ fn render_nic_row<'a>(
                     model.primary_text
                 }))),
         )
-        .push(status_badge(nic.category_tag, model.secondary_text))
-        .push(status_badge(nic.link_label, link_color))
+        .push(status_badge(nic.category_tag.clone(), model.secondary_text))
+        .push(status_badge(nic.link_label.clone(), link_color))
         .push(widget::space::horizontal().width(Length::Fill))
         .push(pill_button(
             toggle_label,
@@ -741,11 +758,11 @@ fn render_hwmon_section<'a>(
             .push(card_header(
                 PulseIcon::Fan,
                 model.accent,
-                "Hardware Sensors (hwmon)",
+                fl!("settings-sensors-hwmon-title"),
                 None,
             ))
             .push(muted_caption(
-                "Sampling hwmon sensor tree… Sensors will appear here shortly.",
+                fl!("settings-sensors-hwmon-sampling"),
                 model.secondary_text,
             ));
         return bento_card(empty).into();
@@ -753,9 +770,9 @@ fn render_hwmon_section<'a>(
 
     if model.chips.is_empty() && model.offline_configured_keys.is_empty() {
         let msg = if model.total_hwmon_sensors == 0 {
-            "No hwmon sensor channels were detected on this host."
+            fl!("settings-sensors-hwmon-empty")
         } else {
-            "No hwmon sensors match the current search filter."
+            fl!("settings-sensors-hwmon-no-match")
         };
         let empty = widget::column::with_capacity(2)
             .spacing(6)
@@ -763,7 +780,7 @@ fn render_hwmon_section<'a>(
             .push(card_header(
                 PulseIcon::Fan,
                 model.accent,
-                "Hardware Sensors (hwmon)",
+                fl!("settings-sensors-hwmon-title"),
                 None,
             ))
             .push(muted_caption(msg, model.secondary_text));
@@ -786,7 +803,10 @@ fn render_chip_card<'a>(
     chip: &ChipSettingsGroup,
     model: &SensorsSettingsModel,
 ) -> Element<'a, SettingsMessage> {
-    let count_badge = status_badge(format!("{} ch", chip.sensors.len()), model.secondary_text);
+    let count_badge = status_badge(
+        fl!("settings-sensors-channel-count", count = chip.sensors.len()),
+        model.secondary_text,
+    );
     let header = card_header(
         PulseIcon::Fan,
         model.accent,
@@ -840,10 +860,13 @@ fn render_sensor_row<'a>(
         );
 
     if sensor.custom_alias.is_some() {
-        top_row = top_row.push(status_badge("Aliased", model.accent));
+        top_row = top_row.push(status_badge(
+            fl!("settings-sensors-badge-aliased"),
+            model.accent,
+        ));
     }
     if sensor.fault {
-        top_row = top_row.push(status_badge("Fault", model.critical));
+        top_row = top_row.push(status_badge(fl!("settings-sensors-fault"), model.critical));
     }
 
     top_row = top_row
@@ -886,22 +909,22 @@ fn render_sensor_row<'a>(
             .spacing(4)
             .width(Length::Fill)
             .push(
-                widget::text_input("Custom alias…", draft)
+                widget::text_input(fl!("settings-sensors-alias-placeholder"), draft)
                     .on_input(SettingsMessage::UpdateSensorAliasDraft)
                     .on_submit(|_| SettingsMessage::CommitSensorAlias)
                     .size(11.5)
                     .width(Length::Fill),
             )
             .push(pill_button(
-                "Save",
+                fl!("common-save"),
                 true,
-                "Save custom sensor alias",
+                fl!("settings-sensors-alias-save-desc"),
                 SettingsMessage::CommitSensorAlias,
             ))
             .push(pill_button(
-                "Clear",
+                fl!("settings-sensors-clear"),
                 false,
-                "Reset sensor alias to hardware label",
+                fl!("settings-sensors-alias-clear-desc"),
                 SettingsMessage::ClearSensorAlias(sensor.canonical_key.clone()),
             ));
         col = col.push(editor_row);
@@ -916,40 +939,62 @@ fn render_sensor_actions<'a>(sensor: &SensorSettingsItem) -> Element<'a, Setting
     let initial_draft = sensor.custom_alias.clone().unwrap_or_default();
     let mut actions: Vec<Element<'a, SettingsMessage>> = Vec::with_capacity(4);
     actions.push(pill_button(
-        "Alias",
+        fl!("settings-sensors-action-alias"),
         sensor.custom_alias.is_some(),
-        format!("Rename {}", sensor.resolved_label),
+        fl!(
+            "settings-sensors-action-alias-desc",
+            sensor = sensor.resolved_label.as_str()
+        ),
         SettingsMessage::BeginEditSensorAlias(sensor.canonical_key.clone(), initial_draft),
     ));
     if sensor.custom_alias.is_some() {
         actions.push(pill_button(
-            "Reset",
+            fl!("common-reset"),
             false,
-            format!("Clear custom alias for {}", sensor.raw_label),
+            fl!(
+                "settings-sensors-action-reset-alias-desc",
+                sensor = sensor.raw_label.as_str()
+            ),
             SettingsMessage::ClearSensorAlias(sensor.canonical_key.clone()),
         ));
     }
     actions.push(pill_button(
-        if sensor.hidden { "Show" } else { "Hide" },
+        if sensor.hidden {
+            fl!("settings-sensors-action-show")
+        } else {
+            fl!("settings-sensors-action-hide")
+        },
         sensor.hidden,
         if sensor.hidden {
-            format!("Unhide {} in Sensors tab", sensor.resolved_label)
+            fl!(
+                "settings-sensors-action-show-desc",
+                sensor = sensor.resolved_label.as_str()
+            )
         } else {
-            format!("Hide {} from Sensors tab", sensor.resolved_label)
+            fl!(
+                "settings-sensors-action-hide-desc",
+                sensor = sensor.resolved_label.as_str()
+            )
         },
         SettingsMessage::ToggleSensorHidden(sensor.canonical_key.clone()),
     ));
     actions.push(pill_button(
         if sensor.pinned {
-            "Pinned"
+            fl!("settings-sensors-action-pinned")
         } else {
-            "Pin to Top Bar"
+            fl!("settings-sensors-action-pin")
         },
         sensor.pinned,
         if sensor.pinned {
-            format!("Unpin {} from COSMIC top bar", sensor.resolved_label)
+            fl!(
+                "settings-sensors-action-unpin-desc",
+                sensor = sensor.resolved_label.as_str()
+            )
         } else {
-            format!("Pin {} to COSMIC top bar", sensor.resolved_label)
+            fl!(
+                "settings-sensors-action-pin-desc",
+                sensor = sensor.resolved_label.as_str()
+            )
         },
         SettingsMessage::TogglePinSensor {
             sensor_key: sensor.canonical_key.clone(),
@@ -971,7 +1016,7 @@ fn render_offline_configured_card<'a>(
     let header = card_header(
         PulseIcon::Thermal,
         model.secondary_text,
-        "Saved Offline Sensors",
+        fl!("settings-sensors-offline-title"),
         Some(status_badge(
             format!("{}", model.offline_configured_keys.len()),
             model.secondary_text,
@@ -1005,17 +1050,23 @@ fn render_offline_configured_card<'a>(
 
         if alias.is_some_and(|a| !a.is_empty()) {
             row = row.push(pill_button(
-                "Reset Alias",
+                fl!("settings-sensors-action-reset-alias"),
                 false,
-                format!("Clear alias for {key}"),
+                fl!(
+                    "settings-sensors-action-reset-alias-desc",
+                    sensor = key.as_str()
+                ),
                 SettingsMessage::ClearSensorAlias(key.clone()),
             ));
         }
         if hidden {
             row = row.push(pill_button(
-                "Unhide",
+                fl!("settings-sensors-action-unhide"),
                 true,
-                format!("Unhide {key}"),
+                fl!(
+                    "settings-sensors-action-unhide-key-desc",
+                    sensor = key.as_str()
+                ),
                 SettingsMessage::ToggleSensorHidden(key.clone()),
             ));
         }

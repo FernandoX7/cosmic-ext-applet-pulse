@@ -20,7 +20,9 @@ use pulse_config::{
 };
 
 use super::{SettingsContext, SettingsMessage};
+use crate::fl;
 use crate::icons::PulseIcon;
+use crate::localize::palette_display_name;
 use crate::widgets::color_studio::{
     self, ColorElement, ColorTarget, color_dot, compact_action_button, count_override_fields,
     module_display_name, module_icon, read_graph_fill_alpha, read_target_override_spec,
@@ -77,8 +79,11 @@ fn render_palette_gallery<'a>(
     let header = bento_card_header(
         PulseIcon::Pulse,
         accent_color,
-        "Color Palette",
-        Some(status_badge(active_palette.display_name(), accent_color)),
+        fl!("settings-colors-palette-title"),
+        Some(status_badge(
+            palette_display_name(active_palette),
+            accent_color,
+        )),
     );
 
     let mut col = widget::column::with_capacity(8)
@@ -126,7 +131,8 @@ fn render_palette_chip<'a>(
         dot_row = dot_row.push(color_dot(dot, 9.0));
     }
 
-    let name_text = widget::text::caption(palette.display_name())
+    let palette_name = palette_display_name(palette);
+    let name_text = widget::text::caption(palette_name.clone())
         .size(11.0)
         .font(if selected {
             font::semibold()
@@ -137,9 +143,9 @@ fn render_palette_chip<'a>(
 
     let body: Element<'a, SettingsMessage> = if featured_full_width {
         let live_tag = widget::text::caption(if panel_ctx.is_dark {
-            "Live Dark Sync"
+            fl!("settings-colors-live-dark-sync")
         } else {
-            "Live Light Sync"
+            fl!("settings-colors-live-light-sync")
         })
         .size(10.0)
         .wrapping(Wrapping::None)
@@ -162,10 +168,14 @@ fn render_palette_chip<'a>(
             .push(dot_row)
             .push(widget::space::horizontal().width(Length::Fill))
             .push(
-                widget::text::caption(if selected { "Active" } else { "" })
-                    .size(9.5)
-                    .wrapping(Wrapping::None)
-                    .class(theme::Text::Color(rgba8_to_color(secondary_color))),
+                widget::text::caption(if selected {
+                    fl!("common-active")
+                } else {
+                    String::new()
+                })
+                .size(9.5)
+                .wrapping(Wrapping::None)
+                .class(theme::Text::Color(rgba8_to_color(secondary_color))),
             );
 
         widget::column::with_capacity(2)
@@ -177,8 +187,11 @@ fn render_palette_chip<'a>(
     };
 
     widget::button::custom(body)
-        .name(palette.display_name())
-        .description(format!("Apply {} color palette", palette.display_name()))
+        .name(palette_name.clone())
+        .description(fl!(
+            "settings-colors-palette-apply-desc",
+            palette = palette_name
+        ))
         .selected(selected)
         .width(if featured_full_width {
             Length::Fill
@@ -206,54 +219,14 @@ fn render_contrast_controls<'a>(
         || !ctx.config.theme.module_overrides.is_empty();
 
     let toggle = widget::toggler(guard_enabled)
-        .label(String::from("Auto-adjust for Light/Dark readability"))
+        .label(fl!("settings-colors-contrast-auto-adjust"))
         .on_toggle(SettingsMessage::ToggleContrastGuard)
         .width(Length::Fill)
         .text_size(11.5)
         .size(20.0)
         .spacing(8);
 
-    #[allow(clippy::cast_possible_truncation)]
-    let presets = [
-        ("3.0 AA+", WCAG_LARGE_AA as f32),
-        ("4.5 AA", WCAG_AA as f32),
-        ("7.0 AAA", WCAG_AAA as f32),
-    ];
-
-    let mut preset_row = widget::row::with_capacity(5)
-        .align_y(Alignment::Center)
-        .spacing(4)
-        .width(Length::Fill)
-        .push(
-            widget::text::caption(format!("Min Contrast {min_ratio:.1}:1"))
-                .size(11.0)
-                .font(font::mono())
-                .wrapping(Wrapping::None)
-                .class(theme::Text::Color(rgba8_to_color(secondary_color))),
-        )
-        .push(widget::space::horizontal().width(Length::Fill));
-
-    for (label, target) in presets {
-        let active = (min_ratio - target).abs() < 0.15;
-        preset_row = preset_row.push(
-            widget::button::custom(
-                widget::text::caption(label)
-                    .size(10.0)
-                    .font(if active {
-                        font::semibold()
-                    } else {
-                        font::default()
-                    })
-                    .wrapping(Wrapping::None),
-            )
-            .name(label)
-            .description(format!("Set minimum WCAG contrast target to {target:.1}:1"))
-            .selected(active)
-            .padding(Padding::from([3, 6]))
-            .on_press(SettingsMessage::SetMinContrastRatio(target))
-            .class(studio_pill_button_class(active)),
-        );
-    }
+    let preset_row = render_contrast_preset_row(min_ratio, secondary_color);
 
     let slider = widget::slider(
         1.0..=10.0,
@@ -264,8 +237,8 @@ fn render_contrast_controls<'a>(
     .height(16.0)
     .handle_height(14.0)
     .handle_width(14.0)
-    .name("Minimum WCAG contrast ratio")
-    .description("Adjust minimum target contrast ratio from 1.0 to 10.0");
+    .name(fl!("settings-colors-min-contrast-slider-name"))
+    .description(fl!("settings-colors-min-contrast-slider-desc"));
 
     let reset_row = widget::row::with_capacity(3)
         .align_y(Alignment::Center)
@@ -273,24 +246,24 @@ fn render_contrast_controls<'a>(
         .width(Length::Fill)
         .push(
             widget::text::caption(if has_any_overrides {
-                "Custom global or module overrides active"
+                fl!("settings-colors-overrides-active")
             } else {
-                "All modules using clean palette defaults"
+                fl!("settings-colors-overrides-clean")
             })
             .size(10.5)
             .class(theme::Text::Color(rgba8_to_color(secondary_color))),
         )
         .push(widget::space::horizontal().width(Length::Fill))
         .push(compact_action_button(
-            "Reset All to Palette",
-            "Clear all global and per-module color overrides",
+            fl!("settings-colors-reset-all"),
+            fl!("settings-colors-reset-all-desc"),
             SettingsMessage::ResetAllColorsToPalette,
         ));
 
     let header = bento_card_header(
         PulseIcon::Thermal,
         accent_color,
-        "Readability & Contrast Guard",
+        fl!("settings-colors-contrast-title"),
         None,
     );
 
@@ -307,6 +280,64 @@ fn render_contrast_controls<'a>(
     .into()
 }
 
+fn render_contrast_preset_row<'a>(
+    min_ratio: f32,
+    secondary_color: Rgba8,
+) -> Element<'a, SettingsMessage> {
+    #[allow(clippy::cast_possible_truncation)]
+    let presets = [
+        (
+            fl!("settings-colors-contrast-preset-aa-large"),
+            WCAG_LARGE_AA as f32,
+        ),
+        (fl!("settings-colors-contrast-preset-aa"), WCAG_AA as f32),
+        (fl!("settings-colors-contrast-preset-aaa"), WCAG_AAA as f32),
+    ];
+
+    let mut preset_row = widget::row::with_capacity(5)
+        .align_y(Alignment::Center)
+        .spacing(4)
+        .width(Length::Fill)
+        .push(
+            widget::text::caption(fl!(
+                "settings-colors-min-contrast",
+                ratio = format!("{min_ratio:.1}")
+            ))
+            .size(11.0)
+            .font(font::mono())
+            .wrapping(Wrapping::None)
+            .class(theme::Text::Color(rgba8_to_color(secondary_color))),
+        )
+        .push(widget::space::horizontal().width(Length::Fill));
+
+    for (label, target) in presets {
+        let active = (min_ratio - target).abs() < 0.15;
+        preset_row = preset_row.push(
+            widget::button::custom(
+                widget::text::caption(label.clone())
+                    .size(10.0)
+                    .font(if active {
+                        font::semibold()
+                    } else {
+                        font::default()
+                    })
+                    .wrapping(Wrapping::None),
+            )
+            .name(label)
+            .description(fl!(
+                "settings-colors-min-contrast-preset-desc",
+                ratio = format!("{target:.1}")
+            ))
+            .selected(active)
+            .padding(Padding::from([3, 6]))
+            .on_press(SettingsMessage::SetMinContrastRatio(target))
+            .class(studio_pill_button_class(active)),
+        );
+    }
+
+    preset_row.into()
+}
+
 // ============================================================================
 // Tier 2: Global & Per-Module Color Override Accordion
 // ============================================================================
@@ -318,7 +349,10 @@ fn render_global_overrides_card<'a>(
 ) -> Element<'a, SettingsMessage> {
     let count = count_override_fields(&ctx.config.theme.global_override);
     let badge = if count > 0 {
-        Some(status_badge(format!("{count} custom"), accent_color))
+        Some(status_badge(
+            fl!("settings-colors-custom-count", count = count),
+            accent_color,
+        ))
     } else {
         None
     };
@@ -329,7 +363,7 @@ fn render_global_overrides_card<'a>(
         .push(bento_card_header(
             PulseIcon::Pulse,
             accent_color,
-            "Global Overrides",
+            fl!("settings-colors-global-overrides-title"),
             badge,
         ));
 
@@ -348,7 +382,7 @@ fn render_module_accordion<'a>(
     let total_mod_overrides = ctx.config.theme.module_overrides.len();
     let badge = if total_mod_overrides > 0 {
         Some(status_badge(
-            format!("{total_mod_overrides} modules"),
+            fl!("settings-colors-modules-count", count = total_mod_overrides),
             accent_color,
         ))
     } else {
@@ -361,7 +395,7 @@ fn render_module_accordion<'a>(
         .push(bento_card_header(
             PulseIcon::Cpu,
             accent_color,
-            "Per-Module Overrides",
+            fl!("settings-colors-module-overrides-title"),
             badge,
         ));
 
@@ -427,13 +461,14 @@ fn render_module_accordion_header<'a>(
         ColorTarget::Module(mod_id, ColorElement::PillBg),
     );
 
+    let mod_name = module_display_name(mod_id);
     let mut header_row = widget::row::with_capacity(7)
         .align_y(Alignment::Center)
         .spacing(6)
         .width(Length::Fill)
         .push(tinted_icon(module_icon(mod_id), mod_icon_color, 13.0))
         .push(
-            widget::text::caption(module_display_name(mod_id))
+            widget::text::caption(mod_name.clone())
                 .size(11.5)
                 .font(if is_expanded {
                     font::semibold()
@@ -466,10 +501,13 @@ fn render_module_accordion_header<'a>(
 
     let toggle_target = if is_expanded { None } else { Some(mod_id) };
     widget::button::custom(header_row)
-        .name(format!("{} color overrides", module_display_name(mod_id)))
-        .description(format!(
-            "Expand or collapse {} per-element color overrides",
-            module_display_name(mod_id)
+        .name(fl!(
+            "settings-colors-module-overrides-name",
+            module = mod_name.clone()
+        ))
+        .description(fl!(
+            "settings-colors-module-overrides-desc",
+            module = mod_name
         ))
         .selected(is_expanded)
         .width(Length::Fill)
@@ -536,12 +574,13 @@ fn render_element_grid<'a>(
                         .class(theme::Text::Color(rgba8_to_color(secondary_color))),
                 );
 
+            let target_label = target.display_label();
             row = row.push(
                 widget::button::custom(btn_row)
-                    .name(target.display_label())
-                    .description(format!(
-                        "Select {} for editing in Color Studio",
-                        target.display_label()
+                    .name(target_label.clone())
+                    .description(fl!(
+                        "settings-colors-select-target-desc",
+                        target = target_label
                     ))
                     .selected(is_selected)
                     .width(Length::FillPortion(1))
@@ -578,15 +617,18 @@ fn render_scope_controls<'a>(
                 .align_y(Alignment::Center)
                 .width(Length::Fill)
                 .push(
-                    widget::text::caption("Graph Fill Opacity")
+                    widget::text::caption(fl!("settings-colors-graph-fill-opacity"))
                         .size(10.5)
                         .class(theme::Text::Color(rgba8_to_color(secondary_color))),
                 )
                 .push(widget::space::horizontal().width(Length::Fill))
                 .push(
-                    widget::text::caption(format!("{alpha_pct:.0}%"))
-                        .size(10.5)
-                        .font(font::mono()),
+                    widget::text::caption(fl!(
+                        "color-studio-percent-value",
+                        value = format!("{alpha_pct:.0}")
+                    ))
+                    .size(10.5)
+                    .font(font::mono()),
                 ),
         )
         .push(
@@ -597,26 +639,20 @@ fn render_scope_controls<'a>(
             .height(16.0)
             .handle_height(14.0)
             .handle_width(14.0)
-            .name("Graph fill opacity")
-            .description("Adjust sparkline area fill opacity percentage"),
+            .name(fl!("color-studio-graph-fill-opacity-a11y"))
+            .description(fl!("color-studio-graph-fill-opacity-desc")),
         );
 
     let reset_label = match scope {
-        None => "Reset Global",
-        Some(_) => "Reset to Palette",
+        None => fl!("settings-colors-reset-global"),
+        Some(_) => fl!("settings-colors-reset-module"),
     };
     let reset_desc = match scope {
-        None => "Clear all global element overrides",
-        Some(id) => match id {
-            ModuleId::Cpu => "Clear CPU module color overrides",
-            ModuleId::Gpu => "Clear GPU module color overrides",
-            ModuleId::Memory => "Clear Memory module color overrides",
-            ModuleId::Thermal => "Clear Thermal module color overrides",
-            ModuleId::Fan => "Clear Fan module color overrides",
-            ModuleId::Storage => "Clear Storage module color overrides",
-            ModuleId::Network => "Clear Network module color overrides",
-            ModuleId::Battery => "Clear Battery module color overrides",
-        },
+        None => fl!("settings-colors-reset-global-desc"),
+        Some(id) => fl!(
+            "settings-colors-reset-module-desc",
+            module = module_display_name(id)
+        ),
     };
 
     let actions_row = widget::row::with_capacity(3)
@@ -624,8 +660,11 @@ fn render_scope_controls<'a>(
         .spacing(6)
         .width(Length::Fill)
         .push(compact_action_button(
-            format!("Apply {} to All", active_el.short_name()),
-            "Apply the active element color globally across all 8 modules",
+            fl!(
+                "settings-colors-apply-all",
+                element = active_el.short_name()
+            ),
+            fl!("settings-colors-apply-all-desc"),
             SettingsMessage::ApplyTargetColorToAll(active_el),
         ))
         .push(widget::space::horizontal().width(Length::Fill))
@@ -672,48 +711,53 @@ fn render_theme_bundle_card<'a>(
     let header = bento_card_header(
         PulseIcon::Storage,
         accent_color,
-        "Theme Share (RON / JSON)",
+        fl!("settings-colors-theme-share-title"),
         Some(format_toggle.into()),
     );
 
-    let name_input = widget::text_input("Theme name", &studio.bundle_name)
-        .on_input(SettingsMessage::SetThemeBundleName)
-        .size(11.5)
-        .padding(Padding::from([5, 8]))
-        .width(Length::Fill);
+    let name_input = widget::text_input(
+        fl!("settings-colors-theme-name-placeholder"),
+        &studio.bundle_name,
+    )
+    .on_input(SettingsMessage::SetThemeBundleName)
+    .size(11.5)
+    .padding(Padding::from([5, 8]))
+    .width(Length::Fill);
 
     let actions_row = widget::row::with_capacity(4)
         .align_y(Alignment::Center)
         .spacing(4)
         .width(Length::Fill)
         .push(expand_action_button(
-            "Export",
-            "Generate shareable RON or JSON theme bundle",
+            fl!("settings-colors-bundle-export"),
+            fl!("settings-colors-bundle-export-desc"),
             SettingsMessage::ExportThemeBundle,
         ))
         .push(expand_action_button(
-            "Copy",
-            "Copy theme bundle text to clipboard",
+            fl!("common-copy"),
+            fl!("settings-colors-bundle-copy-desc"),
             SettingsMessage::CopyThemeBundle,
         ))
         .push(expand_action_button(
-            "Paste",
-            "Paste theme bundle from clipboard",
+            fl!("color-studio-paste"),
+            fl!("settings-colors-bundle-paste-desc"),
             SettingsMessage::PasteThemeBundle,
         ))
         .push(expand_action_button(
-            "Import",
-            "Validate and apply pasted theme bundle",
+            fl!("settings-colors-bundle-import"),
+            fl!("settings-colors-bundle-import-desc"),
             SettingsMessage::ImportThemeBundle,
         ));
 
-    let payload_input =
-        widget::text_input("Paste RON or JSON theme bundle…", &studio.bundle_io_text)
-            .on_input(SettingsMessage::SetThemeBundleText)
-            .font(font::mono())
-            .size(11.0)
-            .padding(Padding::from([5, 8]))
-            .width(Length::Fill);
+    let payload_input = widget::text_input(
+        fl!("settings-colors-bundle-payload-placeholder"),
+        &studio.bundle_io_text,
+    )
+    .on_input(SettingsMessage::SetThemeBundleText)
+    .font(font::mono())
+    .size(11.0)
+    .padding(Padding::from([5, 8]))
+    .width(Length::Fill);
 
     let mut col = widget::column::with_capacity(5)
         .spacing(6)
@@ -735,7 +779,7 @@ fn render_theme_bundle_card<'a>(
         );
     } else {
         col = col.push(
-            widget::text::caption("Export generates portable RON or compact JSON bundles")
+            widget::text::caption(fl!("settings-colors-bundle-hint"))
                 .size(10.5)
                 .class(theme::Text::Color(rgba8_to_color(secondary_color))),
         );
@@ -760,7 +804,7 @@ fn format_pill<'a>(
             .wrapping(Wrapping::None),
     )
     .name(label)
-    .description(format!("Select {label} theme bundle format"))
+    .description(fl!("settings-colors-bundle-format-desc", format = label))
     .selected(active)
     .padding(Padding::from([2, 7]))
     .on_press(msg)
@@ -769,13 +813,14 @@ fn format_pill<'a>(
 }
 
 fn expand_action_button<'a>(
-    label: &'static str,
-    desc: &'static str,
+    label: impl Into<String>,
+    desc: impl Into<String>,
     msg: SettingsMessage,
 ) -> Element<'a, SettingsMessage> {
+    let text = label.into();
     widget::button::custom(
         widget::container(
-            widget::text::caption(label)
+            widget::text::caption(text.clone())
                 .size(10.5)
                 .font(font::semibold())
                 .wrapping(Wrapping::None),
@@ -783,8 +828,8 @@ fn expand_action_button<'a>(
         .width(Length::Fill)
         .align_x(Horizontal::Center),
     )
-    .name(label)
-    .description(desc)
+    .name(text)
+    .description(desc.into())
     .width(Length::FillPortion(1))
     .padding(Padding::from([4, 4]))
     .on_press(msg)
@@ -855,7 +900,7 @@ mod tests {
         assert_ne!(dark_dots, light_dots);
 
         for &id in &PaletteId::ALL {
-            assert_ne!(id.display_name().trim(), "");
+            assert_ne!(palette_display_name(id).trim(), "");
             let dots = palette_preview_dots(id, ThemeContext::cosmic_dark());
             assert!(dots.iter().all(|c| c.a > 0));
         }
@@ -884,7 +929,7 @@ mod tests {
         // Longest curated palette name (excluding SystemNative which spans full width):
         let max_palette_chars = PaletteId::ALL[1..]
             .iter()
-            .map(|p| p.display_name().chars().count())
+            .map(|p| palette_display_name(*p).chars().count())
             .max()
             .unwrap_or(0);
         #[allow(clippy::cast_precision_loss)]
