@@ -25,6 +25,9 @@ jobs:
       - name: Run polyglot guard.py unit tests
         run: python3 scripts/test-guard.py
 
+      - name: Audit 11-locale Fluent (.ftl) i18n catalogs
+        run: python3 scripts/check-i18n.py --require-all
+
       - name: Validate desktop entry, AppStream metainfo & least-privilege invariants
         run: |
           sudo apt-get update
@@ -33,13 +36,12 @@ jobs:
           ! grep -qi "X-HostWaylandDisplay" data/io.github.fernandox7.CosmicExtAppletPulse.desktop
           appstreamcli validate --pedantic --no-net data/io.github.fernandox7.CosmicExtAppletPulse.metainfo.xml
 
-      - name: Validate packaging JSON manifests
+      - name: Validate packaging JSON manifests, Flatpak Cargo.lock parity & COSMIC Orbit schema
         run: |
           python3 -m json.tool packaging/flatpak/io.github.fernandox7.CosmicExtAppletPulse.json >/dev/null
           python3 -m json.tool packaging/cosmic-orbit/applet-github-fernandox7-cosmic-ext-applet-pulse.json >/dev/null
-          if [ -f packaging/flatpak/cargo-sources.json ]; then
-            python3 -m json.tool packaging/flatpak/cargo-sources.json >/dev/null
-          fi
+          python3 -m json.tool packaging/flatpak/cargo-sources.json >/dev/null
+          python3 scripts/check-flatpak-sources.py
 
       - name: Verify SPDX license & copyright headers on Rust sources
         run: |
@@ -126,6 +128,11 @@ jobs:
       - name: Run Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+      - name: Build workspace rustdoc with -D warnings
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --workspace --no-deps
+
       - name: Verify headless crate boundaries
         run: |
           ! cargo tree -p pulse-telemetry --all-features --prefix none | awk '{print $1}' | grep -qxE 'libcosmic|iced|wgpu|sysinfo|regex|async-io|blocking'
@@ -156,6 +163,9 @@ jobs:
       - name: Install cargo-deb
         uses: taiki-e/install-action@cargo-deb
 
+      - name: Install just
+        uses: taiki-e/install-action@just
+
       - name: Build .deb package
         run: cargo deb -p cosmic-ext-applet-pulse --no-strip
 
@@ -171,4 +181,21 @@ jobs:
           echo "$CONTENTS" | grep -q "io.github.fernandox7.CosmicExtAppletPulse.metainfo.xml"
           echo "$CONTENTS" | grep -q "io.github.fernandox7.CosmicExtAppletPulse.svg"
           echo "$CONTENTS" | grep -q "io.github.fernandox7.CosmicExtAppletPulse-symbolic.svg"
+          echo "$CONTENTS" | grep -q "LICENSE-GPL-3.0"
+          echo "$CONTENTS" | grep -q "LICENSE-MPL-2.0"
           echo "$CONTENTS" | grep -q "NOTICE"
+
+      - name: Verify staged just install layout
+        run: |
+          just prefix=/tmp/pulse-ci-stage install
+          test -x /tmp/pulse-ci-stage/bin/cosmic-ext-applet-pulse
+          test -f /tmp/pulse-ci-stage/share/applications/io.github.fernandox7.CosmicExtAppletPulse.desktop
+          test -f /tmp/pulse-ci-stage/share/metainfo/io.github.fernandox7.CosmicExtAppletPulse.metainfo.xml
+          test -f /tmp/pulse-ci-stage/share/icons/hicolor/scalable/apps/io.github.fernandox7.CosmicExtAppletPulse.svg
+          test -f /tmp/pulse-ci-stage/share/icons/hicolor/scalable/apps/io.github.fernandox7.CosmicExtAppletPulse-symbolic.svg
+          just rootdir=/tmp/pulse-ci-root prefix=/usr install
+          test -x /tmp/pulse-ci-root/usr/bin/cosmic-ext-applet-pulse
+          test -f /tmp/pulse-ci-root/usr/share/applications/io.github.fernandox7.CosmicExtAppletPulse.desktop
+          test -f /tmp/pulse-ci-root/usr/share/metainfo/io.github.fernandox7.CosmicExtAppletPulse.metainfo.xml
+          test -f /tmp/pulse-ci-root/usr/share/icons/hicolor/scalable/apps/io.github.fernandox7.CosmicExtAppletPulse.svg
+          test -f /tmp/pulse-ci-root/usr/share/icons/hicolor/scalable/apps/io.github.fernandox7.CosmicExtAppletPulse-symbolic.svg
