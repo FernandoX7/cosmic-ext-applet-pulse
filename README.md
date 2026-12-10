@@ -18,9 +18,13 @@ It pairs a zero-wobble, composable top-bar monitor with a **440 px Frosted-Glass
 | :---: | :---: |
 | ![Pulse Frosted-Glass Bento Overview — Dark Theme](data/screenshots/pulse-dark-overview.png) | ![Pulse Frosted-Glass Bento Overview — Light Theme](data/screenshots/pulse-light-overview.png) |
 
-| Multi-GPU Diagnostic Tab | Inline Settings & Top-Bar Studio |
+| Multi-GPU Diagnostic Tab | Sensors & Fans Deep Dive |
 | :---: | :---: |
-| ![Pulse Multi-GPU Diagnostic Tab](data/screenshots/pulse-dark-gpu-tab.png) | ![Pulse Inline Settings & Top-Bar Studio](data/screenshots/pulse-dark-settings.png) |
+| ![Pulse Multi-GPU Diagnostic Tab](data/screenshots/pulse-dark-gpu-tab.png) | ![Pulse Sensors & Fans Diagnostic Tab](data/screenshots/pulse-dark-sensors-tab.png) |
+
+| Top-Bar Space-Budget Studio | 3-Tier RGBA & WCAG 2.1 Color Studio |
+| :---: | :---: |
+| ![Pulse Inline Settings & Top-Bar Space-Budget Studio](data/screenshots/pulse-dark-settings.png) | ![Pulse 3-Tier RGBA & WCAG 2.1 Color Studio](data/screenshots/pulse-dark-color-studio.png) |
 
 ---
 
@@ -33,7 +37,7 @@ It pairs a zero-wobble, composable top-bar monitor with a **440 px Frosted-Glass
   - `PanelRenderKey` dirty-gating skips redundant redraws when displayed values have not changed.
 - **440 px Frosted-Glass Bento Overview:**
   - Opens natively via COSMIC `app_popup` / `destroy_popup` for authentic Frosted Glass blur and `radius_m` corner clipping.
-  - **5 interactive summary cards** (click any card to jump straight to its diagnostic tab): **CPU** (60 s sparkline + per-core grid + package thermal badge), **Multi-GPU** (NVIDIA NVML + Intel/AMD DRM + PCI D3cold badge + VRAM bar), **Fans & Thermals** (semicircle RPM gauges + DDR5/NVMe/Wi-Fi/chipset thermal pills), **Memory** (Active/Cache/Free segmented donut + ZRAM ratio + Swap), and full-width **Storage** (R/W sparkline + mount capacity + SMART health).
+  - **5 interactive summary cards** (click any card to jump straight to its diagnostic tab): **CPU** (60 s sparkline + per-core grid + package thermal badge), **Multi-GPU** (NVIDIA NVML + Intel/AMD DRM + PCI D3cold badge + VRAM bar), **Fans & Thermals** (semicircle RPM gauges + DDR5/NVMe/Wi-Fi/chipset thermal pills), **Memory** (Used/Cache/Free segmented donut + ZRAM ratio + Swap), and full-width **Storage** (R/W sparkline + mount capacity + SMART health).
 - **7 Deep-Dive Diagnostic Tabs:**
   - **CPU:** `60s` / `5m` toggleable area sparkline, utilization breakdown, per-core matrix with sparse/hybrid `coretemp` correlation, `cpufreq` governor/frequencies, load average, and top-5 CPU processes.
   - **GPU:** Multi-GPU selector, RTD3 D3cold sleep guard, clocks, power draw, VRAM/GTT, decoupled `PCIe` TX/RX throughput, and opt-in same-UID DRM `/proc/<pid>/fdinfo` engine utilization.

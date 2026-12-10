@@ -188,20 +188,88 @@
   <content_rating type="oars-1.1" />
   <screenshots>
     <screenshot type="default">
-      <caption>Pulse Frosted-Glass Bento overview in COSMIC dark theme</caption>
-      <image width="1200" height="1650">https://raw.githubusercontent.com/FernandoX7/cosmic-ext-applet-pulse/main/data/screenshots/pulse-dark-overview.png</image>
+      <caption>Frosted-Glass Bento overview with live top-bar pills in COSMIC dark theme</caption>
+      <caption xml:lang="de">Frosted-Glass-Bento-Überblick mit Live-Top-Bar-Kacheln im dunklen COSMIC-Design</caption>
+      <caption xml:lang="es">Resumen Bento de cristal esmerilado con barra superior en vivo en tema oscuro de COSMIC</caption>
+      <caption xml:lang="fr">Aperçu Bento en verre dépoli avec barre supérieure en direct en thème sombre COSMIC</caption>
+      <caption xml:lang="it">Riepilogo Bento in vetro satinato con barra superiore in tempo reale in tema scuro COSMIC</caption>
+      <caption xml:lang="ja">COSMIC ダークテーマのすりガラス調 Bento 概要とライブトップバー表示</caption>
+      <caption xml:lang="ko">COSMIC 다크 테마의 반투명 글래스 Bento 개요 및 실시간 상단 바 표시</caption>
+      <caption xml:lang="pl">Przegląd Bento ze szkłem matowym i wskaźnikami górnego paska w ciemnym motywie COSMIC</caption>
+      <caption xml:lang="pt-BR">Resumo Bento de vidro fosco com barra superior ao vivo no tema escuro do COSMIC</caption>
+      <caption xml:lang="ru">Обзор Bento из матового стекла с верхней панелью в тёмной теме COSMIC</caption>
+      <caption xml:lang="zh-CN">COSMIC 深色主题下的磨砂玻璃 Bento 概览与实时顶栏指示器</caption>
+      <image type="source" width="1080" height="1656">https://raw.githubusercontent.com/FernandoX7/cosmic-ext-applet-pulse/main/data/screenshots/pulse-dark-overview.png</image>
     </screenshot>
     <screenshot>
-      <caption>Pulse Frosted-Glass Bento overview in COSMIC light theme</caption>
-      <image width="1200" height="1650">https://raw.githubusercontent.com/FernandoX7/cosmic-ext-applet-pulse/main/data/screenshots/pulse-light-overview.png</image>
+      <caption>Frosted-Glass Bento overview adapting natively to COSMIC light theme</caption>
+      <caption xml:lang="de">Frosted-Glass-Bento-Überblick nativ angepasst an das helle COSMIC-Design</caption>
+      <caption xml:lang="es">Resumen Bento de cristal esmerilado adaptado de forma nativa al tema claro de COSMIC</caption>
+      <caption xml:lang="fr">Aperçu Bento en verre dépoli adapté nativement au thème clair COSMIC</caption>
+      <caption xml:lang="it">Riepilogo Bento in vetro satinato adattato nativamente al tema chiaro COSMIC</caption>
+      <caption xml:lang="ja">COSMIC ライトテーマにネイティブ対応したすりガラス調 Bento 概要</caption>
+      <caption xml:lang="ko">COSMIC 라이트 테마에 네이티브 적응한 반투명 글래스 Bento 개요</caption>
+      <caption xml:lang="pl">Przegląd Bento ze szkłem matowym natywnie dopasowany do jasnego motywu COSMIC</caption>
+      <caption xml:lang="pt-BR">Resumo Bento de vidro fosco adaptado nativamente ao tema claro do COSMIC</caption>
+      <caption xml:lang="ru">Обзор Bento из матового стекла с нативной адаптацией к светлой теме COSMIC</caption>
+      <caption xml:lang="zh-CN">原生适配 COSMIC 浅色主题的磨砂玻璃 Bento 概览</caption>
+      <image type="source" width="1080" height="1656">https://raw.githubusercontent.com/FernandoX7/cosmic-ext-applet-pulse/main/data/screenshots/pulse-light-overview.png</image>
     </screenshot>
     <screenshot>
-      <caption>Pulse GPU diagnostic tab with multi-GPU telemetry</caption>
-      <image width="1200" height="1480">https://raw.githubusercontent.com/FernandoX7/cosmic-ext-applet-pulse/main/data/screenshots/pulse-dark-gpu-tab.png</image>
+      <caption>Multi-GPU diagnostics with RTX 5090 and Intel iGPU switcher, VRAM, power, and clocks</caption>
+      <caption xml:lang="de">Multi-GPU-Diagnose mit RTX-5090- und Intel-iGPU-Umschalter, VRAM, Leistung und Taktraten</caption>
+      <caption xml:lang="es">Diagnóstico multi-GPU con selector RTX 5090 e Intel iGPU, VRAM, potencia y frecuencias</caption>
+      <caption xml:lang="fr">Diagnostic multi-GPU avec sélecteur RTX 5090 et Intel iGPU, VRAM, puissance et fréquences</caption>
+      <caption xml:lang="it">Diagnostica multi-GPU con selettore RTX 5090 e Intel iGPU, VRAM, potenza e frequenze</caption>
+      <caption xml:lang="ja">RTX 5090 と Intel iGPU の切替、VRAM・電力・クロックを表示するマルチ GPU 診断</caption>
+      <caption xml:lang="ko">RTX 5090 및 Intel iGPU 전환, VRAM, 전력 및 클럭을 제공하는 멀티 GPU 진단</caption>
+      <caption xml:lang="pl">Diagnostyka multi-GPU z przełącznikiem RTX 5090 i Intel iGPU, VRAM, mocą i taktowaniami</caption>
+      <caption xml:lang="pt-BR">Diagnóstico multi-GPU com seletor RTX 5090 e Intel iGPU, VRAM, energia e clocks</caption>
+      <caption xml:lang="ru">Диагностика нескольких ГП с переключением RTX 5090 и Intel iGPU, VRAM, мощностью и частотами</caption>
+      <caption xml:lang="zh-CN">多 GPU 诊断视图，支持 RTX 5090 与 Intel 核显切换、显存、功耗与频率监测</caption>
+      <image type="source" width="1080" height="1436">https://raw.githubusercontent.com/FernandoX7/cosmic-ext-applet-pulse/main/data/screenshots/pulse-dark-gpu-tab.png</image>
     </screenshot>
     <screenshot>
-      <caption>Pulse inline Settings and Top-Bar Customization Studio</caption>
-      <image width="1200" height="1540">https://raw.githubusercontent.com/FernandoX7/cosmic-ext-applet-pulse/main/data/screenshots/pulse-dark-settings.png</image>
+      <caption>Sensors tab with fan RPM gauges, one-click pinning, and grouped Linux hwmon tree</caption>
+      <caption xml:lang="de">Sensoren-Reiter mit Lüfter-Drehzahlanzeigen, Schnell-Anheften und gruppiertem Linux-hwmon-Baum</caption>
+      <caption xml:lang="es">Pestaña de Sensores con medidores de ventiladores, fijado rápido y árbol Linux hwmon agrupado</caption>
+      <caption xml:lang="fr">Onglet Capteurs avec jauges de ventilateurs, épinglage rapide et arborescence Linux hwmon</caption>
+      <caption xml:lang="it">Scheda Sensori con indicatori ventole, fissaggio rapido e albero Linux hwmon raggruppato</caption>
+      <caption xml:lang="ja">ファン回転数ゲージ、ワンクリック固定、グループ化された Linux hwmon ツリーを備えたセンサータブ</caption>
+      <caption xml:lang="ko">팬 RPM 게이지, 원클릭 고정 및 그룹화된 Linux hwmon 트리를 제공하는 센서 탭</caption>
+      <caption xml:lang="pl">Karta Czujniki ze wskaźnikami obrotów wentylatorów, przypinaniem i drzewem Linux hwmon</caption>
+      <caption xml:lang="pt-BR">Aba Sensores com medidores de ventoinhas, fixação rápida e árvore Linux hwmon agrupada</caption>
+      <caption xml:lang="ru">Вкладка датчиков с приборами оборотов вентиляторов, закреплением и деревом Linux hwmon</caption>
+      <caption xml:lang="zh-CN">传感器标签页，展示风扇转速仪表、一键置顶固定与分组 Linux hwmon 传感器树</caption>
+      <image type="source" width="1080" height="1436">https://raw.githubusercontent.com/FernandoX7/cosmic-ext-applet-pulse/main/data/screenshots/pulse-dark-sensors-tab.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Top-Bar Space-Budget Studio with live preview, width meter, presets, and module composer</caption>
+      <caption xml:lang="de">Top-Bar-Platzbudget-Studio mit Live-Vorschau, Breitenanzeige, Vorlagen und Modul-Composer</caption>
+      <caption xml:lang="es">Estudio de barra superior con vista previa en vivo, medidor de espacio, preajustes y compositor</caption>
+      <caption xml:lang="fr">Studio de barre supérieure avec aperçu en direct, jauge d’espace, préréglages et compositeur</caption>
+      <caption xml:lang="it">Studio della barra superiore con anteprima dal vivo, spazio disponibile, preset e compositore</caption>
+      <caption xml:lang="ja">ライブプレビュー、幅メーター、プリセット、モジュール構成を備えたトップバー設定スタジオ</caption>
+      <caption xml:lang="ko">실시간 미리보기, 공간 예산 미터, 프리셋 및 모듈 구성을 갖춘 상단 바 스튜디오</caption>
+      <caption xml:lang="pl">Studio górnego paska z podglądem na żywo, wskaźnikiem miejsca, gotowymi układami i kompozytorem</caption>
+      <caption xml:lang="pt-BR">Estúdio da barra superior com prévia ao vivo, medidor de espaço, predefinições e compositor</caption>
+      <caption xml:lang="ru">Студия верхней панели с живым предпросмотром, индикатором ширины, пресетами и конструктором</caption>
+      <caption xml:lang="zh-CN">顶栏空间预算工作室，提供实时预览、宽度计量、预设方案与模块编排器</caption>
+      <image type="source" width="1080" height="1516">https://raw.githubusercontent.com/FernandoX7/cosmic-ext-applet-pulse/main/data/screenshots/pulse-dark-settings.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>3-tier RGBA and HSVA Color Studio with WCAG 2.1 contrast badge, swatches, and RON/JSON sharing</caption>
+      <caption xml:lang="de">3-stufiges RGBA- und HSVA-Farbstudio mit WCAG-2.1-Kontrastprüfung, Farbfeldern und RON/JSON-Austausch</caption>
+      <caption xml:lang="es">Estudio de color RGBA y HSVA en 3 niveles con insignia WCAG 2.1, muestras y temas RON/JSON</caption>
+      <caption xml:lang="fr">Studio couleur RGBA et HSVA à 3 niveaux avec badge WCAG 2.1, nuancier et partage RON/JSON</caption>
+      <caption xml:lang="it">Studio colore RGBA e HSVA a 3 livelli con badge WCAG 2.1, campioni e condivisione RON/JSON</caption>
+      <caption xml:lang="ja">WCAG 2.1 コントラスト判定、スウォッチ、RON/JSON 共有を備えた 3 層 RGBA/HSVA カラースタジオ</caption>
+      <caption xml:lang="ko">WCAG 2.1 명암비 배지, 스와치 및 RON/JSON 공유를 지원하는 3단계 RGBA/HSVA 컬러 스튜디오</caption>
+      <caption xml:lang="pl">3-poziomowe studio kolorów RGBA i HSVA z plakietką WCAG 2.1, próbkami i udostępnianiem RON/JSON</caption>
+      <caption xml:lang="pt-BR">Estúdio de cores RGBA e HSVA em 3 níveis com selo WCAG 2.1, amostras e compartilhamento RON/JSON</caption>
+      <caption xml:lang="ru">Трёхуровневая студия цвета RGBA/HSVA с оценкой WCAG 2.1, палитрой и обменом RON/JSON</caption>
+      <caption xml:lang="zh-CN">三层 RGBA/HSVA 配色工作室，内置 WCAG 2.1 对比度徽章、色板与 RON/JSON 主题分享</caption>
+      <image type="source" width="1080" height="1516">https://raw.githubusercontent.com/FernandoX7/cosmic-ext-applet-pulse/main/data/screenshots/pulse-dark-color-studio.png</image>
     </screenshot>
   </screenshots>
   <releases>
