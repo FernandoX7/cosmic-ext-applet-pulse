@@ -59,7 +59,7 @@ All figures below were measured live inside Pop!_OS 26.04 LTS `cosmic-panel 1.12
 
 | Metric | Target Budget | Live Measured Result | Notes |
 | :--- | :--- | :--- | :--- |
-| **Release Binary Size** | Compact, zero GPU libs | **`20.49 MiB`** (`21,491,040` B) | Fat LTO, stripped (incl. 1,276-key Fluent catalog, `.bss -28.5%`); `ldd` links only `libxkbcommon`, `libgcc_s`, `libm`, `libc` (zero Vulkan/EGL/hard-linked NVML) |
+| **Release Binary Size** | Compact, zero GPU libs | **`20.50 MiB`** (`21,491,552` B) | Fat LTO, stripped (incl. 1,276-key Fluent catalog; `.deb` `6.07 MiB`); `ldd` links only `libxkbcommon`, `libgcc_s`, `libm`, `libc` (zero Vulkan/EGL/hard-linked NVML) |
 | **Closed Idle Threads (non-GPU / RTD3)** | `<= 8` threads | **`8` threads** (`8` min / `8` max) | `TOKIO_WORKER_THREADS=1`, single `pulse-poller` OS thread; `0` NVIDIA/CUDA libs mapped |
 | **Closed Idle Threads (active-D0 NVML)** | Document exact delta | **`9` threads** | `+1` `cuda0000b00002d` NVIDIA driver thread when dGPU is held in active PCI D0 |
 | **Space-Shed GPU Zero-NVML** | Shed GPU skips NVML | **`0 kB` NVML / `8` threads** | Trailing enabled GPU pill shed for panel space maps `0` NVIDIA/CUDA `.so` files (`28.44 MiB` RSS / `24.12 MiB` PSS) |
@@ -67,7 +67,7 @@ All figures below were measured live inside Pop!_OS 26.04 LTS `cosmic-panel 1.12
 | **Closed Idle RSS (active-D0 NVML)** | Document exact delta | **`49.24 MiB`** VmRSS (`44.78 MiB` PSS) | `+20.09 MiB` NVIDIA driver delta (`+16.13 MiB` `RssAnon` + `libcuda.so`/`libnvidia-ml.so`), `464 kB` Shmem, `74` FDs |
 | **Closed Idle CPU (120 s)** | `< 0.5%` of 1 core | **`0.083%`** non-GPU / **`0.108%`** active-D0 | **`-23.1%`** / **`-13.4%`** vs. pre-hardening baseline at `2 s` closed poll cadence |
 | **`strace` Steady-State Hygiene** | `0` `execve`, `0` `timerfd` loops | **`0` telemetry `execve`**, **`0` `timerfd_settime`** | `48.19` syscalls/s non-GPU (`888` `pread64` vs. `10` `openat` in `62.7 s`); only **`2` NVML `ioctl`s in `32.6 s`** (ADR 0003 15 s backoff) |
-| **20× Popover Open/Close Leak Proof** | `0` leaks | **`0` thread, SHM & FD leaks** (20/20) | `9 ↔ 10 ↔ 9` threads, `464 ↔ 10,976 ↔ 464 kB` SHM, `83 ↔ 114 ↔ 83` FDs; `~12.2 MiB` reclaimed per close via `malloc_trim(0)` |
+| **20× Popover Open/Close Leak Proof** | `0` leaks | **`0` thread, SHM & FD leaks** (20/20) | `9 ↔ 10 ↔ 9` threads, `464 ↔ 10,976 ↔ 464 kB` SHM, instant `114 → 83` FDs at `+0.3 s` (`5/5` verified on `86c0533`); `~12.2 MiB` trimmed/close |
 | **Open Popover CPU (440 px @ 200% HiDPI)** | Honest live measurement | **`2.53%`** Overview (`1 Hz`, **`-11.8%`**) | Paused (`0 Hz`): `1.00%` (`0.25%` UI); 7 tabs: **`0.58%–3.00%`** (**GPU `-31.6%`**, **Storage `-46.4%`**, **Power `-30.1%`**); Settings: **`0.60%`** |
 | **P0 Overflow & Resilience Stress Tests** | Zero freezes / crashes / panics | **All PASS** | All 5 presets + 8 modules @ Large font (`1,511/540 px`) + `Top→Left→Bottom→Right→Top` w/ Settings open (`0` panel/popup errors), plus theme & corrupt RON stress |
 

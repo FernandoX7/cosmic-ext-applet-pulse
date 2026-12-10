@@ -27,17 +27,18 @@ This document records the live Pop!_OS COSMIC 26.04 production performance, sysc
 
 Built with workspace `[profile.release]`: `opt-level = 3`, `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = "symbols"` (`clang + mold` on x86_64).
 
-| Metric | Pre-Hardening Baseline (`99d013f`) | Post-Hardening (`5e87307`) | Delta |
+| Metric | Pre-Hardening Baseline (`99d013f`) | Final Release (`86c0533`) | Delta |
 | :--- | :--- | :--- | :--- |
-| **On-disk size (stripped, w/ Fluent i18n)** | `21,453,792` B (`20.46 MiB`, 1,268 keys) | **`21,491,040` B (`20.49 MiB`, 1,276 keys)** | `+37,248 B` (`+0.17%`) |
-| **ELF `text` (`size`, incl. `.rodata`)** | `20,894,010` B | **`20,930,537` B** | `+36,527 B` (`+0.17%`) |
+| **On-disk size (stripped, w/ Fluent i18n)** | `21,453,792` B (`20.46 MiB`, 1,268 keys) | **`21,491,552` B (`20.50 MiB`, 1,276 keys)** | `+37,760 B` (`+0.18%`) |
+| **ELF `text` (`size`, incl. `.rodata`)** | `20,894,010` B | **`20,931,097` B** | `+37,087 B` (`+0.18%`) |
 | **ELF `data` (`size`)** | `555,736` B | **`556,472` B** | `+736 B` (`+0.13%`) |
-| **ELF `bss` (`size`)** | `11,108` B | **`7,940` B** | **`-3,168 B` (`-28.5%`)** |
+| **ELF `bss` (`size`)** | `11,108` B | **`11,476` B** | `+368 B` (`+3.3%`) |
 | **Binary format (`file`)** | `ELF 64-bit LSB pie executable, x86-64, dynamically linked, stripped` | `ELF 64-bit LSB pie executable, x86-64, dynamically linked, stripped` | Identical |
-| **SHA-256** | `c99e130b03f96638a2eaf6e7dc1a5d59cc5686d90b01f4ed680467bbe653a9a3` | `07d8da19c9fe468690b11f8cb9bfde539129eeba46487cb7f7ba8b454abc22b3` | — |
+| **SHA-256** | `c99e130b03f96638a2eaf6e7dc1a5d59cc5686d90b01f4ed680467bbe653a9a3` | `2a90f97f4e95ff479fdf4cbba5be31c2eb744edc774e143a32aa1274b7a6ecc3` | — |
+| **Native `.deb` (`cargo-deb`)** | — | **`6,370,004` B (`6.07 MiB`)**, `Depends: libc6, libxkbcommon0` | Verified (`dpkg-deb -I/-c`) |
 | **Dynamic shared libraries (`ldd`)** | `libxkbcommon.so.0`, `libgcc_s.so.1`, `libm.so.6`, `libc.so.6` | **`libxkbcommon.so.0`, `libgcc_s.so.1`, `libm.so.6`, `libc.so.6`** (**zero** `libvulkan`, **zero** `libEGL`/`libGL`, **zero** hard-linked `libnvidia-ml`) | Zero new deps |
 
-> **Binary footprint note:** Despite adding the full panel Space Budget engine (`pulse-config::budget`), Top-Bar Space Budget Studio UI (`Hidden — no space` badges, live budget meter, preset width cards), quantized selective `TabChartCaches` invalidation, and 8 new Fluent keys, shared style primitives (`widgets/primitives.rs`), unified `ChartProgram` dispatch, and `.sort_unstable_by` held net release growth to **`+36.4 KiB` (`+0.17%`)** while shrinking `.bss` by **`-28.5%`**. All live measurements in Sections 2–8 below were re-run directly on the final `5e87307` binary inside live `cosmic-panel`.
+> **Binary footprint note:** Despite adding the full panel Space Budget engine (`pulse-config::budget`), Top-Bar Space Budget Studio UI (`Hidden — no space` badges, live budget meter, preset width cards), quantized selective `TabChartCaches` invalidation, instant `PackageOnly` per-core FD release (`86c0533`), and 8 new Fluent keys, shared style primitives (`widgets/primitives.rs`), unified `ChartProgram` dispatch, and `.sort_unstable_by` held net release growth to **`+36.9 KiB` (`+0.18%`)**. Full live idle/`strace`/20×/open-popover measurements below were recorded on `5e87307`, and the instant `114 → 83` post-close FD drop was spot-checked across 5 live cycles directly on final `86c0533`.
 
 ---
 
@@ -55,7 +56,7 @@ Built with workspace `[profile.release]`: `opt-level = 3`, `lto = "fat"`, `codeg
 | **`zbus 6` Thread Policy** | Zero `zbus 6` `async-io` / `blocking` threads | **Verified via `Cargo.lock` + `strace`**: `zbus 6.6.0` is strictly Tokio-only; the lone `async-io` + `blocking-1` pair belongs to upstream `libcosmic` `a11y` (`accesskit_unix@6c20249` → `zbus 5.19.0`) | PASS |
 | **Telemetry Subprocess `execve` Calls** | `0` telemetry subprocesses in `strace` | **`0`** in `62.67 s` Case A & `32.64 s` Case B steady-state (`0` telemetry subprocesses across full lifetime) | PASS |
 | **High-Frequency `timerfd` Redraw Loops** | Zero 10–30 ms `timerfd` loops | **`0`** `timerfd_settime` calls in `62.67 s` Case A & `32.64 s` Case B steady-state | PASS |
-| **20× Popover Open/Close Leak Proof** | `0` thread/SHM/FD leaks; RSS returns via `malloc_trim(0)` | **20/20 verified**: `9 ↔ 10 ↔ 9` threads (`0` leak), `464 ↔ 10,976 ↔ 464 kB` SHM (`0 kB` leak), `83 ↔ 114 ↔ 83` FDs (`0` leak), `~12.2 MiB` trimmed on every close | PASS |
+| **20× Popover Open/Close Leak Proof** | `0` thread/SHM/FD leaks; instant FD drop & `malloc_trim(0)` | **20/20 verified (`5e87307`) + 5/5 instant FD spot-check (`86c0533`)**: `9 ↔ 10 ↔ 9` thr, `464 ↔ 10,976 ↔ 464 kB` SHM, **`114 → 83` FDs immediately at `+0.3 s`** (`0` transient `107` snapshots), `~12.2 MiB` trimmed/close | PASS |
 | **Open Popover CPU (440 px @ 200% HiDPI)** | Honest live measurement across all views | **`2.53%`** Overview (`-11.8%` vs. `2.87%`), **`1.00%`** Paused (`0.25%` UI), **`0.58%–3.00%`** across 7 tabs (**GPU `-31.6%`**, **Storage `-46.4%`**, **Power `-30.1%`**, **Memory `-13.0%`**), **`0.60%`** Settings | PASS |
 | **P0 Panel Overflow & Orientation Torture Test** | Zero `cosmic-panel` freezes, crashes, or popup errors | **100% PASS**: all 5 presets + 8 modules @ Large font (`1,511/540 px · 6 hidden`) + `Top→Left→Bottom→Right→Top` with Settings open; unchanged panel PID `3710690`, `0` popup log errors | PASS |
 | **Stress: Rapid Theme / Orientation / Corrupt RON** | Zero crashes, zero panics, zero thread/FD leaks | **All PASS**: 25 COSMIC theme switches, 8 panel orientation switches, cold-start & hot-reload corrupt RON recovery | PASS |
@@ -201,7 +202,7 @@ Driven live on the fresh default-config `5e87307` Pulse instance (`PID 3886162`,
 ### Leak Analysis
 - **Zero Thread Leaks (`9 → 10 → 9` on 20/20 cycles):** Proves `PulseApplet::subscription` gating `activation_token_subscription` on `self.nav.popup` plus dropping `self.token_tx = None` in `finish_popup_close()` cleanly shuts down `libcosmic`'s Wayland activation-token handler thread on every close.
 - **Zero Wayland SHM Leaks (`464 → 10,976 → 464 kB` on 20/20 cycles):** The full `10.27 MiB` `softbuffer` popup buffer allocation is released on every `destroy_popup`.
-- **Deterministic Post-Close FD Reconciliation (`114 → 107 → 83` on 20/20 cycles):** Wayland surface FDs drop immediately on close (`114 → 107` within `+0.3 s`), and `bridge.rs` reconciles `CoretempMode::PackageOnly` immediately in `apply_poller_command`; `CpuCollector` closes its 24 per-core `coretemp` `OwnedFd`s on the very next poller sweep (`~1 s`), returning deterministically to `83` FDs on `20/20` cycles (`0` leaked FDs). Switching from Overview/CPU/Sensors to non-thermal tabs (GPU, Storage, Memory, Network, Power, Settings) triggers an immediate sweep that drops `114 → 90` FDs instantaneously.
+- **Instant Post-Close FD Reconciliation (`114 → 83` immediately at `+0.3 s`, verified on `86c0533`):** On `5e87307`, Wayland surface FDs dropped immediately (`114 → 107` at `+0.3 s`) while `CpuCollector` closed its 24 per-core `coretemp` FDs on the next sweep (`107 → 83` by `+1.5 s`). Following `86c0533` (`CpuCollector::set_coretemp_mode(PackageOnly)` calling `close_core_fds()` immediately without waiting for the next poll), a live 5-cycle spot-check on `PID 3917621` confirmed **`114 → 83` FDs immediately at `+0.3 s` on `5/5` cycles** (`0` transient `107` snapshots, `9 ↔ 10 ↔ 9` threads, `464 ↔ 10,976 ↔ 464 kB` SHM, unchanged `cosmic-panel` PID `3710690`, `0` popup log errors). Switching to non-thermal tabs (GPU, Storage, Memory, Network, Power, Settings) also drops `114 → 90` FDs instantaneously.
 - **Asymptotic RSS Plateau via `malloc_trim(0)`:** Closed RSS drops **`~12.2 MiB`** immediately on every close. The residual `+552 kB` delta from Cycle 1 Closed (`52,300 kB`) to Cycle 20 Closed (`52,852 kB`) decelerates cleanly (`+300 kB` over Cycles 1–5 → `+128 kB` over 5–10 → `+32 kB` over 10–15 → `+92 kB` over 15–20) as history ring buffers and `cosmic-text` glyph caches stabilize.
 
 ---
