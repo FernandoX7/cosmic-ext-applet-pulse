@@ -282,7 +282,7 @@ impl PowerCollector {
     ///
     /// When `force_ac_refresh` is `false`, `Mains/online` (which executes an ~160 µs ACPI EC
     /// `_PSR` read on laptops) is refreshed on the first poll, immediately whenever any battery's
-    /// charging status changes, or every [`AC_REFRESH_INTERVAL`] seconds.
+    /// charging status changes, or every `AC_REFRESH_INTERVAL` (5 s).
     pub fn poll_fast(&mut self, force_ac_refresh: bool) -> PowerSnapshot {
         if !self.topology_discovered {
             self.rescan_topology();

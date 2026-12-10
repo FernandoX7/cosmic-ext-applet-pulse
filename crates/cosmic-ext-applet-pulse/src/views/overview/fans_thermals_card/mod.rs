@@ -3,7 +3,7 @@
 
 //! Overview Bento Card: Fan RPM semicircle gauges and grouped thermal summary pills.
 //!
-//! Renders every detected visible fan (up to [`MAX_OVERVIEW_FAN_GAUGES`] dedicated
+//! Renders every detected visible fan (up to [`crate::widgets::charts::MAX_OVERVIEW_FAN_GAUGES`] dedicated
 //! `canvas::Cache` slots without aliasing, plus a compact overflow summary when more
 //! than 6 visible fans exist) alongside Warn/Crit threshold-colored thermal pills for
 //! DDR5 DIMMs (`spd5118`), `NVMe` drives (`nvme`), Wi-Fi (`iwlwifi*`, `mt79*`, `ath*`,

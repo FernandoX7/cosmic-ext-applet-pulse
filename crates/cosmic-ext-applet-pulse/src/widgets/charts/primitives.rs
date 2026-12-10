@@ -407,7 +407,7 @@ impl SparklineSeries {
     }
 }
 
-/// Visual configuration for [`area_sparkline`], driven by `pulse-config`'s [`ColorResolver`].
+/// Visual configuration for [`area_sparkline`], driven by `pulse-config`'s [`pulse_config::ColorResolver`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct AreaSparklineConfig {
     /// Primary curve stroke color.

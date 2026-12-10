@@ -58,7 +58,7 @@ pub(crate) fn popup_positioner_limits() -> Limits {
         .max_height(POPUP_POSITIONER_MAX_HEIGHT)
 }
 
-/// Read-only view inputs passed from [`crate::applet::PulseApplet::view_window`] to [`view_popup`].
+/// Read-only view inputs passed from `PulseApplet::view_window` to [`view_popup`].
 pub(crate) struct PopupViewProps<'a> {
     pub(crate) core: &'a Core,
     pub(crate) config: &'a PulseConfig,
