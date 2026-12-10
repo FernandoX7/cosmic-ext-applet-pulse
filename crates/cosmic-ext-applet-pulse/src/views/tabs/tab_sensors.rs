@@ -31,6 +31,7 @@ use pulse_telemetry::{
 };
 
 use crate::applet::Message;
+use crate::fl;
 use crate::format::fmt_temp;
 use crate::icons::PulseIcon;
 use crate::views::tabs::{
@@ -235,7 +236,7 @@ struct ChipGroupModel {
     /// Friendly formatted header title (e.g. `"spd5118 · 10-0050"`, `"nvme0"`, `"iwlwifi_1"`).
     display_title: String,
     /// Optional concise hardware category badge (e.g. `"DDR5"`, `"CPU"`, `"NVMe"`, `"Wi-Fi"`, `"USB-C"`).
-    category_tag: Option<&'static str>,
+    category_tag: Option<String>,
     /// Semantic symbolic icon for the chip header.
     icon: PulseIcon,
     /// Resolved icon tint color (elevating to warn/critical when any sensor trips).
@@ -287,17 +288,15 @@ pub(crate) fn view<'a>(ctx: &TabContext<'a>) -> Element<'a, Message> {
     if model.is_empty() {
         let (title, subtitle) = if model.total_raw_sensors == 0 {
             (
-                "No Hardware Sensors",
-                String::from(
-                    "No readable Linux hwmon fan or sensor channels were detected on this system.",
-                ),
+                fl!("tab-sensors-empty-no-sensors-title"),
+                fl!("tab-sensors-empty-no-sensors-subtitle"),
             )
         } else {
             (
-                "All Sensors Hidden",
-                format!(
-                    "All {} detected hwmon sensor(s) are currently hidden in your configuration.",
-                    model.total_raw_sensors
+                fl!("tab-sensors-empty-all-hidden-title"),
+                fl!(
+                    "tab-sensors-empty-all-hidden-subtitle",
+                    count = model.total_raw_sensors
                 ),
             )
         };
@@ -326,16 +325,11 @@ pub(crate) fn view<'a>(ctx: &TabContext<'a>) -> Element<'a, Message> {
     }
 
     if model.hidden_sensor_count > 0 {
-        let noun = if model.hidden_sensor_count == 1 {
-            "sensor"
-        } else {
-            "sensors"
-        };
         body = body.push(
             widget::container(muted_caption(
-                format!(
-                    "{} {noun} hidden by configuration",
-                    model.hidden_sensor_count
+                fl!(
+                    "tab-sensors-hidden-count",
+                    count = model.hidden_sensor_count
                 ),
                 model.fan_colors.secondary_text,
             ))
@@ -357,11 +351,7 @@ fn render_fans_summary_card<'a>(
     ctx: &TabContext<'a>,
 ) -> Element<'a, Message> {
     let fan_count = model.fans.len();
-    let count_label = if fan_count == 1 {
-        String::from("1 fan")
-    } else {
-        format!("{fan_count} fans")
-    };
+    let count_label = fl!("tab-sensors-fans-count", count = fan_count);
     let header_icon_color = match model.fans_worst_severity {
         AlertSeverity::Normal => model.fan_colors.icon,
         AlertSeverity::Warn => model.fan_colors.warn,
@@ -395,7 +385,7 @@ fn render_fans_summary_card<'a>(
             .push(section_header(
                 PulseIcon::Fan,
                 header_icon_color,
-                "Fans",
+                fl!("tab-sensors-section-fans"),
                 Some(status_badge(count_label, badge_color)),
             ));
 
@@ -568,26 +558,28 @@ fn render_overflow_fan_row<'a>(fan: &FanSummaryModel) -> Element<'a, Message> {
 
 fn render_chip_card<'a>(chip: &ChipGroupModel, model: &SensorsTabModel) -> Element<'a, Message> {
     let sensor_count = chip.sensors.len();
-    let count_text = if sensor_count == 1 {
-        String::from("1 sensor")
-    } else {
-        format!("{sensor_count} sensors")
-    };
+    let count_text = fl!("tab-sensors-chip-sensor-count", count = sensor_count);
 
     let mut right_row = widget::row::with_capacity(3)
         .align_y(Alignment::Center)
         .spacing(4);
 
-    if let Some(tag) = chip.category_tag {
-        right_row = right_row.push(muted_caption(tag, model.fan_colors.secondary_text));
+    if let Some(ref tag) = chip.category_tag {
+        right_row = right_row.push(muted_caption(tag.clone(), model.fan_colors.secondary_text));
     }
 
     match chip.worst_severity {
         AlertSeverity::Critical => {
-            right_row = right_row.push(status_badge("Crit", model.thermal_colors.critical));
+            right_row = right_row.push(status_badge(
+                fl!("tab-sensors-badge-crit"),
+                model.thermal_colors.critical,
+            ));
         }
         AlertSeverity::Warn => {
-            right_row = right_row.push(status_badge("Warn", model.thermal_colors.warn));
+            right_row = right_row.push(status_badge(
+                fl!("tab-sensors-badge-warn"),
+                model.thermal_colors.warn,
+            ));
         }
         AlertSeverity::Normal => {}
     }
@@ -631,14 +623,23 @@ fn render_sensor_row<'a>(row: &SensorRowModel) -> Element<'a, Message> {
         );
 
     if row.fault {
-        top_row = top_row.push(status_badge("Fault", row.crit_tick_color));
+        top_row = top_row.push(status_badge(
+            fl!("tab-sensors-badge-fault"),
+            row.crit_tick_color,
+        ));
     } else {
         match row.severity {
             AlertSeverity::Critical => {
-                top_row = top_row.push(status_badge("Crit", row.crit_tick_color));
+                top_row = top_row.push(status_badge(
+                    fl!("tab-sensors-badge-crit"),
+                    row.crit_tick_color,
+                ));
             }
             AlertSeverity::Warn => {
-                top_row = top_row.push(status_badge("Warn", row.warn_tick_color));
+                top_row = top_row.push(status_badge(
+                    fl!("tab-sensors-badge-warn"),
+                    row.warn_tick_color,
+                ));
             }
             AlertSeverity::Normal => {}
         }
@@ -685,7 +686,11 @@ fn render_pin_button<'a>(
     pinned: bool,
     a11y_description: &str,
 ) -> Element<'a, Message> {
-    let pill_label = if pinned { "Pinned" } else { "Pin" };
+    let pill_label = if pinned {
+        fl!("tab-sensors-pinned")
+    } else {
+        fl!("tab-sensors-pin")
+    };
     filter_pill_button(
         pill_label,
         pinned,
@@ -1349,24 +1354,24 @@ fn classify_chip_category(chip: &HwmonChip, visible_sensors: &[&HwmonSensor]) ->
     ChipCategory::Other
 }
 
-fn chip_category_tag(chip: &HwmonChip, category: ChipCategory) -> Option<&'static str> {
+fn chip_category_tag(chip: &HwmonChip, category: ChipCategory) -> Option<String> {
     let lower = chip.chip_name.trim().to_ascii_lowercase();
     match category {
-        ChipCategory::Fan => Some("Fan"),
-        ChipCategory::Cpu => Some("CPU"),
-        ChipCategory::Gpu => Some("GPU"),
+        ChipCategory::Fan => Some(fl!("tab-sensors-tag-fan")),
+        ChipCategory::Cpu => Some(fl!("tab-sensors-tag-cpu")),
+        ChipCategory::Gpu => Some(fl!("tab-sensors-tag-gpu")),
         ChipCategory::Memory => {
             if lower == "spd5118" {
-                Some("DDR5")
+                Some(fl!("tab-sensors-tag-ddr5"))
             } else {
-                Some("RAM")
+                Some(fl!("tab-sensors-tag-ram"))
             }
         }
         ChipCategory::Storage => {
             if lower == "nvme" {
-                Some("NVMe")
+                Some(fl!("tab-sensors-tag-nvme"))
             } else {
-                Some("Drive")
+                Some(fl!("tab-sensors-tag-drive"))
             }
         }
         ChipCategory::Network => {
@@ -1375,23 +1380,23 @@ fn chip_category_tag(chip: &HwmonChip, category: ChipCategory) -> Option<&'stati
                 || lower.starts_with("ath")
                 || lower.starts_with("rtw")
             {
-                Some("Wi-Fi")
+                Some(fl!("tab-sensors-tag-wifi"))
             } else {
-                Some("NIC")
+                Some(fl!("tab-sensors-tag-nic"))
             }
         }
         ChipCategory::ThermalBoard => {
             if lower == "acpitz" {
-                Some("ACPI")
+                Some(fl!("tab-sensors-tag-acpi"))
             } else {
-                Some("Board")
+                Some(fl!("tab-sensors-tag-board"))
             }
         }
         ChipCategory::PowerSupply => {
             if lower.starts_with("ucsi") {
-                Some("USB-C")
+                Some(fl!("tab-sensors-tag-usbc"))
             } else {
-                Some("Power")
+                Some(fl!("tab-sensors-tag-power"))
             }
         }
         ChipCategory::Other => None,
@@ -1449,7 +1454,7 @@ fn format_chip_header_title(chip: &HwmonChip) -> String {
 
 fn format_sensor_reading(sensor: &HwmonSensor, temp_unit: TempUnit) -> String {
     if sensor.fault {
-        return String::from("Fault");
+        return fl!("tab-sensors-badge-fault");
     }
     format_sensor_value(sensor.id.kind, sensor.value, temp_unit, false)
 }
@@ -1503,12 +1508,15 @@ fn format_fan_subtitle(fan: &FanReading) -> String {
     let pwm = fan.pwm_percent.filter(|p| p.is_finite());
     let max_rpm = fan.max_rpm.filter(|&m| m > 0);
     match (pwm, max_rpm) {
-        (Some(p), _) => format!("PWM {:.0}%", p.clamp(0.0, 100.0)),
-        (None, Some(m)) => format!("max {m}"),
+        (Some(p), _) => {
+            let percent = format!("{:.0}", p.clamp(0.0, 100.0));
+            fl!("tab-sensors-fan-pwm", percent = percent)
+        }
+        (None, Some(m)) => fl!("tab-sensors-fan-max", rpm = m),
         (None, None) => {
             let chip = fan.chip_name.trim();
             if chip.is_empty() {
-                String::from("Tachometer")
+                fl!("tab-sensors-fan-tachometer")
             } else {
                 truncate_ellipsis(chip, FAN_TILE_SUBTITLE_MAX_CHARS)
             }
@@ -1518,9 +1526,9 @@ fn format_fan_subtitle(fan: &FanReading) -> String {
 
 fn pin_button_a11y_description(label: &str, pinned: bool) -> String {
     if pinned {
-        format!("Unpin {label} from top bar")
+        fl!("tab-sensors-unpin-a11y", label = label)
     } else {
-        format!("Pin {label} to top bar")
+        fl!("tab-sensors-pin-a11y", label = label)
     }
 }
 
@@ -1823,27 +1831,21 @@ fn format_bounds_caption(
     fault: bool,
 ) -> String {
     if fault {
-        return String::from("Sensor fault reported");
+        return fl!("tab-sensors-fault-reported");
     }
 
     let mut parts: Vec<String> = Vec::with_capacity(3);
     if let Some(lo) = display_min {
-        parts.push(format!(
-            "min {}",
-            format_sensor_value(kind, lo, temp_unit, true)
-        ));
+        let value = format_sensor_value(kind, lo, temp_unit, true);
+        parts.push(fl!("tab-sensors-bound-min", value = value));
     }
     if let Some(hi) = display_max {
-        parts.push(format!(
-            "max {}",
-            format_sensor_value(kind, hi, temp_unit, true)
-        ));
+        let value = format_sensor_value(kind, hi, temp_unit, true);
+        parts.push(fl!("tab-sensors-bound-max", value = value));
     }
     if let Some(cr) = display_crit {
-        parts.push(format!(
-            "crit {}",
-            format_sensor_value(kind, cr, temp_unit, true)
-        ));
+        let value = format_sensor_value(kind, cr, temp_unit, true);
+        parts.push(fl!("tab-sensors-bound-crit", value = value));
     }
 
     if !parts.is_empty() {
@@ -1852,7 +1854,7 @@ fn format_bounds_caption(
 
     let lo_str = format_sensor_value(kind, scale_min, temp_unit, true);
     let hi_str = format_sensor_value(kind, scale_max, temp_unit, true);
-    format!("range {lo_str}–{hi_str}")
+    fl!("tab-sensors-bound-range", min = lo_str, max = hi_str)
 }
 
 fn ratio_to_fill_units(ratio: f32) -> u16 {
@@ -1899,7 +1901,8 @@ fn fallback_fan_label(fan: &FanReading, visible_pos: usize, duplicate_generic: b
     let trimmed = fan.label.trim();
     if is_generic_fan_label(trimmed) {
         if duplicate_generic {
-            return format!("Fan {}", visible_pos + 1);
+            let index = visible_pos + 1;
+            return fl!("tab-sensors-fan-numbered", index = index);
         }
         let num = trimmed
             .get(3..)
@@ -1907,7 +1910,7 @@ fn fallback_fan_label(fan: &FanReading, visible_pos: usize, duplicate_generic: b
             .filter(|&n| n > 0)
             .or_else(|| (fan.id.channel > 0).then_some(fan.id.channel))
             .unwrap_or_else(|| u32::try_from(visible_pos + 1).unwrap_or(1));
-        return format!("Fan {num}");
+        return fl!("tab-sensors-fan-numbered", index = num);
     }
     trimmed.to_owned()
 }

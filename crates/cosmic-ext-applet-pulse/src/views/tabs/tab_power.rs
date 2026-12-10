@@ -19,6 +19,7 @@ use pulse_telemetry::{
 };
 
 use crate::applet::Message;
+use crate::fl;
 use crate::format::fmt_percent;
 use crate::icons::PulseIcon;
 use crate::views::tabs::{
@@ -257,7 +258,7 @@ fn render_battery_details_block<'a>(
 
     if let Some(ref electrical) = bat.electrical_text {
         details = details.push(kv_row(
-            "Voltage / Current",
+            fl!("tab-power-label-voltage-current"),
             electrical.clone(),
             bat.secondary_text,
             bat.primary_text,
@@ -266,7 +267,7 @@ fn render_battery_details_block<'a>(
 
     if let Some(ref stored_full) = bat.energy_stored_full_text {
         details = details.push(kv_row(
-            "Stored / Full",
+            fl!("tab-power-label-stored-full"),
             stored_full.clone(),
             bat.secondary_text,
             bat.primary_text,
@@ -275,7 +276,7 @@ fn render_battery_details_block<'a>(
 
     if let Some(ref design) = bat.energy_design_text {
         details = details.push(kv_row(
-            "Design Capacity",
+            fl!("tab-power-label-design-capacity"),
             design.clone(),
             bat.secondary_text,
             bat.primary_text,
@@ -286,7 +287,7 @@ fn render_battery_details_block<'a>(
     details = details.push(render_battery_health_block(ctx, bat));
 
     details = details.push(kv_row(
-        "Cycle Count",
+        fl!("tab-power-label-cycle-count"),
         bat.cycle_count_text.clone(),
         bat.secondary_text,
         bat.primary_text,
@@ -294,7 +295,7 @@ fn render_battery_details_block<'a>(
 
     if let Some(ref thresholds) = bat.thresholds_text {
         details = details.push(kv_row(
-            "Charge Thresholds",
+            fl!("tab-power-label-charge-thresholds"),
             thresholds.clone(),
             bat.secondary_text,
             bat.primary_text,
@@ -350,7 +351,7 @@ fn render_battery_health_block<'a>(
         .spacing(8)
         .width(Length::Fill)
         .push(
-            widget::text::caption("Battery Health")
+            widget::text::caption(fl!("tab-power-label-battery-health"))
                 .size(11.0)
                 .class(theme::Text::Color(rgba8_to_color(bat.secondary_text))),
         )
@@ -385,7 +386,7 @@ fn render_system_power_card<'a>(
     desktop_ac_badge: Option<&BadgeModel>,
 ) -> Element<'a, Message> {
     let header_right = desktop_ac_badge.map_or_else(
-        || muted_caption("Read-only", sys.secondary_text),
+        || muted_caption(fl!("tab-power-badge-read-only"), sys.secondary_text),
         |ac| status_badge(ac.label.clone(), ac.color),
     );
 
@@ -395,28 +396,32 @@ fn render_system_power_card<'a>(
         .push(section_header(
             PulseIcon::Pulse,
             sys.icon_color,
-            "System Power & Graphics",
+            fl!("tab-power-section-system-power"),
             Some(header_right),
         ))
         .push(badge_kv_row(
-            "Power Profile",
+            fl!("tab-power-label-power-profile"),
             &sys.profile_badge,
             sys.secondary_text,
         ));
 
     if let Some(ref gfx) = sys.graphics_mode_badge {
-        content = content.push(badge_kv_row("Graphics Mode", gfx, sys.secondary_text));
+        content = content.push(badge_kv_row(
+            fl!("tab-power-label-graphics-mode"),
+            gfx,
+            sys.secondary_text,
+        ));
     } else {
         content = content.push(kv_row(
-            "Graphics Mode",
-            "Unavailable",
+            fl!("tab-power-label-graphics-mode"),
+            fl!("tab-power-unavailable"),
             sys.secondary_text,
             sys.secondary_text,
         ));
     }
 
     content = content.push(badge_kv_row(
-        "Discrete GPU",
+        fl!("tab-power-label-discrete-gpu"),
         &sys.dgpu_badge,
         sys.secondary_text,
     ));
@@ -431,7 +436,7 @@ fn render_system_power_card<'a>(
     }
 
     content = content.push(kv_row(
-        "Charge Thresholds",
+        fl!("tab-power-label-charge-thresholds"),
         sys.thresholds_text.clone(),
         sys.secondary_text,
         if sys.thresholds_available {
@@ -445,7 +450,7 @@ fn render_system_power_card<'a>(
 }
 
 fn badge_kv_row<'a>(
-    label: &'static str,
+    label: impl Into<String>,
     badge: &BadgeModel,
     secondary_color: Rgba8,
 ) -> Element<'a, Message> {
@@ -454,7 +459,7 @@ fn badge_kv_row<'a>(
         .spacing(8)
         .width(Length::Fill)
         .push(
-            widget::text::caption(label)
+            widget::text::caption(label.into())
                 .size(11.0)
                 .class(theme::Text::Color(rgba8_to_color(secondary_color))),
         )
@@ -584,7 +589,7 @@ fn build_power_tab_model(ctx: &TabContext<'_>) -> PowerTabModel {
         .collect();
 
     let desktop_empty = batteries.is_empty().then(|| DesktopEmptyModel {
-        title: String::from("Desktop Power · No Battery Detected"),
+        title: fl!("tab-power-desktop-empty-title"),
         subtitle: desktop_empty_subtitle(ac_state),
         icon_color: base_colors.secondary_text,
         secondary_text: base_colors.secondary_text,
@@ -612,21 +617,21 @@ fn build_ac_mains_badge(
         Some(true) => (
             AcMainsState::Online,
             BadgeModel {
-                label: String::from("AC Online"),
+                label: fl!("tab-power-ac-online"),
                 color: ok_color,
             },
         ),
         Some(false) => (
             AcMainsState::OnBattery,
             BadgeModel {
-                label: String::from("On Battery"),
+                label: fl!("tab-power-ac-on-battery"),
                 color: accent_color,
             },
         ),
         None => (
             AcMainsState::Unknown,
             BadgeModel {
-                label: String::from("AC Unknown"),
+                label: fl!("tab-power-ac-unknown"),
                 color: secondary_text,
             },
         ),
@@ -635,15 +640,9 @@ fn build_ac_mains_badge(
 
 fn desktop_empty_subtitle(ac_state: AcMainsState) -> String {
     match ac_state {
-        AcMainsState::Online => String::from(
-            "AC Online — running on external mains power. System power profile and graphics status are shown below.",
-        ),
-        AcMainsState::OnBattery => String::from(
-            "Mains offline reported with no present battery detected. System power profile and graphics status are shown below.",
-        ),
-        AcMainsState::Unknown => String::from(
-            "AC Unknown — no system battery detected. System power profile and graphics status are shown below.",
-        ),
+        AcMainsState::Online => fl!("tab-power-desktop-empty-online"),
+        AcMainsState::OnBattery => fl!("tab-power-desktop-empty-on-battery"),
+        AcMainsState::Unknown => fl!("tab-power-desktop-empty-unknown"),
     }
 }
 
@@ -725,11 +724,12 @@ fn build_battery_card_model(
     let is_primary = idx == 0;
     let trimmed_name = bat.name.trim();
     let title = if trimmed_name.is_empty() {
-        format!("Battery {}", idx + 1)
+        let index = idx + 1;
+        fl!("tab-power-battery-numbered", index = index)
     } else {
-        format!(
-            "Battery · {}",
-            truncate_ellipsis(trimmed_name, MAX_BATTERY_NAME_CHARS)
+        fl!(
+            "tab-power-battery-named",
+            name = truncate_ellipsis(trimmed_name, MAX_BATTERY_NAME_CHARS)
         )
     };
 
@@ -817,23 +817,23 @@ fn build_battery_status_badge(
 ) -> BadgeModel {
     match status {
         BatteryStatus::Charging => BadgeModel {
-            label: String::from("Charging"),
+            label: fl!("tab-power-status-charging"),
             color: ok_color,
         },
         BatteryStatus::Discharging => BadgeModel {
-            label: String::from("Discharging"),
+            label: fl!("tab-power-status-discharging"),
             color: severity_color(resolved.icon, resolved, charge_severity),
         },
         BatteryStatus::Full => BadgeModel {
-            label: String::from("Full"),
+            label: fl!("tab-power-status-full"),
             color: ok_color,
         },
         BatteryStatus::NotCharging => BadgeModel {
-            label: String::from("Not Charging"),
+            label: fl!("tab-power-status-not-charging"),
             color: resolved.secondary_text,
         },
         BatteryStatus::Unknown => BadgeModel {
-            label: String::from("Unknown"),
+            label: fl!("tab-power-status-unknown"),
             color: resolved.secondary_text,
         },
     }
@@ -845,20 +845,24 @@ fn build_low_battery_alert_note(
     warn_pct: f32,
     crit_pct: f32,
 ) -> Option<String> {
-    let suffix = if status == BatteryStatus::Charging {
-        " · Charging"
-    } else {
-        ""
-    };
+    let charging = status == BatteryStatus::Charging;
     match severity {
-        AlertSeverity::Critical => Some(format!(
-            "Critical battery level (≤ {:.0}%){suffix}",
-            crit_pct.clamp(0.0, 100.0)
-        )),
-        AlertSeverity::Warn => Some(format!(
-            "Low battery warning (≤ {:.0}%){suffix}",
-            warn_pct.clamp(0.0, 100.0)
-        )),
+        AlertSeverity::Critical => {
+            let percent = format!("{:.0}", crit_pct.clamp(0.0, 100.0));
+            if charging {
+                Some(fl!("tab-power-alert-critical-charging", percent = percent))
+            } else {
+                Some(fl!("tab-power-alert-critical", percent = percent))
+            }
+        }
+        AlertSeverity::Warn => {
+            let percent = format!("{:.0}", warn_pct.clamp(0.0, 100.0));
+            if charging {
+                Some(fl!("tab-power-alert-low-charging", percent = percent))
+            } else {
+                Some(fl!("tab-power-alert-low", percent = percent))
+            }
+        }
         AlertSeverity::Normal => None,
     }
 }
@@ -891,17 +895,22 @@ fn format_battery_wattage(
 
 fn format_eta_hm(secs: u64) -> String {
     if secs < 60 {
-        return String::from("<1m");
+        return fl!("tab-power-duration-under-min");
     }
     let total_mins = secs / 60;
     let hours = total_mins / 60;
     let mins = total_mins % 60;
     if hours > 99 {
-        String::from("99h+")
+        fl!("tab-power-duration-over-99h")
     } else if hours > 0 {
-        format!("{hours}h {mins:02}m")
+        let mins_padded = format!("{mins:02}");
+        fl!(
+            "tab-power-duration-hours-mins",
+            hours = hours,
+            mins = mins_padded
+        )
     } else {
-        format!("{mins}m")
+        fl!("tab-power-duration-mins", mins = mins)
     }
 }
 
@@ -909,13 +918,13 @@ fn format_battery_eta(bat: &BatterySnapshot, ac_online: Option<bool>) -> Option<
     match bat.status {
         BatteryStatus::Discharging => bat
             .time_to_empty_secs
-            .map(|s| format!("{} remaining", format_eta_hm(s))),
+            .map(|s| fl!("tab-power-eta-remaining", duration = format_eta_hm(s))),
         BatteryStatus::Charging => bat
             .time_to_full_secs
-            .map(|s| format!("{} until full", format_eta_hm(s))),
-        BatteryStatus::Full => Some(String::from("Fully charged")),
+            .map(|s| fl!("tab-power-eta-until-full", duration = format_eta_hm(s))),
+        BatteryStatus::Full => Some(fl!("tab-power-eta-fully-charged")),
         BatteryStatus::NotCharging if ac_online == Some(true) => {
-            Some(String::from("Not charging (on AC)"))
+            Some(fl!("tab-power-eta-not-charging-ac"))
         }
         BatteryStatus::NotCharging | BatteryStatus::Unknown => None,
     }
@@ -954,7 +963,7 @@ fn format_battery_health(
     resolved: &ResolvedModuleColors,
 ) -> (String, Option<f32>, Rgba8) {
     let Some(h) = health_percent.filter(|v| v.is_finite() && *v >= 0.0) else {
-        return (String::from("Unavailable"), None, resolved.secondary_text);
+        return (fl!("tab-power-unavailable"), None, resolved.secondary_text);
     };
     let clamped_display = h.min(150.0);
     let ratio = (clamped_display / 100.0).clamp(0.0, 1.0);
@@ -970,10 +979,9 @@ fn format_battery_health(
 
 fn format_cycle_count(cycle_count: Option<u32>) -> String {
     match cycle_count {
-        None => String::from("Not reported"),
-        Some(0) => String::from("Not reported (0)"),
-        Some(1) => String::from("1 cycle"),
-        Some(n) => format!("{n} cycles"),
+        None => fl!("tab-power-cycles-not-reported"),
+        Some(0) => fl!("tab-power-cycles-not-reported-zero"),
+        Some(n) => fl!("tab-power-cycles-count", count = n),
     }
 }
 
@@ -1003,9 +1011,13 @@ fn format_charge_thresholds(start: Option<u8>, end: Option<u8>) -> Option<String
     let s = start.filter(|&v| v <= 100);
     let e = end.filter(|&v| v <= 100);
     match (s, e) {
-        (Some(start_pct), Some(end_pct)) => Some(format!("Start {start_pct}% · Stop {end_pct}%")),
-        (Some(start_pct), None) => Some(format!("Start {start_pct}%")),
-        (None, Some(end_pct)) => Some(format!("Stop {end_pct}%")),
+        (Some(start_pct), Some(end_pct)) => Some(fl!(
+            "tab-power-thresholds-start-stop",
+            start = start_pct,
+            stop = end_pct
+        )),
+        (Some(start_pct), None) => Some(fl!("tab-power-thresholds-start-only", start = start_pct)),
+        (None, Some(end_pct)) => Some(fl!("tab-power-thresholds-stop-only", stop = end_pct)),
         (None, None) => None,
     }
 }
@@ -1060,7 +1072,7 @@ fn build_system_power_model(
 
     let (thresholds_text, thresholds_available) = match resolved_thresholds {
         Some(text) => (text, true),
-        None => (String::from("Default / Unsupported"), false),
+        None => (fl!("tab-power-thresholds-unsupported"), false),
     };
 
     SystemPowerModel {
@@ -1086,22 +1098,22 @@ fn build_power_profile_badge(
 ) -> BadgeModel {
     match profile {
         Some(PowerProfile::Performance) => BadgeModel {
-            label: String::from("Performance"),
+            label: fl!("tab-power-profile-performance"),
             color: warn_color,
         },
         Some(PowerProfile::Balanced) => BadgeModel {
-            label: String::from("Balanced"),
+            label: fl!("tab-power-profile-balanced"),
             color: accent_color,
         },
         Some(PowerProfile::Battery) => BadgeModel {
-            label: String::from("Battery"),
+            label: fl!("tab-power-profile-battery"),
             color: ok_color,
         },
         Some(PowerProfile::Other(raw)) => {
             let trimmed = raw.trim();
             if trimmed.is_empty() {
                 BadgeModel {
-                    label: String::from("Unavailable"),
+                    label: fl!("tab-power-unavailable"),
                     color: secondary_text,
                 }
             } else {
@@ -1112,7 +1124,7 @@ fn build_power_profile_badge(
             }
         }
         None => BadgeModel {
-            label: String::from("Unavailable"),
+            label: fl!("tab-power-unavailable"),
             color: secondary_text,
         },
     }
@@ -1128,19 +1140,19 @@ fn build_graphics_mode_badge(
 ) -> Option<BadgeModel> {
     match mode {
         GraphicsMode::Integrated => Some(BadgeModel {
-            label: String::from("Integrated"),
+            label: fl!("tab-power-gfx-integrated"),
             color: ok_color,
         }),
         GraphicsMode::Hybrid => Some(BadgeModel {
-            label: String::from("Hybrid"),
+            label: fl!("tab-power-gfx-hybrid"),
             color: accent_color,
         }),
         GraphicsMode::Nvidia => Some(BadgeModel {
-            label: String::from("NVIDIA"),
+            label: fl!("tab-power-gfx-nvidia"),
             color: gpu_color,
         }),
         GraphicsMode::Compute => Some(BadgeModel {
-            label: String::from("Compute"),
+            label: fl!("tab-power-gfx-compute"),
             color: warn_color,
         }),
         GraphicsMode::Other(raw) => {
@@ -1181,7 +1193,7 @@ fn build_dgpu_power_state(
         return (
             DgpuPowerStatus::PoweredOff,
             BadgeModel {
-                label: String::from("Powered Off"),
+                label: fl!("tab-power-dgpu-powered-off"),
                 color: secondary_text,
             },
             detail,
@@ -1197,7 +1209,7 @@ fn build_dgpu_power_state(
             GpuPowerState::Active | GpuPowerState::Unknown => (
                 DgpuPowerStatus::Active,
                 BadgeModel {
-                    label: String::from("Active"),
+                    label: fl!("tab-power-dgpu-active"),
                     color: gpu_color,
                 },
                 detail,
@@ -1205,7 +1217,7 @@ fn build_dgpu_power_state(
             GpuPowerState::SuspendedD3 => (
                 DgpuPowerStatus::SuspendedD3Cold,
                 BadgeModel {
-                    label: String::from("Suspended (D3cold)"),
+                    label: fl!("tab-power-dgpu-suspended-d3cold"),
                     color: ok_color,
                 },
                 detail,
@@ -1213,7 +1225,7 @@ fn build_dgpu_power_state(
             GpuPowerState::Transitioning => (
                 DgpuPowerStatus::Transitioning,
                 BadgeModel {
-                    label: String::from("Transitioning"),
+                    label: fl!("tab-power-dgpu-transitioning"),
                     color: warn_color,
                 },
                 detail,
@@ -1225,7 +1237,7 @@ fn build_dgpu_power_state(
         (
             DgpuPowerStatus::Active,
             BadgeModel {
-                label: String::from("Active"),
+                label: fl!("tab-power-dgpu-active"),
                 color: gpu_color,
             },
             None,
@@ -1234,7 +1246,7 @@ fn build_dgpu_power_state(
         (
             DgpuPowerStatus::NoneDetected,
             BadgeModel {
-                label: String::from("None detected"),
+                label: fl!("tab-power-dgpu-none-detected"),
                 color: secondary_text,
             },
             None,
@@ -1290,7 +1302,7 @@ fn format_nvidia_detail(nv: &NvidiaGpuSnapshot) -> Option<String> {
     let raw = match (name.is_empty(), bdf.is_empty()) {
         (false, false) => format!("{name} · {bdf}"),
         (false, true) => name.to_owned(),
-        (true, false) => format!("NVIDIA GPU · {bdf}"),
+        (true, false) => fl!("tab-power-dgpu-nvidia-fallback", bdf = bdf),
         (true, true) => return None,
     };
     Some(truncate_ellipsis(&raw, MAX_DGPU_DETAIL_CHARS))
@@ -1312,7 +1324,7 @@ fn format_drm_detail(drm: &DrmGpuSnapshot) -> Option<String> {
     let raw = match (drv.is_empty(), id.is_empty()) {
         (false, false) => format!("{vendor} ({drv}) · {id}"),
         (false, true) => format!("{vendor} ({drv})"),
-        (true, false) => format!("{vendor} GPU · {id}"),
+        (true, false) => fl!("tab-power-dgpu-vendor-fallback", vendor = vendor, id = id),
         (true, true) => return None,
     };
     Some(truncate_ellipsis(&raw, MAX_DGPU_DETAIL_CHARS))

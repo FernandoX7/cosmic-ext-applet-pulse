@@ -18,6 +18,7 @@ use pulse_telemetry::{
 };
 
 use crate::applet::Message;
+use crate::fl;
 use crate::format::{fmt_bytes_compact, fmt_percent, fmt_storage_rate, fmt_temp};
 use crate::icons::PulseIcon;
 use crate::sandbox::flatpak_banner;
@@ -86,15 +87,6 @@ const MAX_MOUNT_DEVICE_CHARS: usize = 26;
 /// Maximum characters for rendered `critical_warnings` diagnostic text.
 const MAX_WARNING_TEXT_CHARS: usize = 56;
 
-/// Flatpak sandbox detail note displayed above/alongside `UDisks2` drive diagnostics.
-const FLATPAK_MOUNTS_DETAIL: &str = "Host filesystem mounts are hidden inside the Flatpak sandbox; showing UDisks2 drive diagnostics.";
-
-/// Fallback message when `UDisks2` SMART telemetry has not populated any drives.
-const SMART_EMPTY_MESSAGE: &str = "UDisks2 SMART telemetry unavailable or awaiting first scan";
-
-/// Transient status message shown when an explicit SMART refresh is in progress and no cached drives exist.
-const SMART_REFRESHING_MESSAGE: &str = "Querying UDisks2 SMART diagnostics…";
-
 /// Semantic health badge state for a `UDisks2` SMART drive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SmartBadgeState {
@@ -109,11 +101,11 @@ enum SmartBadgeState {
 }
 
 impl SmartBadgeState {
-    const fn label(self) -> &'static str {
+    fn label(self) -> String {
         match self {
-            Self::Ok => "SMART OK",
-            Self::Warn | Self::Critical => "SMART WARN",
-            Self::Unknown => "SMART N/A",
+            Self::Ok => fl!("tab-storage-smart-badge-ok"),
+            Self::Warn | Self::Critical => fl!("tab-storage-smart-badge-warn"),
+            Self::Unknown => fl!("tab-storage-smart-badge-na"),
         }
     }
 
@@ -137,7 +129,7 @@ enum MetricTone {
 /// Single key-value diagnostic metric rendered inside a drive's 2-column SMART grid.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SmartMetricCell {
-    label: &'static str,
+    label: String,
     value: String,
     tone: MetricTone,
 }
@@ -147,7 +139,7 @@ struct SmartMetricCell {
 struct SmartDriveModel {
     title: String,
     subtitle: Option<String>,
-    protocol_tag: Option<&'static str>,
+    protocol_tag: Option<String>,
     badge: SmartBadgeState,
     metrics: Vec<SmartMetricCell>,
     warnings_text: Option<String>,
@@ -158,11 +150,11 @@ struct SmartDriveModel {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SmartSectionModel {
     cache_status_text: String,
-    refresh_label: &'static str,
+    refresh_label: String,
     refresh_disabled: bool,
     overall_severity: AlertSeverity,
     drives: Vec<SmartDriveModel>,
-    empty_message: &'static str,
+    empty_message: String,
 }
 
 /// Pure presentation model for one block device in the Live Block I/O section.
@@ -170,7 +162,7 @@ struct SmartSectionModel {
 struct DiskThroughputModel {
     name: String,
     model: Option<String>,
-    kind_tag: Option<&'static str>,
+    kind_tag: Option<String>,
     capacity_text: Option<String>,
     read_bps: f64,
     write_bps: f64,
@@ -258,11 +250,8 @@ fn render_storage_tab<'a>(ctx: &TabContext<'a>, model: &StorageTabModel) -> Elem
         .width(Length::Fill);
 
     if model.show_flatpak_banner {
-        body = body.push(flatpak_banner(
-            Some(FLATPAK_MOUNTS_DETAIL),
-            &ctx.resolver,
-            ctx.config,
-        ));
+        let detail = fl!("tab-storage-flatpak-mounts-detail");
+        body = body.push(flatpak_banner(Some(&detail), &ctx.resolver, ctx.config));
     }
 
     body = body.push(render_smart_section(model));
@@ -277,8 +266,8 @@ fn render_storage_tab<'a>(ctx: &TabContext<'a>, model: &StorageTabModel) -> Elem
         body = body.push(empty_state_card(
             PulseIcon::Storage,
             model.colors.icon,
-            "No Storage Devices",
-            "No block devices or mounted filesystems detected.",
+            fl!("tab-storage-empty-title"),
+            fl!("tab-storage-empty-subtitle"),
             model.colors.secondary_text,
         ));
     }
@@ -291,8 +280,8 @@ fn render_smart_section<'a>(model: &StorageTabModel) -> Element<'a, Message> {
     let smart = &model.smart;
 
     let refresh_btn = action_button(
-        smart.refresh_label,
-        "Force an immediate read-only UDisks2 SMART diagnostics refresh",
+        smart.refresh_label.clone(),
+        fl!("tab-storage-refresh-a11y"),
         smart.refresh_disabled,
         Message::RefreshSmart,
     );
@@ -315,12 +304,15 @@ fn render_smart_section<'a>(model: &StorageTabModel) -> Element<'a, Message> {
         .push(section_header(
             PulseIcon::Storage,
             icon_color,
-            "SMART Diagnostics",
+            fl!("tab-storage-section-smart"),
             Some(header_controls.into()),
         ));
 
     if smart.drives.is_empty() {
-        col = col.push(muted_caption(smart.empty_message, colors.secondary_text));
+        col = col.push(muted_caption(
+            smart.empty_message.clone(),
+            colors.secondary_text,
+        ));
     } else {
         for (idx, drive) in smart.drives.iter().enumerate() {
             if idx > 0 {
@@ -351,8 +343,8 @@ fn render_smart_drive<'a>(
                 .class(theme::Text::Color(rgba8_to_color(colors.primary_text))),
         );
 
-    if let Some(proto) = drive.protocol_tag {
-        header = header.push(tag_pill(proto, colors.icon));
+    if let Some(ref proto) = drive.protocol_tag {
+        header = header.push(tag_pill(proto.clone(), colors.icon));
     }
 
     let badge_color = match drive.badge {
@@ -382,17 +374,20 @@ fn render_smart_drive<'a>(
 
     if let Some(ref warnings) = drive.warnings_text {
         col = col.push(
-            widget::text::caption(format!("Warning: {warnings}"))
-                .size(10.5)
-                .font(font::semibold())
-                .class(theme::Text::Color(rgba8_to_color(colors.critical))),
+            widget::text::caption(fl!(
+                "tab-storage-smart-warning",
+                details = warnings.as_str()
+            ))
+            .size(10.5)
+            .font(font::semibold())
+            .class(theme::Text::Color(rgba8_to_color(colors.critical))),
         );
     }
 
     if drive.metrics.is_empty() {
         if drive.warnings_text.is_none() {
             col = col.push(muted_caption(
-                "No detailed SMART counters reported",
+                fl!("tab-storage-smart-no-counters"),
                 colors.secondary_text,
             ));
         }
@@ -446,7 +441,7 @@ fn render_smart_metric_cell<'a>(
         .spacing(4)
         .width(Length::Fill)
         .push(
-            widget::text::caption(cell.label)
+            widget::text::caption(cell.label.clone())
                 .size(10.5)
                 .wrapping(Wrapping::None)
                 .class(theme::Text::Color(rgba8_to_color(colors.secondary_text))),
@@ -491,7 +486,7 @@ fn render_throughput_section<'a>(
         .push(section_header(
             PulseIcon::Storage,
             colors.icon,
-            "Block I/O",
+            fl!("tab-storage-section-block-io"),
             Some(agg_io.into()),
         ));
 
@@ -524,8 +519,8 @@ fn render_disk_throughput_row<'a>(
                 .class(theme::Text::Color(rgba8_to_color(colors.primary_text))),
         );
 
-    if let Some(kind) = disk.kind_tag {
-        top = top.push(tag_pill(kind, colors.secondary_text));
+    if let Some(ref kind) = disk.kind_tag {
+        top = top.push(tag_pill(kind.clone(), colors.secondary_text));
     }
 
     if let Some(ref model_name) = disk.model {
@@ -611,11 +606,7 @@ fn render_mounts_section<'a>(
     let icon_color = severity_color(mounts.overall_severity, colors, colors.icon);
 
     let count_badge = (!mounts.rows.is_empty()).then(|| {
-        let label = if mounts.rows.len() == 1 {
-            String::from("1 volume")
-        } else {
-            format!("{} volumes", mounts.rows.len())
-        };
+        let label = fl!("tab-storage-mounts-count", count = mounts.rows.len());
         mono_text(label, 10.0, colors.secondary_text)
     });
 
@@ -625,13 +616,13 @@ fn render_mounts_section<'a>(
         .push(section_header(
             PulseIcon::Storage,
             icon_color,
-            "Mounted Filesystems",
+            fl!("tab-storage-section-mounts"),
             count_badge,
         ));
 
     if mounts.rows.is_empty() {
         col = col.push(muted_caption(
-            "No local mounted filesystems reported.",
+            fl!("tab-storage-mounts-empty"),
             colors.secondary_text,
         ));
     } else {
@@ -683,7 +674,7 @@ fn render_mount_row<'a>(
         );
 
     if row.read_only {
-        top = top.push(tag_pill("RO", colors.secondary_text));
+        top = top.push(tag_pill(fl!("tab-storage-badge-ro"), colors.secondary_text));
     }
 
     top = top
@@ -731,10 +722,10 @@ fn render_mount_row<'a>(
     col.into()
 }
 
-fn tag_pill<'a>(label: &'static str, tint: Rgba8) -> Element<'a, Message> {
+fn tag_pill<'a>(label: impl Into<String>, tint: Rgba8) -> Element<'a, Message> {
     let color = rgba8_to_color(tint);
     widget::container(
-        widget::text::caption(label)
+        widget::text::caption(label.into())
             .size(9.5)
             .font(font::mono())
             .wrapping(Wrapping::None)
@@ -855,17 +846,17 @@ fn build_smart_section_model(
     SmartSectionModel {
         cache_status_text,
         refresh_label: if smart_refreshing {
-            "Refreshing…"
+            fl!("tab-storage-refreshing")
         } else {
-            "Refresh"
+            fl!("common-refresh")
         },
         refresh_disabled: smart_refreshing,
         overall_severity,
         drives,
         empty_message: if smart_refreshing {
-            SMART_REFRESHING_MESSAGE
+            fl!("tab-storage-smart-refreshing-msg")
         } else {
-            SMART_EMPTY_MESSAGE
+            fl!("tab-storage-smart-empty")
         },
     }
 }
@@ -892,7 +883,10 @@ fn build_smart_drive_model(
             .rsplit('/')
             .next()
             .filter(|s| !s.is_empty())
-            .map_or_else(|| String::from("Drive"), |s| truncate_ellipsis(s, 22))
+            .map_or_else(
+                || fl!("tab-storage-drive-fallback"),
+                |s| truncate_ellipsis(s, 22),
+            )
     };
 
     let model_text = if smart.device_name.is_empty() {
@@ -919,8 +913,8 @@ fn build_smart_drive_model(
     };
 
     let protocol_tag = match smart.protocol {
-        SmartProtocol::Nvme => Some("NVMe"),
-        SmartProtocol::Ata => Some("ATA"),
+        SmartProtocol::Nvme => Some(fl!("tab-storage-tag-nvme")),
+        SmartProtocol::Ata => Some(fl!("tab-storage-tag-ata")),
         SmartProtocol::Unknown => None,
     };
 
@@ -973,7 +967,7 @@ fn build_smart_metrics(
 
     if let Some(c) = temp_c {
         metrics.push(SmartMetricCell {
-            label: "Temp",
+            label: fl!("tab-storage-metric-temp"),
             value: fmt_temp(Some(c), config.units.temp, 0).to_string(),
             tone: severity_to_tone(temp_severity),
         });
@@ -1002,7 +996,7 @@ fn push_nvme_smart_metrics(
             MetricTone::Normal
         };
         metrics.push(SmartMetricCell {
-            label: "Wear",
+            label: fl!("tab-storage-metric-wear"),
             value: format!("{wear}%"),
             tone,
         });
@@ -1020,7 +1014,7 @@ fn push_nvme_smart_metrics(
             MetricTone::Normal
         };
         metrics.push(SmartMetricCell {
-            label: "Avail. Spare",
+            label: fl!("tab-storage-metric-avail-spare"),
             value: format!("{avail}%"),
             tone,
         });
@@ -1028,7 +1022,7 @@ fn push_nvme_smart_metrics(
 
     if let Some(written) = smart.total_data_written_bytes {
         metrics.push(SmartMetricCell {
-            label: "Data Written",
+            label: fl!("tab-storage-metric-data-written"),
             value: format_data_written(written, size_std),
             tone: MetricTone::Normal,
         });
@@ -1036,7 +1030,7 @@ fn push_nvme_smart_metrics(
 
     if let Some(hours) = smart.power_on_hours {
         metrics.push(SmartMetricCell {
-            label: "Power-On",
+            label: fl!("tab-storage-metric-power-on"),
             value: format_power_on_hours(hours),
             tone: MetricTone::Normal,
         });
@@ -1044,7 +1038,7 @@ fn push_nvme_smart_metrics(
 
     if let Some(errors) = smart.media_errors {
         metrics.push(SmartMetricCell {
-            label: "Media Errors",
+            label: fl!("tab-storage-metric-media-errors"),
             value: format_u64_grouped(errors),
             tone: if errors > 0 {
                 MetricTone::Warn
@@ -1056,7 +1050,7 @@ fn push_nvme_smart_metrics(
 
     if let Some(read_bytes) = smart.total_data_read_bytes {
         metrics.push(SmartMetricCell {
-            label: "Data Read",
+            label: fl!("tab-storage-metric-data-read"),
             value: format_data_volume(read_bytes, size_std),
             tone: MetricTone::Normal,
         });
@@ -1064,7 +1058,7 @@ fn push_nvme_smart_metrics(
 
     if let Some(unsafe_off) = smart.unsafe_shutdowns {
         metrics.push(SmartMetricCell {
-            label: "Unsafe Off",
+            label: fl!("tab-storage-metric-unsafe-off"),
             value: format_u64_grouped(unsafe_off),
             tone: MetricTone::Normal,
         });
@@ -1072,7 +1066,7 @@ fn push_nvme_smart_metrics(
 
     if let Some(cycles) = smart.power_cycles {
         metrics.push(SmartMetricCell {
-            label: "Power Cycles",
+            label: fl!("tab-storage-metric-power-cycles"),
             value: format_u64_grouped(cycles),
             tone: MetricTone::Normal,
         });
@@ -1082,7 +1076,7 @@ fn push_nvme_smart_metrics(
 fn push_ata_smart_metrics(smart: &SmartHealthSnapshot, metrics: &mut Vec<SmartMetricCell>) {
     if let Some(hours) = smart.power_on_hours {
         metrics.push(SmartMetricCell {
-            label: "Power-On",
+            label: fl!("tab-storage-metric-power-on"),
             value: format_power_on_hours(hours),
             tone: MetricTone::Normal,
         });
@@ -1090,7 +1084,7 @@ fn push_ata_smart_metrics(smart: &SmartHealthSnapshot, metrics: &mut Vec<SmartMe
 
     if let Some(bad) = smart.bad_sectors {
         metrics.push(SmartMetricCell {
-            label: "Bad Sectors",
+            label: fl!("tab-storage-metric-bad-sectors"),
             value: format_u64_grouped(bad),
             tone: if bad > 0 {
                 MetricTone::Warn
@@ -1102,7 +1096,7 @@ fn push_ata_smart_metrics(smart: &SmartHealthSnapshot, metrics: &mut Vec<SmartMe
 
     if let Some(cycles) = smart.power_cycles {
         metrics.push(SmartMetricCell {
-            label: "Power Cycles",
+            label: fl!("tab-storage-metric-power-cycles"),
             value: format_u64_grouped(cycles),
             tone: MetricTone::Normal,
         });
@@ -1112,7 +1106,7 @@ fn push_ata_smart_metrics(smart: &SmartHealthSnapshot, metrics: &mut Vec<SmartMe
 fn push_unknown_smart_metrics(smart: &SmartHealthSnapshot, metrics: &mut Vec<SmartMetricCell>) {
     if let Some(hours) = smart.power_on_hours {
         metrics.push(SmartMetricCell {
-            label: "Power-On",
+            label: fl!("tab-storage-metric-power-on"),
             value: format_power_on_hours(hours),
             tone: MetricTone::Normal,
         });
@@ -1120,7 +1114,7 @@ fn push_unknown_smart_metrics(smart: &SmartHealthSnapshot, metrics: &mut Vec<Sma
 
     if let Some(bad) = smart.bad_sectors {
         metrics.push(SmartMetricCell {
-            label: "Bad Sectors",
+            label: fl!("tab-storage-metric-bad-sectors"),
             value: format_u64_grouped(bad),
             tone: if bad > 0 {
                 MetricTone::Warn
@@ -1132,7 +1126,7 @@ fn push_unknown_smart_metrics(smart: &SmartHealthSnapshot, metrics: &mut Vec<Sma
 
     if let Some(errors) = smart.media_errors {
         metrics.push(SmartMetricCell {
-            label: "Media Errors",
+            label: fl!("tab-storage-metric-media-errors"),
             value: format_u64_grouped(errors),
             tone: if errors > 0 {
                 MetricTone::Warn
@@ -1144,7 +1138,7 @@ fn push_unknown_smart_metrics(smart: &SmartHealthSnapshot, metrics: &mut Vec<Sma
 
     if let Some(cycles) = smart.power_cycles {
         metrics.push(SmartMetricCell {
-            label: "Power Cycles",
+            label: fl!("tab-storage-metric-power-cycles"),
             value: format_u64_grouped(cycles),
             tone: MetricTone::Normal,
         });
@@ -1208,8 +1202,8 @@ fn build_throughput_section_model(
                 .then(|| format_storage_size_adaptive(disk.size_bytes, size_std)),
             read_bps,
             write_bps,
-            read_text: format_disk_rate_labeled('R', read_bps, size_std),
-            write_text: format_disk_rate_labeled('W', write_bps, size_std),
+            read_text: format_disk_rate_labeled(true, read_bps, size_std),
+            write_text: format_disk_rate_labeled(false, write_bps, size_std),
             iops_busy_text,
             busy_severity,
             sparkline_cache_index,
@@ -1222,8 +1216,8 @@ fn build_throughput_section_model(
     ThroughputSectionModel {
         aggregate_read_bps,
         aggregate_write_bps,
-        header_read_text: format_disk_rate_labeled('R', aggregate_read_bps, size_std),
-        header_write_text: format_disk_rate_labeled('W', aggregate_write_bps, size_std),
+        header_read_text: format_disk_rate_labeled(true, aggregate_read_bps, size_std),
+        header_write_text: format_disk_rate_labeled(false, aggregate_write_bps, size_std),
         disks: rows,
     }
 }
@@ -1259,9 +1253,9 @@ fn build_mounts_section_model(
         };
 
         let free_text = (mount.total_bytes > 0).then(|| {
-            format!(
-                "{} free",
-                format_storage_size_adaptive(mount.available_bytes, size_std)
+            fl!(
+                "tab-storage-mount-free",
+                size = format_storage_size_adaptive(mount.available_bytes, size_std)
             )
         });
 
@@ -1473,23 +1467,43 @@ fn pick_chip_drive_temp_c(chip: &HwmonChip, config: &PulseConfig) -> Option<f32>
 // Pure Formatting Helpers
 // ============================================================================
 
-fn disk_kind_tag(kind: DiskKind, name: &str) -> Option<&'static str> {
+fn disk_kind_tag(kind: DiskKind, name: &str) -> Option<String> {
     match kind {
-        DiskKind::Nvme => Some("NVMe"),
-        DiskKind::Ssd => Some("SSD"),
-        DiskKind::Hdd => Some("HDD"),
-        DiskKind::Virtual if name.starts_with("dm-") => Some("DM"),
-        DiskKind::Virtual => Some("Virt"),
+        DiskKind::Nvme => Some(fl!("tab-storage-tag-nvme")),
+        DiskKind::Ssd => Some(fl!("tab-storage-tag-ssd")),
+        DiskKind::Hdd => Some(fl!("tab-storage-tag-hdd")),
+        DiskKind::Virtual if name.starts_with("dm-") => Some(fl!("tab-storage-tag-dm")),
+        DiskKind::Virtual => Some(fl!("tab-storage-tag-virt")),
         DiskKind::Other => None,
     }
 }
 
 fn format_smart_cache_status(ttl_secs: u64, age_secs: Option<u64>) -> String {
     match age_secs {
-        None => format!("{ttl_secs}s cached"),
-        Some(secs) if secs < 60 => format!("{ttl_secs}s cached · {secs}s ago"),
-        Some(secs) if secs < 3_600 => format!("{ttl_secs}s cached · {}m ago", secs / 60),
-        Some(secs) => format!("{ttl_secs}s cached · {}h ago", secs / 3_600),
+        None => fl!("tab-storage-smart-cache-ttl", ttl = ttl_secs),
+        Some(secs) if secs < 60 => {
+            fl!(
+                "tab-storage-smart-cache-secs-ago",
+                ttl = ttl_secs,
+                age = secs
+            )
+        }
+        Some(secs) if secs < 3_600 => {
+            let age = secs / 60;
+            fl!(
+                "tab-storage-smart-cache-mins-ago",
+                ttl = ttl_secs,
+                age = age
+            )
+        }
+        Some(secs) => {
+            let age = secs / 3_600;
+            fl!(
+                "tab-storage-smart-cache-hours-ago",
+                ttl = ttl_secs,
+                age = age
+            )
+        }
     }
 }
 
@@ -1511,7 +1525,10 @@ fn format_u64_grouped(value: u64) -> String {
 }
 
 fn format_power_on_hours(hours: u64) -> String {
-    format!("{} h", format_u64_grouped(hours))
+    fl!(
+        "tab-storage-power-on-hours",
+        hours = format_u64_grouped(hours)
+    )
 }
 
 /// Formats `NVMe` cumulative host data written cleanly as `TBW` (`>= 1 TB`) or
@@ -1565,12 +1582,17 @@ fn format_storage_capacity_pair(
 }
 
 fn format_disk_rate_labeled(
-    prefix: char,
+    is_read: bool,
     bytes_per_sec: f64,
     size_standard: SizeStandard,
 ) -> String {
     let rate = fmt_storage_rate(' ', bytes_per_sec, size_standard, 1);
-    format!("{prefix}:{rate}")
+    let rate_str = rate.as_str().trim_start();
+    if is_read {
+        fl!("tab-storage-io-read-rate", rate = rate_str)
+    } else {
+        fl!("tab-storage-io-write-rate", rate = rate_str)
+    }
 }
 
 fn format_iops(total_iops: f64) -> Option<String> {
@@ -1602,7 +1624,10 @@ fn format_iops_and_busy(
         Some(b) if b >= DISK_BUSY_WARN_PCT => AlertSeverity::Warn,
         _ => AlertSeverity::Normal,
     };
-    let busy_str = safe_busy.map(|b| format!("{} busy", fmt_percent(Some(b), 0)));
+    let busy_str = safe_busy.map(|b| {
+        let pct = fmt_percent(Some(b), 0);
+        fl!("tab-storage-io-busy", percent = pct.as_str())
+    });
 
     let text = match (iops_str, busy_str) {
         (Some(iops), Some(busy)) => Some(format!("{iops} · {busy}")),
@@ -1796,7 +1821,7 @@ mod tests {
 
             let drive = &model.smart.drives[0];
             assert_eq!(drive.title, "nvme0n1");
-            assert_eq!(drive.protocol_tag, Some("NVMe"));
+            assert_eq!(drive.protocol_tag.as_deref(), Some("NVMe"));
             assert_eq!(drive.badge, SmartBadgeState::Ok);
             assert_eq!(drive.badge.label(), "SMART OK");
             assert!(
@@ -1855,10 +1880,10 @@ mod tests {
         assert_eq!(model.smart.drives.len(), 1);
         let drive = &model.smart.drives[0];
         assert_eq!(drive.title, "sda");
-        assert_eq!(drive.protocol_tag, Some("ATA"));
+        assert_eq!(drive.protocol_tag.as_deref(), Some("ATA"));
         assert_eq!(drive.badge, SmartBadgeState::Ok);
 
-        let labels: Vec<&str> = drive.metrics.iter().map(|m| m.label).collect();
+        let labels: Vec<&str> = drive.metrics.iter().map(|m| m.label.as_str()).collect();
         assert!(labels.contains(&"Temp"));
         assert!(labels.contains(&"Power-On"));
         assert!(labels.contains(&"Bad Sectors"));
@@ -2026,9 +2051,9 @@ mod tests {
 
         // Virtual dm-0 is excluded because physical disks are present.
         assert_eq!(model.throughput.disks.len(), 10);
-        assert_eq!(model.throughput.disks[0].kind_tag, Some("NVMe"));
-        assert_eq!(model.throughput.disks[1].kind_tag, Some("SSD"));
-        assert_eq!(model.throughput.disks[2].kind_tag, Some("HDD"));
+        assert_eq!(model.throughput.disks[0].kind_tag.as_deref(), Some("NVMe"));
+        assert_eq!(model.throughput.disks[1].kind_tag.as_deref(), Some("SSD"));
+        assert_eq!(model.throughput.disks[2].kind_tag.as_deref(), Some("HDD"));
         assert_eq!(model.throughput.disks[0].read_text, "R: 10.0 MiB/s");
         assert_eq!(model.throughput.disks[0].write_text, "W: 5.0 MiB/s");
         assert_eq!(
@@ -2077,9 +2102,9 @@ mod tests {
         let model = build_storage_tab_model(&ctx, None);
 
         assert_eq!(model.throughput.disks.len(), 2);
-        assert_eq!(model.throughput.disks[0].kind_tag, Some("Virt"));
+        assert_eq!(model.throughput.disks[0].kind_tag.as_deref(), Some("Virt"));
         assert!(!model.throughput.disks[0].has_write_activity);
-        assert_eq!(model.throughput.disks[1].kind_tag, Some("DM"));
+        assert_eq!(model.throughput.disks[1].kind_tag.as_deref(), Some("DM"));
         drop(view(&ctx));
     }
 
@@ -2209,7 +2234,10 @@ mod tests {
         let model_native = build_storage_tab_model(&ctx_native, None);
         assert!(!model_native.show_flatpak_banner);
         assert_eq!(model_native.smart.drives.len(), 0);
-        assert_eq!(model_native.smart.empty_message, SMART_EMPTY_MESSAGE);
+        assert_eq!(
+            model_native.smart.empty_message,
+            "UDisks2 SMART telemetry unavailable or awaiting first scan"
+        );
         assert!(!model_native.smart.refresh_disabled);
         assert_eq!(model_native.throughput.disks.len(), 0);
         assert!(!model_native.mounts.show_section);

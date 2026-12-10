@@ -348,3 +348,233 @@ overview-fans-a11y-thermals-list = Thermals: { $items }
 overview-fans-a11y-open-tab = Open detailed Fans and Sensors tab
 overview-fans-a11y-open-tab-warn = Warning thermal threshold exceeded; open Fans and Sensors tab
 overview-fans-a11y-open-tab-critical = Critical thermal threshold exceeded; open Fans and Sensors tab
+
+# === Diagnostic Tabs (Network, Power, Sensors, Storage) ===
+
+### Network Tab
+tab-net-section-network = Network
+tab-net-empty-no-interfaces-title = No Network Interfaces
+tab-net-empty-no-interfaces-subtitle = No network interfaces were detected on this host.
+tab-net-empty-filtered-title = All Interfaces Hidden
+tab-net-empty-filtered-both = { $virtual_count } virtual and { $vpn_count } VPN interfaces are hidden. Use the filter buttons above to display them.
+tab-net-empty-filtered-virtual = { $count ->
+    [one] 1 virtual/container interface is hidden. Enable the Virtual filter above to display it.
+   *[other] { $count } virtual/container interfaces are hidden. Enable the Virtual filter above to display them.
+}
+tab-net-empty-filtered-vpn = { $count ->
+    [one] 1 VPN interface is hidden. Enable the VPN filter above to display it.
+   *[other] { $count } VPN interfaces are hidden. Enable the VPN filter above to display them.
+}
+tab-net-empty-filtered-generic = All interfaces are currently hidden by active filters.
+tab-net-link-up = Up
+tab-net-link-lower-layer-down = LowerLayerDown
+tab-net-link-dormant = Dormant
+tab-net-link-down = Down
+tab-net-link-unknown = Unknown
+tab-net-kind-ethernet = Ethernet
+tab-net-kind-wifi = Wi-Fi
+tab-net-kind-vpn = VPN
+tab-net-kind-bridge = Bridge
+tab-net-kind-virtual = Virtual
+tab-net-kind-loopback = Loopback
+tab-net-kind-other = Other
+tab-net-summary-primary = Primary: { $name }
+tab-net-summary-physical-up = { $active }/{ $total } physical up
+tab-net-summary-no-physical = No physical NICs
+tab-net-summary-phys-count = { $count } phys
+tab-net-summary-vpn-count = { $count } VPN
+tab-net-summary-virtual-count = { $count } virtual
+tab-net-filter-virtual-count = Virtual ({ $count })
+tab-net-filter-virtual-hidden = Virtual ({ $count } hidden)
+tab-net-filter-virtual-a11y-empty = Toggle virtual and container interfaces (0 detected)
+tab-net-filter-virtual-a11y-hide = { $count ->
+    [one] Hide 1 virtual or container interface (lo, docker, bridges, veth)
+   *[other] Hide { $count } virtual and container interfaces (lo, docker, bridges, veth)
+}
+tab-net-filter-virtual-a11y-show = { $count ->
+    [one] Show 1 hidden virtual or container interface (lo, docker, bridges, veth)
+   *[other] Show { $count } hidden virtual and container interfaces (lo, docker, bridges, veth)
+}
+tab-net-filter-vpn-count = VPN ({ $count })
+tab-net-filter-vpn-hidden = VPN ({ $count } hidden)
+tab-net-filter-vpn-a11y-empty = Toggle VPN and Tailscale tunnel interfaces (0 detected)
+tab-net-filter-vpn-a11y-hide = { $count ->
+    [one] Hide 1 VPN and Tailscale tunnel interface
+   *[other] Hide { $count } VPN and Tailscale tunnel interfaces
+}
+tab-net-filter-vpn-a11y-show = { $count ->
+    [one] Show 1 hidden VPN and Tailscale tunnel interface
+   *[other] Show { $count } hidden VPN and Tailscale tunnel interfaces
+}
+tab-net-sparkline-max = max { $ceiling }
+tab-net-label-session = Session
+tab-net-label-since-boot = Since boot
+tab-net-errors-and-drops = Errors / Drops
+tab-net-errors = Errors
+tab-net-drops = Drops
+tab-net-errors-drops-summary = Err ↓{ $rx_err } ↑{ $tx_err } · Drop ↓{ $rx_drop } ↑{ $tx_drop }
+tab-net-wifi-disconnected = Disconnected
+
+### Power Tab
+tab-power-desktop-empty-title = Desktop Power · No Battery Detected
+tab-power-desktop-empty-online = AC Online — running on external mains power. System power profile and graphics status are shown below.
+tab-power-desktop-empty-on-battery = Mains offline reported with no present battery detected. System power profile and graphics status are shown below.
+tab-power-desktop-empty-unknown = AC Unknown — no system battery detected. System power profile and graphics status are shown below.
+tab-power-ac-online = AC Online
+tab-power-ac-on-battery = On Battery
+tab-power-ac-unknown = AC Unknown
+tab-power-battery-numbered = Battery { $index }
+tab-power-battery-named = Battery · { $name }
+tab-power-status-charging = Charging
+tab-power-status-discharging = Discharging
+tab-power-status-full = Full
+tab-power-status-not-charging = Not Charging
+tab-power-status-unknown = Unknown
+tab-power-alert-critical = Critical battery level (≤ { $percent }%)
+tab-power-alert-critical-charging = Critical battery level (≤ { $percent }%) · Charging
+tab-power-alert-low = Low battery warning (≤ { $percent }%)
+tab-power-alert-low-charging = Low battery warning (≤ { $percent }%) · Charging
+tab-power-duration-under-min = <1m
+tab-power-duration-over-99h = 99h+
+tab-power-duration-hours-mins = { $hours }h { $mins }m
+tab-power-duration-mins = { $mins }m
+tab-power-eta-remaining = { $duration } remaining
+tab-power-eta-until-full = { $duration } until full
+tab-power-eta-fully-charged = Fully charged
+tab-power-eta-not-charging-ac = Not charging (on AC)
+tab-power-label-voltage-current = Voltage / Current
+tab-power-label-stored-full = Stored / Full
+tab-power-label-design-capacity = Design Capacity
+tab-power-label-battery-health = Battery Health
+tab-power-label-cycle-count = Cycle Count
+tab-power-label-charge-thresholds = Charge Thresholds
+tab-power-unavailable = Unavailable
+tab-power-cycles-not-reported = Not reported
+tab-power-cycles-not-reported-zero = Not reported (0)
+tab-power-cycles-count = { $count ->
+    [one] 1 cycle
+   *[other] { $count } cycles
+}
+tab-power-thresholds-start-stop = Start { $start }% · Stop { $stop }%
+tab-power-thresholds-start-only = Start { $start }%
+tab-power-thresholds-stop-only = Stop { $stop }%
+tab-power-thresholds-unsupported = Default / Unsupported
+tab-power-section-system-power = System Power & Graphics
+tab-power-badge-read-only = Read-only
+tab-power-label-power-profile = Power Profile
+tab-power-label-graphics-mode = Graphics Mode
+tab-power-label-discrete-gpu = Discrete GPU
+tab-power-profile-performance = Performance
+tab-power-profile-balanced = Balanced
+tab-power-profile-battery = Battery
+tab-power-gfx-integrated = Integrated
+tab-power-gfx-hybrid = Hybrid
+tab-power-gfx-nvidia = NVIDIA
+tab-power-gfx-compute = Compute
+tab-power-dgpu-powered-off = Powered Off
+tab-power-dgpu-active = Active
+tab-power-dgpu-suspended-d3cold = Suspended (D3cold)
+tab-power-dgpu-transitioning = Transitioning
+tab-power-dgpu-none-detected = None detected
+tab-power-dgpu-nvidia-fallback = NVIDIA GPU · { $bdf }
+tab-power-dgpu-vendor-fallback = { $vendor } GPU · { $id }
+
+### Sensors Tab
+tab-sensors-empty-no-sensors-title = No Hardware Sensors
+tab-sensors-empty-no-sensors-subtitle = No readable Linux hwmon fan or sensor channels were detected on this system.
+tab-sensors-empty-all-hidden-title = All Sensors Hidden
+tab-sensors-empty-all-hidden-subtitle = { $count ->
+    [one] The 1 detected hwmon sensor is currently hidden in your configuration.
+   *[other] All { $count } detected hwmon sensors are currently hidden in your configuration.
+}
+tab-sensors-hidden-count = { $count ->
+    [one] 1 sensor hidden by configuration
+   *[other] { $count } sensors hidden by configuration
+}
+tab-sensors-section-fans = Fans
+tab-sensors-fans-count = { $count ->
+    [one] 1 fan
+   *[other] { $count } fans
+}
+tab-sensors-fan-numbered = Fan { $index }
+tab-sensors-fan-pwm = PWM { $percent }%
+tab-sensors-fan-max = max { $rpm }
+tab-sensors-fan-tachometer = Tachometer
+tab-sensors-chip-sensor-count = { $count ->
+    [one] 1 sensor
+   *[other] { $count } sensors
+}
+tab-sensors-badge-crit = Crit
+tab-sensors-badge-warn = Warn
+tab-sensors-badge-fault = Fault
+tab-sensors-pin = Pin
+tab-sensors-pinned = Pinned
+tab-sensors-pin-a11y = Pin { $label } to top bar
+tab-sensors-unpin-a11y = Unpin { $label } from top bar
+tab-sensors-tag-fan = Fan
+tab-sensors-tag-cpu = CPU
+tab-sensors-tag-gpu = GPU
+tab-sensors-tag-ddr5 = DDR5
+tab-sensors-tag-ram = RAM
+tab-sensors-tag-nvme = NVMe
+tab-sensors-tag-drive = Drive
+tab-sensors-tag-wifi = Wi-Fi
+tab-sensors-tag-nic = NIC
+tab-sensors-tag-acpi = ACPI
+tab-sensors-tag-board = Board
+tab-sensors-tag-usbc = USB-C
+tab-sensors-tag-power = Power
+tab-sensors-fault-reported = Sensor fault reported
+tab-sensors-bound-min = min { $value }
+tab-sensors-bound-max = max { $value }
+tab-sensors-bound-crit = crit { $value }
+tab-sensors-bound-range = range { $min }–{ $max }
+
+### Storage Tab
+tab-storage-flatpak-mounts-detail = Host filesystem mounts are hidden inside the Flatpak sandbox; showing UDisks2 drive diagnostics.
+tab-storage-empty-title = No Storage Devices
+tab-storage-empty-subtitle = No block devices or mounted filesystems detected.
+tab-storage-section-smart = SMART Diagnostics
+tab-storage-smart-empty = UDisks2 SMART telemetry unavailable or awaiting first scan
+tab-storage-smart-refreshing-msg = Querying UDisks2 SMART diagnostics…
+tab-storage-refreshing = Refreshing…
+tab-storage-refresh-a11y = Force an immediate read-only UDisks2 SMART diagnostics refresh
+tab-storage-smart-badge-ok = SMART OK
+tab-storage-smart-badge-warn = SMART WARN
+tab-storage-smart-badge-na = SMART N/A
+tab-storage-smart-warning = Warning: { $details }
+tab-storage-smart-no-counters = No detailed SMART counters reported
+tab-storage-drive-fallback = Drive
+tab-storage-tag-nvme = NVMe
+tab-storage-tag-ata = ATA
+tab-storage-tag-ssd = SSD
+tab-storage-tag-hdd = HDD
+tab-storage-tag-dm = DM
+tab-storage-tag-virt = Virt
+tab-storage-metric-temp = Temp
+tab-storage-metric-wear = Wear
+tab-storage-metric-avail-spare = Avail. Spare
+tab-storage-metric-data-written = Data Written
+tab-storage-metric-power-on = Power-On
+tab-storage-metric-media-errors = Media Errors
+tab-storage-metric-data-read = Data Read
+tab-storage-metric-unsafe-off = Unsafe Off
+tab-storage-metric-power-cycles = Power Cycles
+tab-storage-metric-bad-sectors = Bad Sectors
+tab-storage-smart-cache-ttl = { $ttl }s cached
+tab-storage-smart-cache-secs-ago = { $ttl }s cached · { $age }s ago
+tab-storage-smart-cache-mins-ago = { $ttl }s cached · { $age }m ago
+tab-storage-smart-cache-hours-ago = { $ttl }s cached · { $age }h ago
+tab-storage-power-on-hours = { $hours } h
+tab-storage-section-block-io = Block I/O
+tab-storage-io-read-rate = R: { $rate }
+tab-storage-io-write-rate = W: { $rate }
+tab-storage-io-busy = { $percent } busy
+tab-storage-section-mounts = Mounted Filesystems
+tab-storage-mounts-count = { $count ->
+    [one] 1 volume
+   *[other] { $count } volumes
+}
+tab-storage-mounts-empty = No local mounted filesystems reported.
+tab-storage-badge-ro = RO
+tab-storage-mount-free = { $size } free

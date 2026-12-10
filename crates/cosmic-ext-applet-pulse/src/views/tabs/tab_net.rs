@@ -14,6 +14,7 @@ use pulse_config::{
 use pulse_telemetry::{InterfaceKind, LinkState, NetworkInterfaceSnapshot, WifiInfo};
 
 use crate::applet::Message;
+use crate::fl;
 use crate::format::{fmt_bytes_compact, fmt_net_rate};
 use crate::icons::PulseIcon;
 use crate::views::settings::SettingsMessage;
@@ -82,13 +83,13 @@ enum NicLinkBadge {
 }
 
 impl NicLinkBadge {
-    const fn label(self) -> &'static str {
+    fn label(self) -> String {
         match self {
-            Self::Up => "Up",
-            Self::LowerLayerDown => "LowerLayerDown",
-            Self::Dormant => "Dormant",
-            Self::Down => "Down",
-            Self::Unknown => "Unknown",
+            Self::Up => fl!("tab-net-link-up"),
+            Self::LowerLayerDown => fl!("tab-net-link-lower-layer-down"),
+            Self::Dormant => fl!("tab-net-link-dormant"),
+            Self::Down => fl!("tab-net-link-down"),
+            Self::Unknown => fl!("tab-net-link-unknown"),
         }
     }
 
@@ -152,7 +153,7 @@ struct NicSparklineModel {
 /// Non-zero interface error and/or packet-drop counter readout.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct NicErrorCountersModel {
-    label: &'static str,
+    label: String,
     summary_text: String,
     total_errors: u64,
     total_drops: u64,
@@ -222,14 +223,8 @@ struct FilterBarModel {
 #[derive(Debug, Clone, PartialEq)]
 enum NetTabBody {
     Interfaces(Vec<NicCardModel>),
-    EmptyNoInterfaces {
-        title: &'static str,
-        subtitle: &'static str,
-    },
-    EmptyFilteredOut {
-        title: &'static str,
-        subtitle: String,
-    },
+    EmptyNoInterfaces { title: String, subtitle: String },
+    EmptyFilteredOut { title: String, subtitle: String },
 }
 
 /// Complete, pure, unit-testable view model for `TabId::Network`.
@@ -333,12 +328,12 @@ fn build_net_tab_model(ctx: &TabContext<'_>) -> NetTabModel {
 
     let body = if total_count == 0 {
         NetTabBody::EmptyNoInterfaces {
-            title: "No Network Interfaces",
-            subtitle: "No network interfaces were detected on this host.",
+            title: fl!("tab-net-empty-no-interfaces-title"),
+            subtitle: fl!("tab-net-empty-no-interfaces-subtitle"),
         }
     } else if visible.is_empty() {
         NetTabBody::EmptyFilteredOut {
-            title: "All Interfaces Hidden",
+            title: fl!("tab-net-empty-filtered-title"),
             subtitle: build_filtered_empty_subtitle(
                 if show_virtual { 0 } else { virtual_count },
                 if show_vpn { 0 } else { vpn_count },
@@ -480,14 +475,23 @@ fn build_error_counters(nic: &NetworkInterfaceSnapshot) -> Option<NicErrorCounte
 
     let (label, summary_text) = match (total_errors > 0, total_drops > 0) {
         (true, true) => (
-            "Errors / Drops",
-            format!(
-                "Err ↓{} ↑{} · Drop ↓{} ↑{}",
-                nic.rx_errors, nic.tx_errors, nic.rx_drops, nic.tx_drops
+            fl!("tab-net-errors-and-drops"),
+            fl!(
+                "tab-net-errors-drops-summary",
+                rx_err = nic.rx_errors,
+                tx_err = nic.tx_errors,
+                rx_drop = nic.rx_drops,
+                tx_drop = nic.tx_drops
             ),
         ),
-        (true, false) => ("Errors", format!("↓{}  ↑{}", nic.rx_errors, nic.tx_errors)),
-        (false, true) => ("Drops", format!("↓{}  ↑{}", nic.rx_drops, nic.tx_drops)),
+        (true, false) => (
+            fl!("tab-net-errors"),
+            format!("↓{}  ↑{}", nic.rx_errors, nic.tx_errors),
+        ),
+        (false, true) => (
+            fl!("tab-net-drops"),
+            format!("↓{}  ↑{}", nic.rx_drops, nic.tx_drops),
+        ),
         (false, false) => unreachable!(),
     };
 
@@ -509,7 +513,7 @@ fn build_wifi_details_model(wifi: &WifiInfo) -> WifiDetailsModel {
         .map(ToOwned::to_owned);
     let is_connected = ssid_full.is_some();
     let ssid_display = ssid_full.as_deref().map_or_else(
-        || String::from("Disconnected"),
+        || fl!("tab-net-wifi-disconnected"),
         |s| truncate_ellipsis(s, MAX_SSID_CHARS),
     );
 
@@ -638,16 +642,16 @@ fn compare_nics_smart(
 
 fn format_kind_driver_tag(nic: &NetworkInterfaceSnapshot) -> String {
     let kind_label = if nic.is_vpn {
-        "VPN"
+        fl!("tab-net-kind-vpn")
     } else {
         match nic.kind {
-            InterfaceKind::Ethernet => "Ethernet",
-            InterfaceKind::Wifi => "Wi-Fi",
-            InterfaceKind::Vpn => "VPN",
-            InterfaceKind::Bridge => "Bridge",
-            InterfaceKind::Virtual => "Virtual",
-            InterfaceKind::Loopback => "Loopback",
-            InterfaceKind::Other => "Other",
+            InterfaceKind::Ethernet => fl!("tab-net-kind-ethernet"),
+            InterfaceKind::Wifi => fl!("tab-net-kind-wifi"),
+            InterfaceKind::Vpn => fl!("tab-net-kind-vpn"),
+            InterfaceKind::Bridge => fl!("tab-net-kind-bridge"),
+            InterfaceKind::Virtual => fl!("tab-net-kind-virtual"),
+            InterfaceKind::Loopback => fl!("tab-net-kind-loopback"),
+            InterfaceKind::Other => fl!("tab-net-kind-other"),
         }
     };
 
@@ -658,7 +662,7 @@ fn format_kind_driver_tag(nic: &NetworkInterfaceSnapshot) -> String {
         .filter(|d| !d.is_empty())
     {
         Some(driver) => format!("{kind_label} · {driver}"),
-        None => kind_label.to_owned(),
+        None => kind_label,
     }
 }
 
@@ -739,45 +743,47 @@ fn build_summary_caption<'a>(
     let active_phys_count = active_physical.count();
     let mut parts: Vec<String> = Vec::with_capacity(4);
     if let Some(primary) = primary_name.filter(|s| !s.is_empty()) {
-        parts.push(format!(
-            "Primary: {}",
-            truncate_ellipsis(primary, MAX_NIC_NAME_CHARS)
+        parts.push(fl!(
+            "tab-net-summary-primary",
+            name = truncate_ellipsis(primary, MAX_NIC_NAME_CHARS)
         ));
     } else if physical_count > 0 {
-        parts.push(format!("{active_phys_count}/{physical_count} physical up"));
+        parts.push(fl!(
+            "tab-net-summary-physical-up",
+            active = active_phys_count,
+            total = physical_count
+        ));
     } else {
-        parts.push(String::from("No physical NICs"));
+        parts.push(fl!("tab-net-summary-no-physical"));
     }
 
     if physical_count > 0 {
-        parts.push(format!("{physical_count} phys"));
+        parts.push(fl!("tab-net-summary-phys-count", count = physical_count));
     }
     if vpn_count > 0 {
-        parts.push(format!("{vpn_count} VPN"));
+        parts.push(fl!("tab-net-summary-vpn-count", count = vpn_count));
     }
     if virtual_count > 0 {
-        parts.push(format!("{virtual_count} virtual"));
+        parts.push(fl!("tab-net-summary-virtual-count", count = virtual_count));
     }
     parts.join(" · ")
 }
 
 fn build_virtual_filter_pill(virtual_count: usize, show_virtual: bool) -> (String, String) {
     let label = if virtual_count == 0 {
-        String::from("Virtual (0)")
+        fl!("tab-net-filter-virtual-count", count = 0usize)
     } else if show_virtual {
-        format!("Virtual ({virtual_count})")
+        fl!("tab-net-filter-virtual-count", count = virtual_count)
     } else {
-        format!("Virtual ({virtual_count} hidden)")
+        fl!("tab-net-filter-virtual-hidden", count = virtual_count)
     };
 
     let a11y = if virtual_count == 0 {
-        String::from("Toggle virtual and container interfaces (0 detected)")
+        fl!("tab-net-filter-virtual-a11y-empty")
     } else if show_virtual {
-        format!("Hide {virtual_count} virtual and container interfaces (lo, docker, bridges, veth)")
+        fl!("tab-net-filter-virtual-a11y-hide", count = virtual_count)
     } else {
-        format!(
-            "Show {virtual_count} hidden virtual and container interfaces (lo, docker, bridges, veth)"
-        )
+        fl!("tab-net-filter-virtual-a11y-show", count = virtual_count)
     };
 
     (label, a11y)
@@ -785,19 +791,19 @@ fn build_virtual_filter_pill(virtual_count: usize, show_virtual: bool) -> (Strin
 
 fn build_vpn_filter_pill(vpn_count: usize, show_vpn: bool) -> (String, String) {
     let label = if vpn_count == 0 {
-        String::from("VPN (0)")
+        fl!("tab-net-filter-vpn-count", count = 0usize)
     } else if show_vpn {
-        format!("VPN ({vpn_count})")
+        fl!("tab-net-filter-vpn-count", count = vpn_count)
     } else {
-        format!("VPN ({vpn_count} hidden)")
+        fl!("tab-net-filter-vpn-hidden", count = vpn_count)
     };
 
     let a11y = if vpn_count == 0 {
-        String::from("Toggle VPN and Tailscale tunnel interfaces (0 detected)")
+        fl!("tab-net-filter-vpn-a11y-empty")
     } else if show_vpn {
-        format!("Hide {vpn_count} VPN and Tailscale tunnel interface(s)")
+        fl!("tab-net-filter-vpn-a11y-hide", count = vpn_count)
     } else {
-        format!("Show {vpn_count} hidden VPN and Tailscale tunnel interface(s)")
+        fl!("tab-net-filter-vpn-a11y-show", count = vpn_count)
     };
 
     (label, a11y)
@@ -805,16 +811,14 @@ fn build_vpn_filter_pill(vpn_count: usize, show_vpn: bool) -> (String, String) {
 
 fn build_filtered_empty_subtitle(hidden_virtual: usize, hidden_vpn: usize) -> String {
     match (hidden_virtual, hidden_vpn) {
-        (v, n) if v > 0 && n > 0 => format!(
-            "{v} virtual and {n} VPN interface(s) are hidden. Use the filter buttons above to display them."
+        (v, n) if v > 0 && n > 0 => fl!(
+            "tab-net-empty-filtered-both",
+            virtual_count = v,
+            vpn_count = n
         ),
-        (v, 0) if v > 0 => format!(
-            "{v} virtual/container interface(s) are hidden. Enable the Virtual filter above to display them."
-        ),
-        (0, n) if n > 0 => {
-            format!("{n} VPN interface(s) are hidden. Enable the VPN filter above to display them.")
-        }
-        _ => String::from("All interfaces are currently hidden by active filters."),
+        (v, 0) if v > 0 => fl!("tab-net-empty-filtered-virtual", count = v),
+        (0, n) if n > 0 => fl!("tab-net-empty-filtered-vpn", count = n),
+        _ => fl!("tab-net-empty-filtered-generic"),
     }
 }
 
@@ -835,8 +839,8 @@ fn render_net_tab<'a>(ctx: &TabContext<'a>, model: &NetTabModel) -> Element<'a, 
         return tab_scroll(empty_state_card(
             PulseIcon::Network,
             model.colors.module.icon,
-            *title,
-            *subtitle,
+            title.clone(),
+            subtitle.clone(),
             model.colors.module.secondary_text,
         ));
     }
@@ -864,7 +868,7 @@ fn render_net_tab<'a>(ctx: &TabContext<'a>, model: &NetTabModel) -> Element<'a, 
             col = col.push(empty_state_card(
                 PulseIcon::Network,
                 model.colors.module.icon,
-                *title,
+                title.clone(),
                 subtitle.clone(),
                 model.colors.module.secondary_text,
             ));
@@ -888,7 +892,7 @@ fn render_aggregate_filter_card<'a>(
     let header = section_header(
         PulseIcon::Network,
         colors.module.icon,
-        "Network",
+        fl!("tab-net-section-network"),
         Some(agg_rates.into()),
     );
 
@@ -995,7 +999,10 @@ fn render_nic_card<'a>(
 
     if let Some(ref spark) = card.sparkline {
         rate_row = rate_row.push(mono_text(
-            format!("max {}", spark.ceiling_text),
+            fl!(
+                "tab-net-sparkline-max",
+                ceiling = spark.ceiling_text.as_str()
+            ),
             10.0,
             colors.module.secondary_text,
         ));
@@ -1030,7 +1037,7 @@ fn render_nic_card<'a>(
         colors.module.secondary_text
     };
     col = col.push(kv_row(
-        "Session",
+        fl!("tab-net-label-session"),
         card.session_totals_text.clone(),
         colors.module.secondary_text,
         session_value_color,
@@ -1038,7 +1045,7 @@ fn render_nic_card<'a>(
 
     if let Some(ref boot_text) = card.boot_totals_text {
         col = col.push(kv_row(
-            "Since boot",
+            fl!("tab-net-label-since-boot"),
             boot_text.clone(),
             colors.module.secondary_text,
             colors.module.secondary_text,
@@ -1052,7 +1059,7 @@ fn render_nic_card<'a>(
             colors.module.warn
         };
         col = col.push(kv_row(
-            err.label,
+            err.label.clone(),
             err.summary_text.clone(),
             colors.module.secondary_text,
             err_color,
@@ -1081,7 +1088,7 @@ fn render_wifi_details_block<'a>(
         .spacing(6)
         .width(Length::Fill)
         .push(
-            widget::text::caption("Wi-Fi")
+            widget::text::caption(fl!("tab-net-kind-wifi"))
                 .size(10.0)
                 .wrapping(Wrapping::None)
                 .class(theme::Text::Color(rgba8_to_color(
@@ -1760,7 +1767,7 @@ mod tests {
         assert_eq!(model_hidden.filter_bar.total_count, 3);
         match &model_hidden.body {
             NetTabBody::EmptyFilteredOut { title, subtitle } => {
-                assert_eq!(*title, "All Interfaces Hidden");
+                assert_eq!(title, "All Interfaces Hidden");
                 assert!(subtitle.contains("2 virtual"));
                 assert!(subtitle.contains("1 VPN"));
             }
