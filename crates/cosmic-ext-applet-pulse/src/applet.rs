@@ -16,9 +16,9 @@ use cosmic::applet::token::subscription::{
     TokenRequest, TokenUpdate, activation_token_subscription,
 };
 use cosmic::cctk::sctk::reexports::calloop;
-use cosmic::iced::platform_specific::shell::commands::popup::{destroy_popup, get_popup};
 use cosmic::iced::widget::canvas;
 use cosmic::iced::{Color, Subscription, window};
+use cosmic::surface::action::{LiveSettings, app_popup, destroy_popup};
 use cosmic::{Application, Core, Element, widget};
 use pulse_config::{APP_ID, ClickBehavior, PulseConfig, Rgba8, TabId, ThemeContext};
 use pulse_telemetry::{HistoryPoint, SystemSnapshot};
@@ -313,28 +313,42 @@ impl PulseApplet {
         }
         self.sync_schedule(true);
 
-        let mut popup_settings =
-            self.core
-                .applet
-                .get_popup_settings(main_window, new_id, None, None, None);
-        // Override libcosmic@3479b2fd's hard 360 px width clamp so the 2-column Bento grid
-        // and Slice 7's RGBA Color/Hex Studio fit comfortably at 440 px (420–460 px bounds).
-        popup_settings.positioner.size_limits = popup_positioner_limits();
-        let is_horizontal = self.core.applet.is_horizontal();
-        let bar_major_px = if is_horizontal {
-            visible_horizontal_bar_width_px(&self.panel_frame)
-        } else {
-            let (icon_w, _) = self.core.applet.suggested_size(true);
-            let (_, pad_minor) = self.core.applet.suggested_padding(true);
-            let panel_width = f32::from(icon_w.saturating_add(pad_minor.saturating_mul(2)));
-            visible_vertical_bar_height_px(&self.panel_frame, f32::from(icon_w), panel_width)
-        };
-        apply_popup_anchor_dimensions(
-            &mut popup_settings.positioner.anchor_rect,
-            is_horizontal,
-            bar_major_px,
-        );
-        get_popup(popup_settings)
+        // Route popup creation through `Action::Surface(app_popup(...))` so `libcosmic`
+        // registers `SurfaceIdWrapper::Popup(new_id)` in `surface_views`, enabling native
+        // COSMIC Frosted Glass compositor blur, rounded blur corners (`radius_m`), and live
+        // blur/theme toggling while still rendering via `PulseApplet::view_window`.
+        cosmic::task::message(cosmic::Action::Surface(app_popup::<Self>(
+            |_| LiveSettings::default(),
+            move |app| {
+                let mut popup_settings =
+                    app.core
+                        .applet
+                        .get_popup_settings(main_window, new_id, None, None, None);
+                // Override libcosmic@3479b2fd's hard 360 px width clamp so the 2-column Bento
+                // grid and Slice 7's RGBA Color/Hex Studio fit comfortably at 440 px (420–460 px).
+                popup_settings.positioner.size_limits = popup_positioner_limits();
+                let is_horizontal = app.core.applet.is_horizontal();
+                let bar_major_px = if is_horizontal {
+                    visible_horizontal_bar_width_px(&app.panel_frame)
+                } else {
+                    let (icon_w, _) = app.core.applet.suggested_size(true);
+                    let (_, pad_minor) = app.core.applet.suggested_padding(true);
+                    let panel_width = f32::from(icon_w.saturating_add(pad_minor.saturating_mul(2)));
+                    visible_vertical_bar_height_px(&app.panel_frame, f32::from(icon_w), panel_width)
+                };
+                apply_popup_anchor_dimensions(
+                    &mut popup_settings.positioner.anchor_rect,
+                    is_horizontal,
+                    bar_major_px,
+                );
+                popup_settings
+            },
+            None,
+        )))
+    }
+
+    fn close_popup_task(id: window::Id) -> Task<Message> {
+        cosmic::task::message(cosmic::Action::Surface(destroy_popup(id)))
     }
 
     fn finish_popup_close(&mut self) {
@@ -356,7 +370,7 @@ impl PulseApplet {
             NavAction::Open { tab, active_pill } => self.open_popup(tab, active_pill),
             NavAction::Close(id) => {
                 self.finish_popup_close();
-                destroy_popup(id)
+                Self::close_popup_task(id)
             }
             NavAction::Resync => {
                 self.sync_schedule(true);
@@ -564,7 +578,7 @@ impl Application for PulseApplet {
     fn on_escape(&mut self) -> Task<Self::Message> {
         if let Some(id) = self.nav.on_close_requested() {
             self.finish_popup_close();
-            destroy_popup(id)
+            Self::close_popup_task(id)
         } else {
             Task::none()
         }
@@ -679,7 +693,7 @@ impl Application for PulseApplet {
             Message::ClosePopup => {
                 if let Some(id) = self.nav.on_close_requested() {
                     self.finish_popup_close();
-                    destroy_popup(id)
+                    Self::close_popup_task(id)
                 } else {
                     Task::none()
                 }

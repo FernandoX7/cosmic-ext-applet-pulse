@@ -207,16 +207,10 @@ fn build_header_badge<'a>(model: &FansThermalsCardModel) -> Option<Element<'a, M
     match model.worst_severity {
         AlertSeverity::Critical => Some(status_badge("Crit", model.thermal_colors.critical)),
         AlertSeverity::Warn => Some(status_badge("Warn", model.thermal_colors.warn)),
-        AlertSeverity::Normal => model.peak_temp_formatted.as_ref().map(|peak| {
-            widget::text::caption(peak.clone())
-                .font(font::mono())
-                .size(11.0)
-                .wrapping(Wrapping::None)
-                .class(theme::Text::Color(rgba8_to_color(
-                    model.thermal_colors.secondary_text,
-                )))
-                .into()
-        }),
+        AlertSeverity::Normal => model
+            .peak_temp_formatted
+            .as_ref()
+            .map(|peak| status_badge(peak.clone(), model.thermal_colors.icon)),
     }
 }
 
@@ -329,7 +323,7 @@ fn render_fan_gauge_cell<'a>(
 
     widget::column::with_capacity(2)
         .align_x(Alignment::Center)
-        .spacing(1)
+        .spacing(3)
         .width(width)
         .push(semicircle_gauge(
             SemicircleGaugeConfig {

@@ -32,7 +32,10 @@ use crate::widgets::{
 };
 
 /// Square diameter (in logical pixels) of the Memory `Active` / `Cache` / `Free` donut ring.
-const MEMORY_DONUT_DIAMETER_PX: f32 = 68.0;
+///
+/// Sized to keep Row 2 bottom-edge parity flush with [`super::fans_thermals_card`] while
+/// preserving comfortable width for the 3-row Active/Cache/Free legend.
+const MEMORY_DONUT_DIAMETER_PX: f32 = 70.0;
 
 /// Minimum RGB L1 channel distance ensuring the `Cache` arc stays visually distinct from `Active`.
 const MIN_CACHE_ACTIVE_RGB_DISTANCE: u16 = 72;

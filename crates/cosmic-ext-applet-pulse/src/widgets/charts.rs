@@ -513,7 +513,7 @@ fn draw_semicircle_gauge(frame: &mut canvas::Frame, size: Size, config: &Semicir
     let pad_x = stroke_w * 0.5 + 2.0;
     let pad_top = stroke_w * 0.5 + 2.0;
     let bottom_margin = if config.unit_text.is_some() {
-        10.0
+        11.0
     } else {
         4.0
     };
@@ -570,12 +570,14 @@ fn draw_semicircle_gauge(frame: &mut canvas::Frame, size: Size, config: &Semicir
         );
     }
 
-    // Centered primary numeric value inside the semicircle cavity.
-    let val_size = (radius * 0.42).clamp(10.0, 15.0);
+    // Centered primary numeric value inside the semicircle cavity, positioned cleanly
+    // above the arc baseline so optional unit text ("RPM") keeps clear breathing room
+    // above the canvas bottom edge and any label rendered beneath the gauge.
+    let val_size = (radius * 0.40).clamp(10.0, 14.5);
     let val_y = if config.unit_text.is_some() {
-        center.y - val_size * 0.35
+        center.y - val_size * 0.56
     } else {
-        center.y - val_size * 0.10
+        center.y - val_size * 0.14
     };
     frame.fill_text(canvas::Text {
         content: config.value_text.clone(),
@@ -589,10 +591,10 @@ fn draw_semicircle_gauge(frame: &mut canvas::Frame, size: Size, config: &Semicir
     });
 
     if let Some(ref unit) = config.unit_text {
-        let unit_size = (radius * 0.27).clamp(8.5, 10.5);
+        let unit_size = (radius * 0.25).clamp(8.0, 9.5);
         frame.fill_text(canvas::Text {
             content: unit.clone(),
-            position: Point::new(center.x, center.y + unit_size * 0.55),
+            position: Point::new(center.x, center.y + unit_size * 0.30),
             color: rgba8_to_color(config.unit_color),
             size: Pixels(unit_size),
             font: font::default(),
@@ -1270,11 +1272,17 @@ struct OverviewSeriesFingerprint {
     gpu_spark_hash: u64,
     gpu_vram_hash: u64,
     fan_keys: [Option<FanFingerprint>; MAX_OVERVIEW_FAN_GAUGES],
+    /// FNV-1a hash of overflow fans at raw index >= `MAX_OVERVIEW_FAN_GAUGES` so
+    /// 7+ fan hosts with hidden earlier fans never serve stale gauge caches.
+    fan_overflow_hash: u64,
     thermal_keys: [Option<(u64, i32)>; MAX_OVERVIEW_THERMAL_BARS],
     memory_donut_hash: u64,
     memory_swap_hash: u64,
     storage_io_hash: u64,
     storage_mount_keys: [Option<(u64, u16, bool)>; MAX_OVERVIEW_MOUNT_BARS],
+    /// FNV-1a hash of overflow mounts at raw index >= `MAX_OVERVIEW_MOUNT_BARS` so
+    /// prioritized mounts sorted from higher indices never serve stale capacity bars.
+    storage_mount_overflow_hash: u64,
 }
 
 impl OverviewSeriesFingerprint {
@@ -1287,31 +1295,18 @@ impl OverviewSeriesFingerprint {
 
         let mut fan_keys = [None; MAX_OVERVIEW_FAN_GAUGES];
         for (slot, fan) in fan_keys.iter_mut().zip(snap.hwmon.fans.iter()) {
-            let mut id_hash = FNV_OFFSET;
-            fnv_str(&mut id_hash, &fan.id.chip_name);
-            fnv_str(&mut id_hash, &fan.id.device_id);
-            fnv_u64(&mut id_hash, u64::from(fan.id.channel));
-            *slot = Some(FanFingerprint {
-                id_hash,
-                rpm: fan.rpm,
-                max_rpm: fan.max_rpm,
-                pwm_tenths: fan.pwm_percent.map(quantize_tenths_u16),
-            });
+            *slot = Some(fingerprint_fan(fan));
         }
+        let fan_overflow_hash = fingerprint_fan_overflow(&snap.hwmon.fans);
 
         let mut storage_mount_keys = [None; MAX_OVERVIEW_MOUNT_BARS];
         for (slot, mount) in storage_mount_keys
             .iter_mut()
             .zip(snap.storage.mounts.iter())
         {
-            let mut mp_hash = FNV_OFFSET;
-            fnv_str(&mut mp_hash, &mount.mount_point);
-            *slot = Some((
-                mp_hash,
-                quantize_tenths_u16(mount.usage_percent),
-                mount.read_only,
-            ));
+            *slot = Some(fingerprint_mount(mount));
         }
+        let storage_mount_overflow_hash = fingerprint_mount_overflow(&snap.storage.mounts);
 
         Self {
             generation,
@@ -1320,13 +1315,65 @@ impl OverviewSeriesFingerprint {
             gpu_spark_hash,
             gpu_vram_hash,
             fan_keys,
+            fan_overflow_hash,
             thermal_keys: fingerprint_thermals(snap),
             memory_donut_hash: fingerprint_memory_donut(snap),
             memory_swap_hash: fingerprint_memory_swap(snap),
             storage_io_hash: fingerprint_storage_io(snap, history_60s),
             storage_mount_keys,
+            storage_mount_overflow_hash,
         }
     }
+}
+
+fn fingerprint_fan(fan: &pulse_telemetry::FanReading) -> FanFingerprint {
+    let mut id_hash = FNV_OFFSET;
+    fnv_str(&mut id_hash, &fan.id.chip_name);
+    fnv_str(&mut id_hash, &fan.id.device_id);
+    fnv_u64(&mut id_hash, u64::from(fan.id.channel));
+    FanFingerprint {
+        id_hash,
+        rpm: fan.rpm,
+        max_rpm: fan.max_rpm,
+        pwm_tenths: fan.pwm_percent.map(quantize_tenths_u16),
+    }
+}
+
+fn fingerprint_fan_overflow(fans: &[pulse_telemetry::FanReading]) -> u64 {
+    let mut hash = FNV_OFFSET;
+    let overflow = fans.get(MAX_OVERVIEW_FAN_GAUGES..).unwrap_or(&[]);
+    fnv_u64(&mut hash, overflow.len() as u64);
+    for fan in overflow {
+        let fp = fingerprint_fan(fan);
+        fnv_u64(&mut hash, fp.id_hash);
+        fnv_u64(&mut hash, u64::from(fp.rpm));
+        fnv_u64(&mut hash, u64::from(fp.max_rpm.unwrap_or(u32::MAX)));
+        fnv_u64(&mut hash, u64::from(fp.pwm_tenths.unwrap_or(u16::MAX)));
+    }
+    hash
+}
+
+fn fingerprint_mount(mount: &pulse_telemetry::MountSnapshot) -> (u64, u16, bool) {
+    let mut mp_hash = FNV_OFFSET;
+    fnv_str(&mut mp_hash, &mount.mount_point);
+    (
+        mp_hash,
+        quantize_tenths_u16(mount.usage_percent),
+        mount.read_only,
+    )
+}
+
+fn fingerprint_mount_overflow(mounts: &[pulse_telemetry::MountSnapshot]) -> u64 {
+    let mut hash = FNV_OFFSET;
+    let overflow = mounts.get(MAX_OVERVIEW_MOUNT_BARS..).unwrap_or(&[]);
+    fnv_u64(&mut hash, overflow.len() as u64);
+    for mount in overflow {
+        let (mp_hash, usage_tenths, ro) = fingerprint_mount(mount);
+        fnv_u64(&mut hash, mp_hash);
+        fnv_u64(&mut hash, u64::from(usage_tenths));
+        fnv_u64(&mut hash, u64::from(ro));
+    }
+    hash
 }
 
 fn fingerprint_cpu_spark(snap: &SystemSnapshot, history_60s: &[HistoryPoint]) -> u64 {
@@ -1643,8 +1690,9 @@ impl OverviewChartCaches {
             self.gpu_vram_bar.clear();
             inv.gpu_vram_bar = true;
         }
+        let fan_overflow_dirty = prev.fan_overflow_hash != next.fan_overflow_hash;
         for i in 0..MAX_OVERVIEW_FAN_GAUGES {
-            if prev.fan_keys[i] != next.fan_keys[i] {
+            if fan_overflow_dirty || prev.fan_keys[i] != next.fan_keys[i] {
                 self.fan_gauges[i].clear();
                 inv.fan_gauges[i] = true;
             }
@@ -1667,8 +1715,10 @@ impl OverviewChartCaches {
             self.storage_io_sparkline.clear();
             inv.storage_io_sparkline = true;
         }
+        let mount_overflow_dirty =
+            prev.storage_mount_overflow_hash != next.storage_mount_overflow_hash;
         for i in 0..MAX_OVERVIEW_MOUNT_BARS {
-            if prev.storage_mount_keys[i] != next.storage_mount_keys[i] {
+            if mount_overflow_dirty || prev.storage_mount_keys[i] != next.storage_mount_keys[i] {
                 self.storage_mount_bars[i].clear();
                 inv.storage_mount_bars[i] = true;
             }
@@ -2008,5 +2058,67 @@ mod tests {
         assert!(smart_warn.storage_io_sparkline);
         assert!(!smart_warn.memory_swap_bar);
         assert!(!smart_warn.gpu_vram_bar);
+    }
+
+    #[test]
+    fn overview_chart_caches_invalidate_when_overflow_fan_or_mount_mutates() {
+        let mut caches = OverviewChartCaches::new();
+        let mut snap = SystemSnapshot::default();
+
+        // Populate 8 fans (> MAX_OVERVIEW_FAN_GAUGES = 6) and 8 mounts (> MAX_OVERVIEW_MOUNT_BARS = 6).
+        for idx in 0..8_usize {
+            #[allow(clippy::cast_possible_truncation)]
+            let chan = (idx + 1) as u32;
+            snap.hwmon.fans.push(FanReading {
+                id: SensorId {
+                    chip_name: String::from("nct6775"),
+                    device_id: String::from("platform/nct6775.656"),
+                    kind: SensorKind::Fan,
+                    channel: chan,
+                },
+                chip_name: String::from("nct6775"),
+                device_id: String::from("platform/nct6775.656"),
+                label: format!("Fan {chan}"),
+                rpm: 1200 + chan * 100,
+                min_rpm: Some(0),
+                max_rpm: Some(4000),
+                pwm_percent: Some(30.0),
+            });
+            #[allow(clippy::cast_precision_loss)]
+            let pct = 15.0 + (idx as f32) * 8.0;
+            snap.storage.mounts.push(MountSnapshot {
+                device: format!("/dev/nvme0n1p{chan}"),
+                mount_point: format!("/mnt/vol{chan}"),
+                fs_type: String::from("ext4"),
+                total_bytes: 1_000_000_000,
+                used_bytes: 200_000_000,
+                available_bytes: 800_000_000,
+                usage_percent: pct,
+                read_only: false,
+            });
+        }
+        let hist = vec![HistoryPoint::from_snapshot(&snap)];
+
+        let _ = caches.invalidate_for_update(&snap, &hist, 0);
+        assert!(!caches.invalidate_for_update(&snap, &hist, 0).any());
+
+        // Mutating fan index 7 (raw index >= 6, which can occupy an unused slot when an
+        // earlier fan is hidden) must invalidate fan gauge caches without touching other cards.
+        snap.hwmon.fans[7].rpm = 2950;
+        let overflow_fan = caches.invalidate_for_update(&snap, &hist, 0);
+        assert!(overflow_fan.fan_gauges.iter().all(|&b| b));
+        assert!(!overflow_fan.cpu_sparkline);
+        assert!(!overflow_fan.memory_donut);
+        assert!(overflow_fan.storage_mount_bars.iter().all(|&b| !b));
+
+        // Steady tick after overflow mutation clears nothing.
+        assert!(!caches.invalidate_for_update(&snap, &hist, 0).any());
+
+        // Mutating mount index 7 (raw index >= 6) must invalidate mount bar caches cleanly.
+        snap.storage.mounts[7].usage_percent = 91.5;
+        let overflow_mount = caches.invalidate_for_update(&snap, &hist, 0);
+        assert!(overflow_mount.storage_mount_bars.iter().all(|&b| b));
+        assert!(overflow_mount.fan_gauges.iter().all(|&b| !b));
+        assert!(!overflow_mount.storage_io_sparkline);
     }
 }

@@ -33,13 +33,13 @@ use crate::widgets::{
 };
 
 /// Height of the 60-second CPU utilization area sparkline in logical pixels.
-const CPU_SPARKLINE_HEIGHT_PX: f32 = 34.0;
+const CPU_SPARKLINE_HEIGHT_PX: f32 = 38.0;
 
 /// Height of the compact per-core utilization bar grid in logical pixels.
 ///
-/// Sized so 24-core hybrid P/E CPUs (`2 × 12` layout) render crisp ~12 px vertical bars
-/// while keeping overall card height balanced with Row 1's `gpu_card`.
-const CPU_CORE_GRID_HEIGHT_PX: f32 = 28.0;
+/// Sized so 24-core hybrid P/E CPUs (`2 × 12` layout) render crisp ~14 px vertical bars
+/// while keeping Row 1 bottom-edge parity flush with [`super::gpu_card`].
+const CPU_CORE_GRID_HEIGHT_PX: f32 = 32.0;
 
 /// Maximum displayed characters for the single-line CPU model name when paired with
 /// a right-aligned core count tag inside the 184 px inner card width.

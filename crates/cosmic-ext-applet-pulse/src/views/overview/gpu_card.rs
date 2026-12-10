@@ -127,11 +127,13 @@ pub(crate) fn view<'a>(ctx: &OverviewContext<'a>) -> Element<'a, Message> {
         .as_ref()
         .map(|badge| status_badge(badge.label.clone(), badge.color));
 
-    // Balance total card height cleanly with `cpu_card` across hybrid, single-GPU, and D3cold states.
+    // Balance total card height flush with Row 1's `cpu_card` across hybrid, single-GPU,
+    // and D3cold layouts (`sparkline + optional VRAM bar + optional companion row == 75 px`).
     let sparkline_height = match (model.memory_bar.is_some(), model.footer_row.is_some()) {
-        (true, true) => 28.0,
-        (true, false) | (false, true) => 36.0,
-        (false, false) => 56.0,
+        (true, true) => 29.0,
+        (true, false) => 48.0,
+        (false, true) => 56.0,
+        (false, false) => 75.0,
     };
 
     let mut content = widget::column::with_capacity(6)
@@ -179,7 +181,7 @@ fn render_subtitle_row<'a>(model: &GpuCardModel) -> Element<'a, Message> {
             .width(Length::Fill)
             .push(single_line_text(
                 model.subtitle_left.clone(),
-                11.0,
+                10.5,
                 model.secondary_text_color,
                 false,
             ))
@@ -194,7 +196,7 @@ fn render_subtitle_row<'a>(model: &GpuCardModel) -> Element<'a, Message> {
     } else {
         single_line_text(
             model.subtitle_left.clone(),
-            11.0,
+            10.5,
             model.secondary_text_color,
             false,
         )
@@ -471,7 +473,23 @@ fn evaluate_gpu_colors(
     } else {
         severity_color(resolved.primary_text, &resolved, util_sev)
     };
-    let temp_badge = severity_color(resolved.primary_text, &resolved, temp_sev);
+    // Match `cpu_card` by tinting normal temperature badges with module accent (`resolved.icon`)
+    // while elevating to `warn`/`critical` and honoring custom `ColorSpec::Threshold` overrides.
+    let temp_badge = if text_custom_thresh {
+        if primary_metric == temp_metric {
+            resolved.primary_text
+        } else {
+            ctx.module_colors(ModuleId::Gpu, temp_metric).primary_text
+        }
+    } else if icon_custom_thresh {
+        if primary_metric == temp_metric {
+            resolved.icon
+        } else {
+            ctx.module_colors(ModuleId::Gpu, temp_metric).icon
+        }
+    } else {
+        severity_color(resolved.icon, &resolved, temp_sev)
+    };
     let accent_border = match overall_sev {
         AlertSeverity::Normal => None,
         AlertSeverity::Warn => Some(resolved.warn),
@@ -2016,6 +2034,11 @@ mod tests {
 
         assert_eq!(model_crit.accent_border, Some(base_colors.critical));
         assert_eq!(model_crit.hero_color, base_colors.critical);
+        // Temp itself is normal (62°C < 75°C warn), so temp badge matches module icon tint like `cpu_card`.
+        assert_eq!(
+            model_crit.header_badge.as_ref().map(|b| b.color),
+            Some(base_colors.icon)
+        );
         let vram_crit = model_crit.memory_bar.as_ref().expect("VRAM bar present");
         assert!((vram_crit.ratio - 1.0).abs() < f32::EPSILON);
         assert_eq!(vram_crit.fill_color, base_colors.critical);
