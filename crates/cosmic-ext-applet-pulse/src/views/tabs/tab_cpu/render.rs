@@ -37,13 +37,25 @@ pub(super) fn render_cpu_tab<'a>(
     ctx: &TabContext<'a>,
     model: &CpuTabModel,
 ) -> Element<'a, Message> {
-    let body = widget::column::with_capacity(4)
+    // On high-core-count workstations (> 24 logical threads, e.g. Threadripper/EPYC/Thelio
+    // Astra), promote Top-5 CPU Processes above the long per-core matrix so it stays quickly
+    // reachable without scrolling past 64–128 core cells.
+    let promote_processes = model.per_core.cores.len() > 24;
+    let mut body = widget::column::with_capacity(4)
         .spacing(BENTO_GRID_GAP)
         .width(Length::Fill)
         .push(render_summary_card(ctx, model))
-        .push(render_scheduler_card(model))
-        .push(render_per_core_card(ctx, model))
-        .push(render_processes_section(ctx, model));
+        .push(render_scheduler_card(model));
+
+    if promote_processes {
+        body = body
+            .push(render_processes_section(ctx, model))
+            .push(render_per_core_card(ctx, model));
+    } else {
+        body = body
+            .push(render_per_core_card(ctx, model))
+            .push(render_processes_section(ctx, model));
+    }
 
     tab_scroll(body)
 }
@@ -52,14 +64,16 @@ fn render_summary_card<'a>(ctx: &TabContext<'a>, model: &CpuTabModel) -> Element
     let s = &model.summary;
     let colors = model.colors;
 
-    let right_controls = widget::row::with_capacity(2)
+    let mut right_controls = widget::row::with_capacity(2)
         .align_y(Alignment::Center)
-        .spacing(6)
-        .push(status_badge(s.temp_text.clone(), colors.temp_badge))
-        .push(history_range_toggle(
-            s.history_range,
-            Message::SetCpuHistoryRange,
-        ));
+        .spacing(6);
+    if let Some(ref temp) = s.temp_text {
+        right_controls = right_controls.push(status_badge(temp.clone(), colors.temp_badge));
+    }
+    right_controls = right_controls.push(history_range_toggle(
+        s.history_range,
+        Message::SetCpuHistoryRange,
+    ));
 
     let header = section_header(
         PulseIcon::Cpu,
@@ -83,29 +97,31 @@ fn render_summary_card<'a>(ctx: &TabContext<'a>, model: &CpuTabModel) -> Element
         subtitle = subtitle.push(mono_text(badge.clone(), 10.0, colors.secondary_text));
     }
 
-    let freq_col = widget::column::with_capacity(2)
-        .align_x(Horizontal::Right)
-        .spacing(2)
-        .push(render_labeled_freq(
-            fl!("tab-cpu-freq-max"),
-            &s.max_freq_text,
-            s.has_max_freq,
-            colors,
-        ))
-        .push(render_labeled_freq(
-            fl!("tab-cpu-freq-avg"),
-            &s.avg_freq_text,
-            s.has_avg_freq,
-            colors,
-        ));
-
-    let hero_row = widget::row::with_capacity(3)
+    let mut hero_row = widget::row::with_capacity(3)
         .align_y(Alignment::Center)
         .spacing(8)
         .width(Length::Fill)
         .push(hero_metric(s.usage_text.clone(), 24.0, colors.usage_text))
-        .push(widget::space::horizontal().width(Length::Fill))
-        .push(freq_col);
+        .push(widget::space::horizontal().width(Length::Fill));
+
+    if s.has_max_freq || s.has_avg_freq {
+        let freq_col = widget::column::with_capacity(2)
+            .align_x(Horizontal::Right)
+            .spacing(2)
+            .push(render_labeled_freq(
+                fl!("tab-cpu-freq-max"),
+                &s.max_freq_text,
+                s.has_max_freq,
+                colors,
+            ))
+            .push(render_labeled_freq(
+                fl!("tab-cpu-freq-avg"),
+                &s.avg_freq_text,
+                s.has_avg_freq,
+                colors,
+            ));
+        hero_row = hero_row.push(freq_col);
+    }
 
     let sparkline = area_sparkline(
         &s.sparkline_series,

@@ -29,7 +29,7 @@ pub(super) fn render_gpu_tab<'a>(ctx: &TabContext<'a>, model: GpuTabModel) -> El
         .spacing(8)
         .width(Length::Fill);
 
-    if !model.selectors.is_empty() {
+    if model.selectors.len() > 1 {
         col = col.push(render_gpu_selector_strip(&model.selectors));
     }
 
@@ -61,7 +61,9 @@ pub(super) fn render_gpu_tab<'a>(ctx: &TabContext<'a>, model: GpuTabModel) -> El
                 ));
             }
             col = col.push(render_nvidia_power_card(&nv, ctx));
-            col = col.push(render_nvidia_clocks_pcie_card(&nv));
+            if let Some(clocks_card) = render_nvidia_clocks_pcie_card(&nv) {
+                col = col.push(clocks_card);
+            }
         }
         GpuDetailBody::ActiveDrm(drm) => {
             col = col.push(render_drm_hero_card(&drm, ctx));
@@ -161,13 +163,17 @@ fn render_nvidia_hero_card<'a>(
     if let Some((ref p_label, p_color)) = model.pstate_badge {
         badges = badges.push(status_badge(p_label.clone(), p_color));
     }
-    badges = badges.push(status_badge(model.temp_badge.0.clone(), model.temp_badge.1));
+    if let Some((ref t_label, t_color)) = model.temp_badge {
+        badges = badges.push(status_badge(t_label.clone(), t_color));
+    }
+    let right_badges =
+        (model.pstate_badge.is_some() || model.temp_badge.is_some()).then(|| Element::from(badges));
 
     let header = section_header(
         PulseIcon::Gpu,
         model.icon_color,
         model.title.clone(),
-        Some(badges.into()),
+        right_badges,
     );
 
     let mut hero_row = widget::row::with_capacity(4)
@@ -311,7 +317,17 @@ fn render_nvidia_power_card<'a>(
     section_card(content)
 }
 
-fn render_nvidia_clocks_pcie_card<'a>(model: &ActiveNvidiaModel) -> Element<'a, Message> {
+fn render_nvidia_clocks_pcie_card<'a>(model: &ActiveNvidiaModel) -> Option<Element<'a, Message>> {
+    let has_clocks = model.graphics_clock_text.is_some()
+        || model.memory_clock_text.is_some()
+        || model.sm_clock_text.is_some();
+    let has_pcie = model.pcie_tx_text.is_some() || model.pcie_rx_text.is_some();
+    let has_media = model.encoder_util_text.is_some() || model.decoder_util_text.is_some();
+
+    if !has_clocks && !has_pcie && !has_media {
+        return None;
+    }
+
     let header = section_header(
         PulseIcon::Gpu,
         model.icon_color,
@@ -322,58 +338,84 @@ fn render_nvidia_clocks_pcie_card<'a>(model: &ActiveNvidiaModel) -> Element<'a, 
     let mut content = widget::column::with_capacity(11)
         .spacing(5)
         .width(Length::Fill)
-        .push(header)
-        .push(kv_row(
-            fl!("tab-gpu-label-graphics-clock"),
-            model.graphics_clock_text.clone(),
-            model.secondary_text,
-            model.primary_text,
-        ))
-        .push(kv_row(
-            fl!("tab-gpu-label-memory-clock"),
-            model.memory_clock_text.clone(),
-            model.secondary_text,
-            model.primary_text,
-        ));
+        .push(header);
 
-    if let Some(ref sm) = model.sm_clock_text {
-        content = content.push(kv_row(
-            fl!("tab-gpu-label-sm-clock"),
-            sm.clone(),
-            model.secondary_text,
-            model.primary_text,
-        ));
+    let mut has_prev_group = false;
+
+    if has_clocks {
+        if let Some(ref gfx) = model.graphics_clock_text {
+            content = content.push(kv_row(
+                fl!("tab-gpu-label-graphics-clock"),
+                gfx.clone(),
+                model.secondary_text,
+                model.primary_text,
+            ));
+        }
+        if let Some(ref mem) = model.memory_clock_text {
+            content = content.push(kv_row(
+                fl!("tab-gpu-label-memory-clock"),
+                mem.clone(),
+                model.secondary_text,
+                model.primary_text,
+            ));
+        }
+        if let Some(ref sm) = model.sm_clock_text {
+            content = content.push(kv_row(
+                fl!("tab-gpu-label-sm-clock"),
+                sm.clone(),
+                model.secondary_text,
+                model.primary_text,
+            ));
+        }
+        has_prev_group = true;
     }
 
-    content = content
-        .push(widget::divider::horizontal::default())
-        .push(kv_row(
-            fl!("tab-gpu-label-pcie-tx"),
-            model.pcie_tx_text.clone(),
-            model.secondary_text,
-            model.primary_text,
-        ))
-        .push(kv_row(
-            fl!("tab-gpu-label-pcie-rx"),
-            model.pcie_rx_text.clone(),
-            model.secondary_text,
-            model.primary_text,
-        ))
-        .push(widget::divider::horizontal::default())
-        .push(kv_row(
-            fl!("tab-gpu-label-encoder-nvenc"),
-            model.encoder_util_text.clone(),
-            model.secondary_text,
-            model.primary_text,
-        ))
-        .push(kv_row(
-            fl!("tab-gpu-label-decoder-nvdec"),
-            model.decoder_util_text.clone(),
-            model.secondary_text,
-            model.primary_text,
-        ));
+    if has_pcie {
+        if has_prev_group {
+            content = content.push(widget::divider::horizontal::default());
+        }
+        if let Some(ref tx) = model.pcie_tx_text {
+            content = content.push(kv_row(
+                fl!("tab-gpu-label-pcie-tx"),
+                tx.clone(),
+                model.secondary_text,
+                model.primary_text,
+            ));
+        }
+        if let Some(ref rx) = model.pcie_rx_text {
+            content = content.push(kv_row(
+                fl!("tab-gpu-label-pcie-rx"),
+                rx.clone(),
+                model.secondary_text,
+                model.primary_text,
+            ));
+        }
+        has_prev_group = true;
+    }
 
-    section_card(content)
+    if has_media {
+        if has_prev_group {
+            content = content.push(widget::divider::horizontal::default());
+        }
+        if let Some(ref enc) = model.encoder_util_text {
+            content = content.push(kv_row(
+                fl!("tab-gpu-label-encoder-nvenc"),
+                enc.clone(),
+                model.secondary_text,
+                model.primary_text,
+            ));
+        }
+        if let Some(ref dec) = model.decoder_util_text {
+            content = content.push(kv_row(
+                fl!("tab-gpu-label-decoder-nvdec"),
+                dec.clone(),
+                model.secondary_text,
+                model.primary_text,
+            ));
+        }
+    }
+
+    Some(section_card(content))
 }
 
 fn render_vram_card<'a>(
@@ -537,6 +579,7 @@ fn render_drm_clocks_card<'a>(model: &ActiveDrmModel) -> Element<'a, Message> {
     .width(Length::Fill)
     .push(header);
 
+    let mut has_prev_group = !model.clock_rows.is_empty();
     for (label, value) in &model.clock_rows {
         content = content.push(kv_row(
             label.clone(),
@@ -547,7 +590,9 @@ fn render_drm_clocks_card<'a>(model: &ActiveDrmModel) -> Element<'a, Message> {
     }
 
     if !model.sensor_rows.is_empty() {
-        content = content.push(widget::divider::horizontal::default());
+        if has_prev_group {
+            content = content.push(widget::divider::horizontal::default());
+        }
         for (label, value) in &model.sensor_rows {
             content = content.push(kv_row(
                 label.clone(),
@@ -556,10 +601,13 @@ fn render_drm_clocks_card<'a>(model: &ActiveDrmModel) -> Element<'a, Message> {
                 model.primary_text,
             ));
         }
+        has_prev_group = true;
     }
 
     if !model.metadata_rows.is_empty() {
-        content = content.push(widget::divider::horizontal::default());
+        if has_prev_group {
+            content = content.push(widget::divider::horizontal::default());
+        }
         for (label, value) in &model.metadata_rows {
             content = content.push(kv_row(
                 label.clone(),
@@ -577,28 +625,33 @@ fn render_drm_fdinfo_card<'a>(
     model: &ActiveDrmModel,
     ctx: &TabContext<'a>,
 ) -> Element<'a, Message> {
-    let toggle_label = if model.fdinfo_enabled {
-        fl!("tab-gpu-fdinfo-on")
-    } else {
-        fl!("tab-gpu-fdinfo-off")
-    };
-    let toggle_desc = if model.fdinfo_enabled {
-        fl!("tab-gpu-fdinfo-disable-desc")
-    } else {
-        fl!("tab-gpu-fdinfo-enable-desc")
-    };
-    let toggle_pill = filter_pill_button(
-        toggle_label,
-        model.fdinfo_enabled,
-        toggle_desc,
-        Message::ToggleGpuFdinfo(!model.fdinfo_enabled),
-    );
+    // Hide the opt-in toggle when isolated inside Flatpak (where `/proc/<pid>/fdinfo`
+    // cannot observe host processes) so users are never shown an interactive dead switch.
+    let right_accessory =
+        (!matches!(model.fdinfo_state, FdinfoState::FlatpakIsolated)).then(|| {
+            let toggle_label = if model.fdinfo_enabled {
+                fl!("tab-gpu-fdinfo-on")
+            } else {
+                fl!("tab-gpu-fdinfo-off")
+            };
+            let toggle_desc = if model.fdinfo_enabled {
+                fl!("tab-gpu-fdinfo-disable-desc")
+            } else {
+                fl!("tab-gpu-fdinfo-enable-desc")
+            };
+            filter_pill_button(
+                toggle_label,
+                model.fdinfo_enabled,
+                toggle_desc,
+                Message::ToggleGpuFdinfo(!model.fdinfo_enabled),
+            )
+        });
 
     let header = section_header(
         PulseIcon::Gpu,
         model.icon_color,
         fl!("tab-gpu-section-fdinfo"),
-        Some(toggle_pill),
+        right_accessory,
     );
 
     let mut content = widget::column::with_capacity(3)

@@ -8,7 +8,8 @@ use cosmic::iced::widget::text::Wrapping;
 use cosmic::iced::{Alignment, Background, Border, Color, Length, Padding};
 use cosmic::{Element, font, theme, widget};
 use pulse_config::{
-    AlertThreshold, ColorResolver, ColorSpec, PresetSwatch, PulseConfig, Rgba8, TempUnit,
+    AlertThreshold, ColorResolver, ColorSpec, DeviceCapabilities, PresetSwatch, PulseConfig, Rgba8,
+    TempUnit,
 };
 use pulse_telemetry::{HwmonSensor, SensorKind, SystemSnapshot};
 
@@ -56,6 +57,7 @@ enum RuleKind {
     TempHigh,
     FanRpmHigh,
     PowerWattsHigh,
+    VoltageHigh,
     GenericHigh,
 }
 
@@ -258,7 +260,8 @@ const fn rule_kind_for_sensor(kind: SensorKind) -> RuleKind {
         SensorKind::Fan => RuleKind::FanRpmHigh,
         SensorKind::Power => RuleKind::PowerWattsHigh,
         SensorKind::Pwm => RuleKind::PercentHigh,
-        SensorKind::Voltage | SensorKind::Current => RuleKind::GenericHigh,
+        SensorKind::Voltage => RuleKind::VoltageHigh,
+        SensorKind::Current => RuleKind::GenericHigh,
     }
 }
 
@@ -431,55 +434,64 @@ fn render_builtin_rules_card<'a>(
         None,
     );
 
+    let caps = ctx.snapshot.map(DeviceCapabilities::from_snapshot);
     let temp_unit = ctx.config.units.temp;
-    let rules: [(String, AlertRuleTarget, AlertThreshold, RuleKind); 8] = [
+    let rules: [(String, AlertRuleTarget, AlertThreshold, RuleKind, bool); 8] = [
         (
             fl!("settings-alerts-rule-cpu-usage"),
             AlertRuleTarget::CpuUsage,
             ctx.config.alerts.cpu_usage,
             RuleKind::PercentHigh,
+            true,
         ),
         (
             fl!("settings-alerts-rule-cpu-temp"),
             AlertRuleTarget::CpuTemp,
             ctx.config.alerts.cpu_temp_c,
             RuleKind::TempHigh,
+            caps.is_none_or(|c| c.has_cpu_temp),
         ),
         (
             fl!("settings-alerts-rule-gpu-usage"),
             AlertRuleTarget::GpuUsage,
             ctx.config.alerts.gpu_usage,
             RuleKind::PercentHigh,
+            caps.is_none_or(|c| c.has_nvidia_gpu || c.has_hardware_drm_gpu),
         ),
         (
             fl!("settings-alerts-rule-gpu-temp"),
             AlertRuleTarget::GpuTemp,
             ctx.config.alerts.gpu_temp_c,
             RuleKind::TempHigh,
+            caps.is_none_or(|c| c.has_nvidia_gpu || c.has_hardware_drm_gpu),
         ),
         (
             fl!("settings-alerts-rule-memory-usage"),
             AlertRuleTarget::MemoryUsage,
             ctx.config.alerts.memory_usage,
             RuleKind::PercentHigh,
+            true,
         ),
         (
             fl!("settings-alerts-rule-swap-usage"),
             AlertRuleTarget::SwapUsage,
             ctx.config.alerts.swap_usage,
             RuleKind::PercentHigh,
+            caps.is_none_or(|c| c.has_swap || c.has_zram || c.has_zswap),
         ),
         (
             fl!("settings-alerts-rule-disk-usage"),
             AlertRuleTarget::DiskUsage,
             ctx.config.alerts.disk_usage,
             RuleKind::PercentHigh,
+            true,
         ),
         (
             fl!("settings-alerts-rule-battery-low"),
             AlertRuleTarget::BatteryLow,
             ctx.config.alerts.battery_low,
             RuleKind::PercentLow,
+            caps.is_none_or(|c| c.has_battery),
         ),
     ];
 
@@ -488,12 +500,12 @@ fn render_builtin_rules_card<'a>(
         .width(Length::Fill)
         .push(header);
 
-    for (idx, (title, target, rule, kind)) in rules.into_iter().enumerate() {
+    for (idx, (title, target, rule, kind, detected)) in rules.into_iter().enumerate() {
         if idx > 0 {
             col = col.push(widget::divider::horizontal::light());
         }
         col = col.push(render_threshold_rule_editor(
-            &title, target, rule, kind, temp_unit, colors, None,
+            &title, target, rule, kind, temp_unit, colors, None, detected,
         ));
     }
 
@@ -525,8 +537,13 @@ fn render_custom_sensor_alerts_card<'a>(
         .push(header);
 
     if candidates.is_empty() {
+        let has_any_hwmon = ctx
+            .snapshot
+            .is_some_and(|s| s.hwmon.chips.iter().any(|c| !c.sensors.is_empty()));
         let empty_msg = if ctx.snapshot.is_none() {
             fl!("settings-alerts-waiting-snapshot")
+        } else if !has_any_hwmon {
+            fl!("settings-alerts-no-hwmon-detected")
         } else {
             fl!("settings-alerts-all-configured")
         };
@@ -661,6 +678,7 @@ fn render_existing_sensor_rules<'a>(
             temp_unit,
             colors,
             Some(key.clone()),
+            true,
         ));
     }
     col.into()
@@ -675,8 +693,9 @@ fn render_threshold_rule_editor<'a>(
     temp_unit: TempUnit,
     colors: AlertsColors,
     remove_sensor_key: Option<String>,
+    detected_on_host: bool,
 ) -> Element<'a, SettingsMessage> {
-    let mut header_row = widget::row::with_capacity(4)
+    let mut header_row = widget::row::with_capacity(5)
         .align_y(Alignment::Center)
         .spacing(6)
         .width(Length::Fill)
@@ -685,9 +704,21 @@ fn render_threshold_rule_editor<'a>(
                 .size(11.5)
                 .font(font::semibold())
                 .wrapping(Wrapping::None)
-                .class(theme::Text::Color(rgba8_to_color(colors.primary_text))),
-        )
-        .push(widget::space::horizontal().width(Length::Fill));
+                .class(theme::Text::Color(rgba8_to_color(if detected_on_host {
+                    colors.primary_text
+                } else {
+                    colors.secondary_text
+                }))),
+        );
+
+    if !detected_on_host {
+        header_row = header_row.push(status_badge(
+            fl!("settings-common-not-detected"),
+            colors.secondary_text,
+        ));
+    }
+
+    header_row = header_row.push(widget::space::horizontal().width(Length::Fill));
 
     if let Some(sensor_key) = remove_sensor_key {
         header_row = header_row.push(pill_button(
@@ -866,6 +897,7 @@ fn slider_bounds_for_rule(kind: RuleKind, temp_unit: TempUnit) -> (f32, f32, f32
         },
         RuleKind::FanRpmHigh => (500.0_f32, 10_000.0_f32, 100.0_f32),
         RuleKind::PowerWattsHigh => (5.0_f32, 500.0_f32, 5.0_f32),
+        RuleKind::VoltageHigh => (0.0_f32, 25.0_f32, 0.05_f32),
         RuleKind::GenericHigh => (0.0_f32, 200.0_f32, 1.0_f32),
     }
 }
@@ -882,6 +914,7 @@ fn format_rule_value(kind: RuleKind, temp_unit: TempUnit, value_disp: f32) -> St
         },
         RuleKind::FanRpmHigh => fl!("settings-alerts-val-rpm", value = value),
         RuleKind::PowerWattsHigh => fl!("settings-alerts-val-watts", value = value),
+        RuleKind::VoltageHigh => format!("{value_disp:.2} V"),
         RuleKind::GenericHigh => value,
     }
 }

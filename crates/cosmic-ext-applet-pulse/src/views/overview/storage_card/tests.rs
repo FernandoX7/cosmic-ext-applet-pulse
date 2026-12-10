@@ -748,3 +748,54 @@ fn custom_threshold_color_spec_and_drivetemp_and_truncation_work_cleanly() {
     assert_eq!(drives[0].wear_text.as_deref(), Some("Wear 2%"));
     let _el = render_storage_card(&anon_ctx, &anon_model);
 }
+
+#[test]
+fn luks_lvm_mapper_correlates_physical_nvme_smart_and_avoids_double_counting_rw() {
+    let mut config = PulseConfig::default();
+    config.units.size_standard = SizeStandard::Si;
+    config.units.temp = TempUnit::Celsius;
+
+    let mut snap = SystemSnapshot::default();
+    snap.storage.mounts = vec![MountSnapshot {
+        mount_point: String::from("/"),
+        device: String::from("/dev/mapper/data-root"),
+        fs_type: String::from("ext4"),
+        total_bytes: 1_000_000_000_000,
+        available_bytes: 600_000_000_000,
+        used_bytes: 400_000_000_000,
+        usage_percent: 40.0,
+        read_only: false,
+    }];
+    let mut dm_disk = make_disk("dm-1", DiskKind::Virtual, 250_000_000.0, 120_000_000.0);
+    dm_disk.dm_name = Some(String::from("data-root"));
+    dm_disk.backing_disks = vec![String::from("nvme0n1")];
+    snap.storage.disks = vec![
+        dm_disk,
+        make_disk("nvme0n1", DiskKind::Nvme, 250_000_000.0, 120_000_000.0),
+    ];
+    snap.storage.smart = vec![make_nvme_smart("nvme0n1", Some(true), Some(42.0), Some(3))];
+
+    let caches = OverviewChartCaches::new();
+    let ctx = OverviewContext::new(
+        &config,
+        &snap,
+        &[],
+        ThemeContext::cosmic_dark(),
+        &caches,
+        false,
+    );
+    let model = build_storage_card_model(&ctx, false);
+
+    // Aggregate R/W must count physical `nvme0n1` only (250 MB/s R, 120 MB/s W), NOT 500/240.
+    assert!((model.aggregate_read_bps - 250_000_000.0).abs() < 1.0);
+    assert!((model.aggregate_write_bps - 120_000_000.0).abs() < 1.0);
+
+    // `/dev/mapper/data-root` resolves SMART health + 42°C temperature from backing `nvme0n1`.
+    let StorageCardBody::Mounts { rows, .. } = &model.body else {
+        panic!("expected Mounts body");
+    };
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].smart_badge, Some(SmartBadgeState::Ok));
+    assert_eq!(rows[0].temp_c, Some(42.0));
+    let _el = render_storage_card(&ctx, &model);
+}

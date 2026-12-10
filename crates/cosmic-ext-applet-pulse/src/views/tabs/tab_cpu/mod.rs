@@ -56,7 +56,7 @@ struct CpuSummaryModel {
     model_display: String,
     core_badge: Option<String>,
     usage_text: String,
-    temp_text: String,
+    temp_text: Option<String>,
     avg_freq_text: String,
     max_freq_text: String,
     has_avg_freq: bool,

@@ -410,10 +410,18 @@ pub(super) fn compute_fan_gauge_ratio(fan: &FanReading) -> f32 {
     }
 
     #[allow(clippy::cast_precision_loss)]
-    let max_rpm = fan
-        .max_rpm
-        .filter(|&m| m > 0)
-        .map_or(DEFAULT_FAN_MAX_RPM, |m| m as f32);
+    let max_rpm = fan.max_rpm.filter(|&m| m > 0).map_or_else(
+        || {
+            if fan.rpm <= 2_200 {
+                2_500.0
+            } else if fan.rpm <= 4_800 {
+                5_000.0
+            } else {
+                (fan.rpm as f32) * 1.15
+            }
+        },
+        |m| m as f32,
+    );
 
     #[allow(clippy::cast_precision_loss)]
     (fan.rpm as f32 / max_rpm).clamp(0.0, 1.0)

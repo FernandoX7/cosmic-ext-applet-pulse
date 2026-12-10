@@ -58,7 +58,20 @@ pub(super) fn correlate_mount<'a>(
             .iter()
             .position(|s| !s.device_name.is_empty() && s.device_name == block_name);
 
-        let matched_smart = direct_smart.or_else(|| {
+        // If `block_name` is a dm-crypt/LVM device, traverse its sysfs `backing_disks`
+        // (`dm-1` -> `dm-0` -> `nvme0n1`) to correlate physical SMART & NVMe temperature
+        // even on multi-drive workstations.
+        let backing_smart = direct_smart.or_else(|| {
+            matched_disk.and_then(|d| {
+                d.backing_disks.iter().find_map(|phys| {
+                    smart_list
+                        .iter()
+                        .position(|s| !s.device_name.is_empty() && s.device_name == *phys)
+                })
+            })
+        });
+
+        let matched_smart = backing_smart.or_else(|| {
             if block_name.starts_with("dm-") && smart_list.len() == 1 && physical_disk_count <= 1 {
                 Some(0)
             } else {
@@ -66,16 +79,36 @@ pub(super) fn correlate_mount<'a>(
             }
         });
 
-        (Some(block_name), matched_disk, matched_smart)
-    } else if mapper_vol.is_some() {
-        let matched_dm = (dm_disks.len() == 1).then(|| dm_disks[0]);
-        let matched_smart = (smart_list.len() == 1 && physical_disk_count <= 1).then_some(0);
-        let inferred_block = matched_dm.map(|d| d.name.clone()).or_else(|| {
-            matched_smart.and_then(|i| {
-                let name = &smart_list[i].device_name;
-                (!name.is_empty()).then(|| name.clone())
+        let resolved_block = matched_disk
+            .and_then(|d| d.backing_disks.first().cloned())
+            .filter(|_| block_name.starts_with("dm-"))
+            .unwrap_or(block_name);
+
+        (Some(resolved_block), matched_disk, matched_smart)
+    } else if let Some(vol_name) = mapper_vol {
+        // Prefer exact `/sys/block/dm-*/dm/name` match (handles default Pop!_OS LUKS+LVM
+        // `/dev/mapper/data-root` -> `dm-1` -> backing `nvme0n1` cleanly on multi-disk hosts).
+        let matched_dm = disks
+            .iter()
+            .find(|d| d.dm_name.as_deref() == Some(vol_name))
+            .or_else(|| (dm_disks.len() == 1).then(|| dm_disks[0]));
+        let backing_phys = matched_dm.and_then(|d| d.backing_disks.first());
+        let matched_smart = backing_phys
+            .and_then(|phys| {
+                smart_list
+                    .iter()
+                    .position(|s| !s.device_name.is_empty() && s.device_name == *phys)
             })
-        });
+            .or_else(|| (smart_list.len() == 1 && physical_disk_count <= 1).then_some(0));
+        let inferred_block = backing_phys
+            .cloned()
+            .or_else(|| matched_dm.map(|d| d.name.clone()))
+            .or_else(|| {
+                matched_smart.and_then(|i| {
+                    let name = &smart_list[i].device_name;
+                    (!name.is_empty()).then(|| name.clone())
+                })
+            });
         (inferred_block, matched_dm, matched_smart)
     } else {
         (None, None, None)

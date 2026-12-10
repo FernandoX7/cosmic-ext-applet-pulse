@@ -40,31 +40,57 @@ pub(crate) fn select_primary_nvidia(snap: &SystemSnapshot) -> Option<&NvidiaGpuS
         .or_else(|| snap.nvidia_gpus.first())
 }
 
-/// Selects the best companion Intel/AMD iGPU when an NVIDIA dGPU is present.
+/// Selects the best companion Intel/AMD/ARM iGPU when an NVIDIA dGPU is present,
+/// ignoring software/virtual display adapters (`simpledrm`, `virtio_gpu`, `qxl`).
 pub(super) fn select_companion_drm(snap: &SystemSnapshot) -> Option<&DrmGpuSnapshot> {
     snap.drm_gpus
         .iter()
-        .find(|g| is_awake_gpu(g.power_state) && is_integrated_drm(g))
-        .or_else(|| snap.drm_gpus.iter().find(|g| is_awake_gpu(g.power_state)))
-        .or_else(|| snap.drm_gpus.first())
+        .find(|g| !g.is_virtual_display() && is_awake_gpu(g.power_state) && is_integrated_drm(g))
+        .or_else(|| {
+            snap.drm_gpus
+                .iter()
+                .find(|g| !g.is_virtual_display() && is_awake_gpu(g.power_state))
+        })
+        .or_else(|| snap.drm_gpus.iter().find(|g| !g.is_virtual_display()))
 }
 
-/// Selects the primary DRM GPU on hosts without NVIDIA GPUs.
+/// Selects the primary hardware DRM GPU on hosts without NVIDIA GPUs, ignoring software/virtual
+/// display adapters (`simpledrm`, `virtio_gpu`, `bochs`, `qxl`).
 pub(super) fn select_primary_drm(snap: &SystemSnapshot) -> Option<(usize, &DrmGpuSnapshot)> {
-    if snap.drm_gpus.len() > 1
-        && let Some(found) = snap
-            .drm_gpus
-            .iter()
-            .enumerate()
-            .find(|(_, g)| is_awake_gpu(g.power_state) && !is_integrated_drm(g) && has_vram(g))
+    let hw_count = snap
+        .drm_gpus
+        .iter()
+        .filter(|g| !g.is_virtual_display())
+        .count();
+    if hw_count > 1
+        && let Some(found) = snap.drm_gpus.iter().enumerate().find(|(_, g)| {
+            !g.is_virtual_display()
+                && is_awake_gpu(g.power_state)
+                && !is_integrated_drm(g)
+                && has_vram(g)
+        })
     {
         return Some(found);
     }
     snap.drm_gpus
         .iter()
         .enumerate()
-        .find(|(_, g)| is_awake_gpu(g.power_state))
-        .or_else(|| snap.drm_gpus.first().map(|g| (0, g)))
+        .find(|(_, g)| !g.is_virtual_display() && is_awake_gpu(g.power_state))
+        .or_else(|| {
+            snap.drm_gpus
+                .iter()
+                .enumerate()
+                .find(|(_, g)| !g.is_virtual_display())
+        })
+}
+
+/// Returns the first software/virtual DRM display adapter if one exists (for informative
+/// VM/headless captions when no hardware GPU is present).
+pub(super) fn find_virtual_drm_driver(snap: &SystemSnapshot) -> Option<&str> {
+    snap.drm_gpus
+        .iter()
+        .find(|g| g.is_virtual_display() && !g.driver.is_empty())
+        .map(|g| g.driver.as_str())
 }
 
 /// Returns `true` when a GPU power state represents an awake (`Active` or `Unknown`) device.
@@ -72,9 +98,10 @@ pub(crate) const fn is_awake_gpu(state: GpuPowerState) -> bool {
     matches!(state, GpuPowerState::Active | GpuPowerState::Unknown)
 }
 
-/// Returns `true` for integrated Intel DRM drivers (`i915` / `xe`).
+/// Returns `true` when a DRM GPU is integrated (Intel iGPU, AMD APU, or ARM `SoC` GPU) rather
+/// than a discrete `PCIe` add-in card (Intel Arc dGPU, AMD Radeon dGPU).
 pub(crate) fn is_integrated_drm(gpu: &DrmGpuSnapshot) -> bool {
-    matches!(gpu.driver.as_str(), "i915" | "xe")
+    gpu.is_integrated_gpu()
 }
 
 /// Returns `true` when a DRM GPU exposes dedicated non-zero VRAM capacity.
@@ -502,6 +529,39 @@ pub(super) fn build_drm_memory_bar(
         });
     }
     None
+}
+
+/// Builds a normalized GT frequency range progress bar for DRM GPUs (especially Intel
+/// `i915`/`xe` iGPUs) that expose live GT frequency without a hardware `gpu_busy_percent`
+/// counter, replacing an empty sparkline box with a live visual gauge.
+pub(super) fn build_drm_clock_bar(
+    drm: &DrmGpuSnapshot,
+    eval: &EvaluatedGpuColors,
+) -> Option<MemoryBarModel> {
+    let cur = drm_active_clock_mhz(drm)?;
+    let max = drm.max_freq_mhz.filter(|&m| m > 0)?;
+    let min = drm.min_freq_mhz.unwrap_or(0).min(max);
+    let span = max.saturating_sub(min).max(1);
+    #[allow(clippy::cast_precision_loss)]
+    let ratio = (cur.saturating_sub(min) as f32 / span as f32).clamp(0.0, 1.0);
+    let usage_text = if min > 0 {
+        format!(
+            "{}–{}",
+            format_clock_mhz(min, true),
+            format_clock_mhz(max, true)
+        )
+    } else {
+        fl!(
+            "overview-gpu-max-clock-inline",
+            clock = format_clock_mhz(max, true)
+        )
+    };
+    Some(MemoryBarModel {
+        label: fl!("overview-gpu-clock-bar-label"),
+        usage_text,
+        ratio,
+        fill_color: eval.stroke,
+    })
 }
 
 pub(super) fn build_drm_clock_footer(drm: &DrmGpuSnapshot) -> FooterRowModel {

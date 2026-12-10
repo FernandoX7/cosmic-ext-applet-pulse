@@ -13,6 +13,7 @@ pub(crate) mod memory_card;
 pub(crate) mod storage_card;
 
 use cosmic::iced::Length;
+use cosmic::iced::widget::scrollable::{Direction, Scrollbar};
 use cosmic::{Element, widget};
 use pulse_config::{
     ColorResolver, MetricThresholdInput, ModuleId, PulseConfig, ResolvedModuleColors, ThemeContext,
@@ -103,11 +104,25 @@ pub(crate) fn view<'a>(
 
     let row_storage = storage_card::view(&ctx);
 
-    widget::column::with_capacity(3)
+    let grid = widget::column::with_capacity(3)
         .spacing(BENTO_GRID_GAP)
         .width(Length::Fill)
         .push(row_compute)
         .push(row_thermals_mem)
-        .push(row_storage)
+        .push(row_storage);
+
+    // Generous scrollable cap (`640 px`): normal layouts shrink cleanly with zero scrollbar,
+    // while 6-fan workstations, multi-mount desktops, or 720p/1080p@200% displays scroll
+    // smoothly instead of clipping the bottom Storage card.
+    let scroller = widget::scrollable(grid)
+        .direction(Direction::Vertical(
+            Scrollbar::new().width(4).scroller_width(4).spacing(2),
+        ))
+        .width(Length::Fill)
+        .height(Length::Shrink);
+
+    widget::container(scroller)
+        .width(Length::Fill)
+        .max_height(640.0)
         .into()
 }

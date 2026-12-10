@@ -177,16 +177,19 @@ pub(super) fn build_storage_card_model(
     let config = ctx.config;
     let size_std = config.units.size_standard;
 
-    let (aggregate_read_bps, aggregate_write_bps) =
-        storage
-            .disks
-            .iter()
-            .fold((0.0_f64, 0.0_f64), |(read_acc, write_acc), disk| {
-                (
-                    read_acc + sanitize_rate(disk.read_bytes_per_sec),
-                    write_acc + sanitize_rate(disk.write_bytes_per_sec),
-                )
-            });
+    // Exclude virtual/stacked `dm-*` volumes when physical disks exist so Pop!_OS default
+    // LUKS+LVM installations never triple-count aggregate R/W throughput.
+    let has_physical = storage.disks.iter().any(|d| d.kind != DiskKind::Virtual);
+    let (aggregate_read_bps, aggregate_write_bps) = storage
+        .disks
+        .iter()
+        .filter(|d| !has_physical || d.kind != DiskKind::Virtual)
+        .fold((0.0_f64, 0.0_f64), |(read_acc, write_acc), disk| {
+            (
+                read_acc + sanitize_rate(disk.read_bytes_per_sec),
+                write_acc + sanitize_rate(disk.write_bytes_per_sec),
+            )
+        });
 
     let header_read_text = fmt_storage_rate('↓', aggregate_read_bps, size_std, 1).to_string();
     let header_write_text = fmt_storage_rate('↑', aggregate_write_bps, size_std, 1).to_string();

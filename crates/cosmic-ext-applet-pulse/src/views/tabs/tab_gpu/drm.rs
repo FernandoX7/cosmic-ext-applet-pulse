@@ -10,7 +10,7 @@ use pulse_telemetry::{DrmEngineUsage, DrmGpuSnapshot, DrmGtFreq, GpuPowerState, 
 use crate::fl;
 use crate::format::{fmt_fan_rpm, fmt_percent, fmt_temp, fmt_used_of_total, fmt_watts};
 use crate::views::overview::gpu_card::{
-    compute_memory_ratio, drm_vendor_name, has_vram, vram_bar_color,
+    compute_memory_ratio, drm_vendor_name, has_vram, is_integrated_drm, vram_bar_color,
 };
 use crate::views::tabs::{TabContext, truncate_ellipsis};
 
@@ -130,13 +130,18 @@ fn build_drm_subtitle(drm: &DrmGpuSnapshot) -> String {
 }
 
 fn build_drm_clock_rows(drm: &DrmGpuSnapshot) -> Vec<(String, String)> {
-    let mut rows = Vec::with_capacity(4 + drm.gt_freqs.len());
+    let mut rows = Vec::with_capacity(5 + drm.gt_freqs.len());
 
     if let Some(act) = drm.act_freq_mhz {
         rows.push((fl!("tab-gpu-label-actual-clock"), format!("{act} MHz")));
     }
-    if let Some(cur) = drm.cur_freq_mhz {
+    if let Some(cur) = drm.cur_freq_mhz
+        && drm.act_freq_mhz != Some(cur)
+    {
         rows.push((fl!("tab-gpu-label-current-clock"), format!("{cur} MHz")));
+    }
+    if let Some(mclk) = drm.memory_clock_mhz {
+        rows.push((fl!("tab-gpu-label-memory-clock"), format!("{mclk} MHz")));
     }
     match (drm.min_freq_mhz, drm.max_freq_mhz) {
         (Some(min), Some(max)) => {
@@ -160,10 +165,6 @@ fn build_drm_clock_rows(drm: &DrmGpuSnapshot) -> Vec<(String, String)> {
         }
     }
 
-    if rows.is_empty() {
-        rows.push((fl!("tab-gpu-label-clock"), String::from("-- MHz")));
-    }
-
     rows
 }
 
@@ -184,24 +185,61 @@ fn format_gt_freq_row(gt: DrmGtFreq) -> (String, String) {
 }
 
 fn build_drm_sensor_rows(drm: &DrmGpuSnapshot, config: &PulseConfig) -> Vec<(String, String)> {
-    let mut rows = Vec::with_capacity(3);
+    let mut rows = Vec::with_capacity(6);
     if let Some(temp) = drm.temperature_celsius.filter(|v| v.is_finite()) {
         rows.push((
             fl!("tab-gpu-label-temperature"),
             fmt_temp(Some(temp), config.units.temp, 1).to_string(),
         ));
     }
-    if let Some(watts) = drm.power_watts.filter(|v| v.is_finite() && *v >= 0.0) {
+    if let Some(hotspot) = drm.hotspot_temp_celsius.filter(|v| v.is_finite()) {
         rows.push((
-            fl!("tab-gpu-label-power-draw"),
-            fmt_watts(Some(watts), 1).to_string(),
+            fl!("tab-gpu-label-hotspot-temp"),
+            fmt_temp(Some(hotspot), config.units.temp, 1).to_string(),
         ));
     }
-    if let Some(rpm) = drm.fan_rpm {
+    if let Some(mem_temp) = drm.memory_temp_celsius.filter(|v| v.is_finite()) {
         rows.push((
-            fl!("tab-gpu-label-fan-speed"),
-            fmt_fan_rpm(Some(rpm)).to_string(),
+            fl!("tab-gpu-label-memory-temp"),
+            fmt_temp(Some(mem_temp), config.units.temp, 1).to_string(),
         ));
+    }
+    if let Some(watts) = drm.power_watts.filter(|v| v.is_finite() && *v >= 0.0) {
+        let power_text = match drm.power_limit_watts.filter(|v| v.is_finite() && *v > 0.0) {
+            Some(limit) => format!(
+                "{} / {}",
+                fmt_watts(Some(watts), 1),
+                fmt_watts(Some(limit), 0)
+            ),
+            None => fmt_watts(Some(watts), 1).to_string(),
+        };
+        rows.push((fl!("tab-gpu-label-power-draw"), power_text));
+    } else if let Some(limit) = drm.power_limit_watts.filter(|v| v.is_finite() && *v > 0.0) {
+        rows.push((
+            fl!("tab-gpu-label-power-limit"),
+            fmt_watts(Some(limit), 0).to_string(),
+        ));
+    }
+    match (drm.fan_rpm, drm.fan_pwm_percent.map(|v| v.min(100))) {
+        (Some(rpm), Some(pwm)) => {
+            rows.push((
+                fl!("tab-gpu-label-fan-speed"),
+                format!("{} ({pwm}%)", fmt_fan_rpm(Some(rpm))),
+            ));
+        }
+        (Some(rpm), None) => {
+            rows.push((
+                fl!("tab-gpu-label-fan-speed"),
+                fmt_fan_rpm(Some(rpm)).to_string(),
+            ));
+        }
+        (None, Some(pwm)) => {
+            rows.push((
+                fl!("tab-gpu-label-fan-speed"),
+                fmt_percent(Some(f32::from(pwm)), 0).to_string(),
+            ));
+        }
+        (None, None) => {}
     }
     rows
 }
@@ -448,9 +486,11 @@ pub(super) fn build_sleeping_drm_model(
 }
 
 pub(super) fn format_drm_title(drm: &DrmGpuSnapshot) -> String {
+    let integrated = is_integrated_drm(drm);
     match drm.vendor {
-        GpuVendor::Intel if !has_vram(drm) => fl!("tab-gpu-drm-title-intel-igpu"),
+        GpuVendor::Intel if integrated => fl!("tab-gpu-drm-title-intel-igpu"),
         GpuVendor::Intel => fl!("tab-gpu-drm-title-intel"),
+        GpuVendor::Amd if integrated => fl!("tab-gpu-drm-title-amd-apu"),
         GpuVendor::Amd if has_vram(drm) => fl!("tab-gpu-drm-title-amd-dgpu"),
         GpuVendor::Amd => fl!("tab-gpu-drm-title-amd"),
         GpuVendor::Nvidia => fl!("tab-gpu-drm-title-nvidia"),

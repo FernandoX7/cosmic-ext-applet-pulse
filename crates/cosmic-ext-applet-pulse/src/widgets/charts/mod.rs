@@ -57,7 +57,7 @@ pub(crate) use caches::{OverviewChartCaches, TabCacheInputs, TabChartCaches, Tab
 pub(crate) use primitives::{
     AreaSparklineConfig, DonutRingConfig, PerCoreBarGridConfig, PerCoreValues,
     SemicircleGaugeConfig, SparklineSeries, ThinProgressBarConfig, area_sparkline,
-    per_core_bar_grid, segmented_donut, semicircle_gauge, thin_progress_bar,
+    format_gauge_rpm, per_core_bar_grid, segmented_donut, semicircle_gauge, thin_progress_bar,
 };
 #[allow(unused_imports)]
 pub(crate) use primitives::{DonutSegment, compute_core_grid_layout, normalize_donut_fractions};

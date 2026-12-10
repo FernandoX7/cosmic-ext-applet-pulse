@@ -178,7 +178,9 @@ pub(super) fn assign_fan_cache_slots(raw_indices: &[usize]) -> Vec<usize> {
 /// Computes the normalized `[0.0, 1.0]` semicircle gauge sweep ratio for a fan reading.
 ///
 /// Prefers valid hardware `pwm_percent` (ignoring stuck `0%` PWM when the fan is actively
-/// spinning), then `max_rpm`, and falls back to [`DEFAULT_FAN_MAX_RPM`] (`5000` RPM).
+/// spinning), then `max_rpm`, and falls back to an adaptive RPM ceiling (`2_500 RPM` for quiet
+/// desktop case fans `<= 2_200 RPM`, `5_000 RPM` for laptop/blower fans `<= 4_800 RPM`, and
+/// `rpm * 1.15` for ultra-high-RPM server fans).
 pub(crate) fn compute_fan_gauge_ratio(fan: &FanReading) -> f32 {
     if let Some(pwm) = fan.pwm_percent.filter(|p| p.is_finite())
         && (pwm > 0.0 || fan.rpm == 0)
@@ -187,10 +189,18 @@ pub(crate) fn compute_fan_gauge_ratio(fan: &FanReading) -> f32 {
     }
 
     #[allow(clippy::cast_precision_loss)]
-    let max_rpm = fan
-        .max_rpm
-        .filter(|&m| m > 0)
-        .map_or(DEFAULT_FAN_MAX_RPM, |m| m as f32);
+    let max_rpm = fan.max_rpm.filter(|&m| m > 0).map_or_else(
+        || {
+            if fan.rpm <= 2_200 {
+                2_500.0
+            } else if fan.rpm <= 4_800 {
+                DEFAULT_FAN_MAX_RPM
+            } else {
+                (fan.rpm as f32) * 1.15
+            }
+        },
+        |m| m as f32,
+    );
 
     #[allow(clippy::cast_precision_loss)]
     (fan.rpm as f32 / max_rpm).clamp(0.0, 1.0)

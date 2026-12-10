@@ -81,15 +81,12 @@ pub(super) fn build_active_nvidia_model(
         (format!("P{p}"), color)
     });
 
-    let temp_str = fmt_temp(temp_c, ctx.config.units.temp, 0).to_string();
-    let temp_badge = (
-        temp_str,
-        if temp_c.is_some() {
-            eval.temp_badge
-        } else {
-            eval.resolved.secondary_text
-        },
-    );
+    let temp_badge = temp_c.map(|c| {
+        (
+            fmt_temp(Some(c), ctx.config.units.temp, 0).to_string(),
+            eval.temp_badge,
+        )
+    });
 
     let metadata_subtitle = build_nvidia_subtitle(nv);
     let util_text = fmt_percent(util_pct, 0).to_string();
@@ -112,10 +109,15 @@ pub(super) fn build_active_nvidia_model(
     let vram = build_nvidia_vram_model(nv, ctx.config.units.size_standard, &eval);
     let power = build_nvidia_power_model(nv, ctx.config, &eval);
 
+    let size_std = ctx.config.units.size_standard;
     #[allow(clippy::cast_precision_loss)]
-    let encoder_util_text = fmt_percent(nv.encoder_util_percent.map(|v| v as f32), 0).to_string();
+    let encoder_util_text = nv
+        .encoder_util_percent
+        .map(|v| fmt_percent(Some(v as f32), 0).to_string());
     #[allow(clippy::cast_precision_loss)]
-    let decoder_util_text = fmt_percent(nv.decoder_util_percent.map(|v| v as f32), 0).to_string();
+    let decoder_util_text = nv
+        .decoder_util_percent
+        .map(|v| fmt_percent(Some(v as f32), 0).to_string());
 
     ActiveNvidiaModel {
         title,
@@ -131,11 +133,15 @@ pub(super) fn build_active_nvidia_model(
         sparkline,
         vram,
         power,
-        graphics_clock_text: format_clock_mhz_opt(nv.graphics_clock_mhz),
-        memory_clock_text: format_clock_mhz_opt(nv.memory_clock_mhz),
+        graphics_clock_text: nv.graphics_clock_mhz.map(|mhz| format!("{mhz} MHz")),
+        memory_clock_text: nv.memory_clock_mhz.map(|mhz| format!("{mhz} MHz")),
         sm_clock_text: nv.sm_clock_mhz.map(|mhz| format!("{mhz} MHz")),
-        pcie_tx_text: format_pcie_kib_per_sec(nv.pcie_tx_kib_per_sec),
-        pcie_rx_text: format_pcie_kib_per_sec(nv.pcie_rx_kib_per_sec),
+        pcie_tx_text: nv
+            .pcie_tx_kib_per_sec
+            .map(|kib| format_pcie_kib_per_sec_with_standard(kib, size_std)),
+        pcie_rx_text: nv
+            .pcie_rx_kib_per_sec
+            .map(|kib| format_pcie_kib_per_sec_with_standard(kib, size_std)),
         encoder_util_text,
         decoder_util_text,
         primary_text: eval.resolved.primary_text,
@@ -436,24 +442,43 @@ pub(super) fn decode_throttle_indicator(
     })
 }
 
-/// Formats a `PCIe` throughput value in `KiB/s` cleanly as `KiB/s`, `MiB/s`, or `GiB/s`.
-pub(super) fn format_pcie_kib_per_sec(kib_per_sec: Option<u32>) -> String {
-    let Some(kib) = kib_per_sec else {
-        return String::from("-- KiB/s");
-    };
-    if kib < 1_024 {
-        return format!("{kib} KiB/s");
+/// Formats a `PCIe` throughput value in `KiB/s` cleanly honoring `SizeStandard` (`IEC` vs `SI`).
+pub(super) fn format_pcie_kib_per_sec_with_standard(kib: u32, standard: SizeStandard) -> String {
+    match standard {
+        SizeStandard::Iec => {
+            if kib < 1_024 {
+                return format!("{kib} KiB/s");
+            }
+            let mib = f64::from(kib) / 1_024.0;
+            if mib < 1_023.95 {
+                return format!("{mib:.1} MiB/s");
+            }
+            let gib = mib / 1_024.0;
+            format!("{gib:.2} GiB/s")
+        }
+        SizeStandard::Si => {
+            let bytes = f64::from(kib) * 1_024.0;
+            let kb = bytes / 1_000.0;
+            if kb < 999.95 {
+                return format!("{kb:.0} kB/s");
+            }
+            let mb = kb / 1_000.0;
+            if mb < 999.95 {
+                return format!("{mb:.1} MB/s");
+            }
+            let gb = mb / 1_000.0;
+            format!("{gb:.2} GB/s")
+        }
     }
-    let mib = f64::from(kib) / 1_024.0;
-    if mib < 1_023.95 {
-        return format!("{mib:.1} MiB/s");
-    }
-    let gib = mib / 1_024.0;
-    format!("{gib:.2} GiB/s")
 }
 
-fn format_clock_mhz_opt(mhz: Option<u32>) -> String {
-    mhz.map_or_else(|| String::from("-- MHz"), |m| format!("{m} MHz"))
+/// Formats a `PCIe` throughput value in `KiB/s` cleanly as `KiB/s`, `MiB/s`, or `GiB/s`.
+#[cfg(test)]
+pub(super) fn format_pcie_kib_per_sec(kib_per_sec: Option<u32>) -> String {
+    match kib_per_sec {
+        Some(kib) => format_pcie_kib_per_sec_with_standard(kib, SizeStandard::Iec),
+        None => String::from("-- KiB/s"),
+    }
 }
 
 fn clean_nvidia_raw(raw: &str) -> String {

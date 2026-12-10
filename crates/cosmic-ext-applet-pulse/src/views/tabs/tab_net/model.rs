@@ -190,6 +190,9 @@ pub(super) struct NicCardModel {
     pub(super) boot_totals_text: Option<String>,
     pub(super) errors_drops: Option<NicErrorCountersModel>,
     pub(super) wifi: Option<WifiDetailsModel>,
+    /// `true` when the interface is offline (`Down` / `No Carrier`) with zero active traffic
+    /// or session counters, allowing a compact collapsed card without a blank 30 px sparkline.
+    pub(super) is_collapsed_offline: bool,
 }
 
 /// Pure presentation model for the top aggregate throughput & NIC filter bar.
@@ -399,7 +402,16 @@ fn build_nic_card_model(
     let rx_rate_text = fmt_net_rate('↓', rx_bps, net_unit, size_std, NET_RATE_DECIMALS).to_string();
     let tx_rate_text = fmt_net_rate('↑', tx_bps, net_unit, size_std, NET_RATE_DECIMALS).to_string();
 
-    let sparkline = if visible_idx < MAX_TAB_NET_SPARKLINES {
+    let (session_down_bytes, session_up_bytes) = ctx.ui_state.nic_session_bytes(nic);
+    let is_collapsed_offline = matches!(
+        link_badge,
+        NicLinkBadge::Down | NicLinkBadge::LowerLayerDown
+    ) && rx_bps == 0.0
+        && tx_bps == 0.0
+        && session_down_bytes == 0
+        && session_up_bytes == 0;
+
+    let sparkline = if !is_collapsed_offline && visible_idx < MAX_TAB_NET_SPARKLINES {
         Some(build_nic_sparkline(
             ctx,
             nic,
@@ -413,7 +425,6 @@ fn build_nic_card_model(
         None
     };
 
-    let (session_down_bytes, session_up_bytes) = ctx.ui_state.nic_session_bytes(nic);
     let session_totals_text = format_byte_pair(session_down_bytes, session_up_bytes, size_std);
 
     let boot_totals_text = if nic.rx_bytes_total > 0 || nic.tx_bytes_total > 0 {
@@ -427,7 +438,10 @@ fn build_nic_card_model(
     };
 
     let errors_drops = build_error_counters(nic);
-    let wifi = nic.wifi.as_ref().map(build_wifi_details_model);
+    let wifi = nic
+        .wifi
+        .as_ref()
+        .map(|w| build_wifi_details_model_with_link(w, nic.link_state));
 
     NicCardModel {
         name: nic.name.clone(),
@@ -450,6 +464,7 @@ fn build_nic_card_model(
         boot_totals_text,
         errors_drops,
         wifi,
+        is_collapsed_offline,
     }
 }
 
@@ -521,18 +536,28 @@ fn build_error_counters(nic: &NetworkInterfaceSnapshot) -> Option<NicErrorCounte
     })
 }
 
+#[cfg(test)]
 pub(super) fn build_wifi_details_model(wifi: &WifiInfo) -> WifiDetailsModel {
+    build_wifi_details_model_with_link(wifi, LinkState::Down)
+}
+
+pub(super) fn build_wifi_details_model_with_link(
+    wifi: &WifiInfo,
+    link_state: LinkState,
+) -> WifiDetailsModel {
     let ssid_full = wifi
         .ssid
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToOwned::to_owned);
-    let is_connected = ssid_full.is_some();
-    let ssid_display = ssid_full.as_deref().map_or_else(
-        || fl!("tab-net-wifi-disconnected"),
-        |s| truncate_ellipsis(s, MAX_SSID_CHARS),
-    );
+    let has_radio_link = link_state == LinkState::Up;
+    let is_connected = ssid_full.is_some() || has_radio_link;
+    let ssid_display = match ssid_full.as_deref() {
+        Some(s) => truncate_ellipsis(s, MAX_SSID_CHARS),
+        None if has_radio_link => fl!("tab-net-wifi-hidden"),
+        None => fl!("tab-net-wifi-disconnected"),
+    };
 
     let signal_percent = wifi.signal_percent.map(|p| p.min(100));
     let signal_tier = signal_percent.map(WifiSignalTier::from_percent);

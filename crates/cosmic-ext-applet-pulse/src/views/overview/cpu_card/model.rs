@@ -81,7 +81,7 @@ pub(super) struct CpuCardModel {
     pub(super) model_full: String,
     pub(super) core_badge: Option<String>,
     pub(super) usage_text: String,
-    pub(super) temp_text: String,
+    pub(super) temp_text: Option<String>,
     pub(super) primary_freq_text: String,
     pub(super) secondary_meta_text: Option<String>,
     pub(super) has_live_freq: bool,
@@ -101,6 +101,7 @@ pub(super) struct CpuCardModel {
 }
 
 /// Builds the complete [`CpuCardModel`] from live telemetry and an injected raw CPU model string.
+#[allow(clippy::too_many_lines)]
 pub(super) fn build_cpu_card_model(
     ctx: &OverviewContext<'_>,
     raw_model_name: Option<&str>,
@@ -142,24 +143,46 @@ pub(super) fn build_cpu_card_model(
     let model_display = truncate_ellipsis(&model_full, max_model_chars);
 
     let usage_text = fmt_percent(usage, 0).to_string();
-    let temp_text = fmt_temp(temp_c, ctx.config.units.temp, 0).to_string();
-    let primary_freq_text = fmt_card_freq(freq.peak_mhz);
+    let temp_text = temp_c.map(|t| fmt_temp(Some(t), ctx.config.units.temp, 0).to_string());
     let has_live_freq = freq.peak_mhz.is_some();
 
-    let secondary_meta_text = if freq.show_distinct_avg {
-        Some(fl!(
-            "overview-cpu-avg-freq",
-            freq = fmt_card_freq(freq.avg_mhz)
-        ))
+    // When `cpufreq` is absent (VMs, restricted kernels), promote 1m load average into the
+    // right-side primary slot with 5m load below instead of rendering a dead `"-- GHz"`.
+    let (primary_freq_text, secondary_meta_text) = if has_live_freq {
+        let primary = fmt_card_freq(freq.peak_mhz);
+        let secondary = if freq.show_distinct_avg {
+            Some(fl!(
+                "overview-cpu-avg-freq",
+                freq = fmt_card_freq(freq.avg_mhz)
+            ))
+        } else {
+            cpu.load_avg
+                .filter(|l| l.one.is_finite() && l.one >= 0.0)
+                .map(|load| {
+                    fl!(
+                        "overview-cpu-load-avg",
+                        load = fmt_load_avg(Some(load.one)).to_string()
+                    )
+                })
+        };
+        (primary, secondary)
     } else if let Some(load) = cpu.load_avg.filter(|l| l.one.is_finite() && l.one >= 0.0) {
-        Some(fl!(
+        let primary = fl!(
             "overview-cpu-load-avg",
             load = fmt_load_avg(Some(load.one)).to_string()
-        ))
-    } else if usage.is_none() && freq.peak_mhz.is_none() {
-        Some(fl!("overview-cpu-sampling"))
+        );
+        let secondary = (load.five.is_finite() && load.five >= 0.0).then(|| {
+            fl!(
+                "overview-cpu-load-5m",
+                load = fmt_load_avg(Some(load.five)).to_string()
+            )
+        });
+        (primary, secondary)
     } else {
-        None
+        (
+            fmt_card_freq(None),
+            usage.is_none().then(|| fl!("overview-cpu-sampling")),
+        )
     };
 
     let sparkline_series = build_cpu_sparkline_series(ctx.history_60s, usage);
@@ -178,7 +201,7 @@ pub(super) fn build_cpu_card_model(
     let a11y_description = build_a11y_description(
         &model_full,
         &usage_text,
-        &temp_text,
+        temp_text.as_deref().unwrap_or(""),
         temp_c.is_some(),
         freq,
         online_cores,
@@ -468,18 +491,35 @@ fn build_a11y_description(
     fl!("overview-cpu-a11y-desc", summary = clauses.join(", "))
 }
 
-/// Reads the host CPU model string from a `/proc/cpuinfo`-formatted file once.
+/// Reads the host CPU model string from `/proc/cpuinfo` (with ARM64 device-tree fallback).
 fn read_proc_cpuinfo_model(path: &Path) -> Option<String> {
-    let file = File::open(path).ok()?;
-    parse_proc_cpuinfo_reader(BufReader::new(file))
+    if let Ok(file) = File::open(path)
+        && let Some(model) = parse_proc_cpuinfo_reader(BufReader::new(file))
+    {
+        return Some(model);
+    }
+    // ARM64 SBCs and System76 Thelio Astra / Ampere systems without `model name` in cpuinfo
+    // often expose a clean board/SoC string in `/sys/firmware/devicetree/base/model`.
+    std::fs::read("/sys/firmware/devicetree/base/model")
+        .ok()
+        .and_then(|bytes| {
+            let trimmed = String::from_utf8_lossy(&bytes)
+                .trim_matches(|c: char| c == '\0' || c.is_whitespace())
+                .to_owned();
+            (!trimmed.is_empty()).then_some(trimmed)
+        })
 }
 
 /// Extracts the primary CPU model line from a `/proc/cpuinfo` reader, exiting on the first
-/// `model name` match (line 5 on `x86_64`) or falling back to ARM `Model`/`Hardware`/`Processor`.
+/// `model name` match (line 5 on `x86_64`), falling back to ARM `Model`/`Hardware`/`Processor`,
+/// and decoding ARM64 `CPU implementer` + `CPU part` MIDR tables (e.g. Ampere Altra, Neoverse,
+/// Cortex-A76/A72, Qualcomm Oryon, Apple Silicon).
 pub(crate) fn parse_proc_cpuinfo_reader<R: BufRead>(reader: R) -> Option<String> {
     let mut model_fallback: Option<String> = None;
     let mut hardware_fallback: Option<String> = None;
     let mut processor_fallback: Option<String> = None;
+    let mut arm_implementer: Option<u32> = None;
+    let mut arm_part: Option<u32> = None;
 
     for line_res in reader.lines().take(MAX_CPUINFO_LINES) {
         let Ok(line) = line_res else {
@@ -496,7 +536,10 @@ pub(crate) fn parse_proc_cpuinfo_reader<R: BufRead>(reader: R) -> Option<String>
         if key.eq_ignore_ascii_case("model name") {
             return Some(val.to_owned());
         }
-        if model_fallback.is_none() && key.eq_ignore_ascii_case("model") {
+        if model_fallback.is_none()
+            && key.eq_ignore_ascii_case("model")
+            && val.chars().any(|c| c.is_ascii_alphabetic())
+        {
             model_fallback = Some(val.to_owned());
         } else if hardware_fallback.is_none() && key.eq_ignore_ascii_case("hardware") {
             hardware_fallback = Some(val.to_owned());
@@ -505,10 +548,61 @@ pub(crate) fn parse_proc_cpuinfo_reader<R: BufRead>(reader: R) -> Option<String>
             && val.chars().any(|c| c.is_ascii_alphabetic())
         {
             processor_fallback = Some(val.to_owned());
+        } else if arm_implementer.is_none() && key.eq_ignore_ascii_case("cpu implementer") {
+            arm_implementer = parse_hex_u32(val);
+        } else if arm_part.is_none() && key.eq_ignore_ascii_case("cpu part") {
+            arm_part = parse_hex_u32(val);
         }
     }
 
-    model_fallback.or(hardware_fallback).or(processor_fallback)
+    model_fallback
+        .or(hardware_fallback)
+        .or(processor_fallback)
+        .or_else(|| decode_arm64_midr(arm_implementer?, arm_part?))
+}
+
+fn parse_hex_u32(raw: &str) -> Option<u32> {
+    let trimmed = raw.trim();
+    let hex = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+        .unwrap_or(trimmed);
+    u32::from_str_radix(hex, 16).ok()
+}
+
+fn decode_arm64_midr(implementer: u32, part: u32) -> Option<String> {
+    let name = match (implementer, part) {
+        // Arm Ltd. (0x41) — including Ampere Altra (Neoverse N1) used in System76 Thelio Astra
+        (0x41, 0xd0c) => "ARM Neoverse N1",
+        (0x41, 0xd49) => "ARM Neoverse N2",
+        (0x41, 0xd40) => "ARM Neoverse V1",
+        (0x41, 0xd4f) => "ARM Neoverse V2",
+        (0x41, 0xd03) => "ARM Cortex-A53",
+        (0x41, 0xd05) => "ARM Cortex-A55",
+        (0x41, 0xd07) => "ARM Cortex-A57",
+        (0x41, 0xd08) => "ARM Cortex-A72",
+        (0x41, 0xd09) => "ARM Cortex-A73",
+        (0x41, 0xd0a) => "ARM Cortex-A75",
+        (0x41, 0xd0b) => "ARM Cortex-A76",
+        (0x41, 0xd0d) => "ARM Cortex-A77",
+        (0x41, 0xd41) => "ARM Cortex-A78",
+        (0x41, 0xd44) => "ARM Cortex-X1",
+        (0x41, 0xd48) => "ARM Cortex-X2",
+        (0x41, 0xd4e) => "ARM Cortex-X3",
+        (0x41, 0xd82) => "ARM Cortex-X4",
+        // Ampere Computing (0xc0)
+        (0xc0, 0xac3) => "AmpereOne",
+        (0xc0, _) => "Ampere ARM64",
+        // Apple Silicon (0x61)
+        (0x61, 0x022 | 0x023) => "Apple M1",
+        (0x61, 0x032 | 0x033) => "Apple M2",
+        (0x61, _) => "Apple Silicon",
+        // Qualcomm (0x51)
+        (0x51, 0x001) => "Qualcomm Oryon",
+        (0x51, _) => "Qualcomm ARM64",
+        _ => return None,
+    };
+    Some(name.to_owned())
 }
 
 /// Strips trademark clutter, base-clock `@ ...` suffixes, integrated-graphics marketing

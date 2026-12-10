@@ -143,16 +143,16 @@ pub(super) fn render_global_controls_card<'a>(
         .spacing(4)
         .width(Length::Fill)
         .push(fill_chip_button(
-            fl!("settings-top-bar-click-overview"),
-            !is_jump_to_tab,
-            fl!("settings-top-bar-click-overview-desc"),
-            SettingsMessage::SetClickBehavior(ClickBehavior::OpenOverview),
-        ))
-        .push(fill_chip_button(
             fl!("settings-top-bar-click-jump"),
             is_jump_to_tab,
             fl!("settings-top-bar-click-jump-desc"),
             SettingsMessage::SetClickBehavior(jump_target),
+        ))
+        .push(fill_chip_button(
+            fl!("settings-top-bar-click-overview"),
+            !is_jump_to_tab,
+            fl!("settings-top-bar-click-overview-desc"),
+            SettingsMessage::SetClickBehavior(ClickBehavior::OpenOverview),
         ));
 
     let click_hint = if is_jump_to_tab {

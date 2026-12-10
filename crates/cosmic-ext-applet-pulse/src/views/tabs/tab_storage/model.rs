@@ -125,6 +125,9 @@ pub(super) struct SmartSectionModel {
     pub(super) overall_severity: AlertSeverity,
     pub(super) drives: Vec<SmartDriveModel>,
     pub(super) empty_message: String,
+    /// `true` when all discovered disks are virtual (e.g. VM `VirtIO`) and zero SMART entries exist,
+    /// allowing the tab to collapse the SMART header into a quiet 1-line note.
+    pub(super) virtual_only_disks: bool,
 }
 
 /// Pure presentation model for one block device in the Live Block I/O section.
@@ -219,6 +222,7 @@ pub(super) fn build_storage_tab_model(
     let throughput = build_throughput_section_model(&storage.disks, ctx);
     let mounts = build_mounts_section_model(
         &storage.mounts,
+        &storage.disks,
         config,
         ctx.in_flatpak,
         !storage.disks.is_empty() || !storage.smart.is_empty(),
@@ -273,6 +277,9 @@ fn build_smart_section_model(
         .max()
         .unwrap_or(AlertSeverity::Normal);
 
+    let virtual_only_disks =
+        drives.is_empty() && !disks.is_empty() && disks.iter().all(|d| d.kind == DiskKind::Virtual);
+
     SmartSectionModel {
         cache_status_text,
         refresh_label: if smart_refreshing {
@@ -285,9 +292,12 @@ fn build_smart_section_model(
         drives,
         empty_message: if smart_refreshing {
             fl!("tab-storage-smart-refreshing-msg")
+        } else if virtual_only_disks {
+            fl!("tab-storage-smart-virtual-note")
         } else {
             fl!("tab-storage-smart-empty")
         },
+        virtual_only_disks,
     }
 }
 
@@ -654,6 +664,7 @@ fn build_throughput_section_model(
 
 fn build_mounts_section_model(
     mounts: &[MountSnapshot],
+    disks: &[DiskIoSnapshot],
     config: &PulseConfig,
     in_flatpak: bool,
     has_other_storage: bool,
@@ -671,13 +682,25 @@ fn build_mounts_section_model(
         overall_severity = overall_severity.max(severity);
 
         let device_trimmed = mount.device.trim();
+        let backing_suffix = device_trimmed
+            .strip_prefix("/dev/mapper/")
+            .and_then(|vol| disks.iter().find(|d| d.dm_name.as_deref() == Some(vol)))
+            .and_then(|d| d.backing_disks.first())
+            .map(String::as_str);
+        let display_dev = if let Some(phys) = backing_suffix
+            && let Some(vol) = device_trimmed.strip_prefix("/dev/mapper/")
+        {
+            format!("{vol} ({phys})")
+        } else {
+            device_trimmed.to_owned()
+        };
         let fs_trimmed = mount.fs_type.trim();
-        let device_fs_text = match (device_trimmed.is_empty(), fs_trimmed.is_empty()) {
+        let device_fs_text = match (display_dev.is_empty(), fs_trimmed.is_empty()) {
             (false, false) => Some(format!(
                 "{} · {fs_trimmed}",
-                truncate_ellipsis(device_trimmed, MAX_MOUNT_DEVICE_CHARS)
+                truncate_ellipsis(&display_dev, MAX_MOUNT_DEVICE_CHARS)
             )),
-            (false, true) => Some(truncate_ellipsis(device_trimmed, MAX_MOUNT_DEVICE_CHARS)),
+            (false, true) => Some(truncate_ellipsis(&display_dev, MAX_MOUNT_DEVICE_CHARS)),
             (true, false) => Some(fs_trimmed.to_owned()),
             (true, true) => None,
         };

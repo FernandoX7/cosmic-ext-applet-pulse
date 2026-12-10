@@ -13,7 +13,7 @@ use pulse_telemetry::{
 };
 
 use crate::fl;
-use crate::format::fmt_percent;
+use crate::format::{fmt_percent, fmt_watts};
 use crate::icons::PulseIcon;
 use crate::views::overview::gpu_card::{has_vram, is_integrated_drm};
 use crate::views::tabs::{TabContext, truncate_ellipsis};
@@ -107,6 +107,7 @@ pub(super) struct DesktopEmptyModel {
 }
 
 /// Pure view model for the strictly read-only System Power Profile & Graphics card.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct SystemPowerModel {
     pub(super) icon_color: Rgba8,
@@ -118,6 +119,12 @@ pub(super) struct SystemPowerModel {
     pub(super) dgpu_detail: Option<String>,
     pub(super) thresholds_text: String,
     pub(super) thresholds_available: bool,
+    pub(super) has_battery: bool,
+    pub(super) battery_showed_thresholds: bool,
+    pub(super) profile_available: bool,
+    pub(super) cpu_governor: Option<String>,
+    pub(super) cpu_epp: Option<String>,
+    pub(super) gpu_power_draw_text: Option<String>,
     pub(super) primary_text: Rgba8,
     pub(super) secondary_text: Rgba8,
 }
@@ -603,8 +610,23 @@ fn build_system_power_model(
     let warn_color = ctx.guarded_swatch(PresetSwatch::Warn);
     let gpu_color = ctx.guarded_swatch(PresetSwatch::Gpu);
 
+    let has_battery = primary_bat.is_some();
+    let battery_showed_thresholds = primary_bat.is_some_and(|b| {
+        format_charge_thresholds(b.charge_start_threshold, b.charge_end_threshold).is_some()
+    });
+    let profile_available = ctx
+        .snapshot
+        .power
+        .active_profile
+        .as_ref()
+        .is_some_and(|p| match p {
+            PowerProfile::Other(raw) => !raw.trim().is_empty(),
+            _ => true,
+        });
+
     let profile_badge = build_power_profile_badge(
         ctx.snapshot.power.active_profile.as_ref(),
+        has_battery,
         ok_color,
         accent_color,
         warn_color,
@@ -646,6 +668,24 @@ fn build_system_power_model(
         None => (fl!("tab-power-thresholds-unsupported"), false),
     };
 
+    let cpu_governor = ctx
+        .snapshot
+        .cpu
+        .governor
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| truncate_ellipsis(s, 24));
+    let cpu_epp = ctx
+        .snapshot
+        .cpu
+        .energy_performance_preference
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| truncate_ellipsis(s, 24));
+    let gpu_power_draw_text = aggregate_live_gpu_watts(ctx.snapshot);
+
     SystemPowerModel {
         icon_color: accent_color,
         profile_badge,
@@ -655,13 +695,43 @@ fn build_system_power_model(
         dgpu_detail,
         thresholds_text,
         thresholds_available,
+        has_battery,
+        battery_showed_thresholds,
+        profile_available,
+        cpu_governor,
+        cpu_epp,
+        gpu_power_draw_text,
         primary_text: base_colors.primary_text,
         secondary_text: base_colors.secondary_text,
     }
 }
 
+fn aggregate_live_gpu_watts(snap: &SystemSnapshot) -> Option<String> {
+    let mut sum_w = 0.0_f32;
+    let mut count = 0_usize;
+    for nv in &snap.nvidia_gpus {
+        if nv.power_state != GpuPowerState::SuspendedD3
+            && let Some(w) = nv.power_draw_watts.filter(|v| v.is_finite() && *v >= 0.0)
+        {
+            sum_w += w;
+            count += 1;
+        }
+    }
+    for drm in &snap.drm_gpus {
+        if !drm.is_virtual_display()
+            && drm.power_state != GpuPowerState::SuspendedD3
+            && let Some(w) = drm.power_watts.filter(|v| v.is_finite() && *v >= 0.0)
+        {
+            sum_w += w;
+            count += 1;
+        }
+    }
+    (count > 0).then(|| fmt_watts(Some(sum_w), 1).to_string())
+}
+
 fn build_power_profile_badge(
     profile: Option<&PowerProfile>,
+    has_battery: bool,
     ok_color: Rgba8,
     accent_color: Rgba8,
     warn_color: Rgba8,
@@ -677,7 +747,11 @@ fn build_power_profile_badge(
             color: accent_color,
         },
         Some(PowerProfile::Battery) => BadgeModel {
-            label: fl!("tab-power-profile-battery"),
+            label: if has_battery {
+                fl!("tab-power-profile-battery")
+            } else {
+                fl!("tab-power-profile-power-saver")
+            },
             color: ok_color,
         },
         Some(PowerProfile::Other(raw)) => {
@@ -843,8 +917,14 @@ fn select_primary_nvidia(snap: &SystemSnapshot) -> Option<&NvidiaGpuSnapshot> {
 }
 
 fn select_discrete_drm(snap: &SystemSnapshot) -> Option<&DrmGpuSnapshot> {
-    let is_discrete =
-        |g: &&DrmGpuSnapshot| !is_integrated_drm(g) && (has_vram(g) || snap.drm_gpus.len() > 1);
+    let hw_count = snap
+        .drm_gpus
+        .iter()
+        .filter(|g| !g.is_virtual_display())
+        .count();
+    let is_discrete = |g: &&DrmGpuSnapshot| {
+        !g.is_virtual_display() && !is_integrated_drm(g) && (has_vram(g) || hw_count > 1)
+    };
     snap.drm_gpus
         .iter()
         .find(|g| is_discrete(g) && g.power_state == GpuPowerState::Active)

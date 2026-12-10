@@ -8,7 +8,9 @@ use std::collections::BTreeSet;
 use cosmic::iced::widget::text::Wrapping;
 use cosmic::iced::{Alignment, Background, Border, Color, Length, Padding};
 use cosmic::{Element, font, theme, widget};
-use pulse_config::{ColorResolver, ColorSpec, PresetSwatch, PulseConfig, Rgba8, TempUnit};
+use pulse_config::{
+    ColorResolver, ColorSpec, DeviceCapabilities, PresetSwatch, PulseConfig, Rgba8, TempUnit,
+};
 use pulse_telemetry::{
     HwmonChip, HwmonSensor, InterfaceKind, LinkState, NetworkInterfaceSnapshot, SensorKind,
     SystemSnapshot,
@@ -35,10 +37,6 @@ const MAX_SENSOR_META_CHARS: usize = 34;
 
 /// Maximum characters preserved for NIC names inside the `416 px` inner width.
 const MAX_NIC_NAME_CHARS: usize = 18;
-
-/// Read-only informational udev rule snippet for optional user-managed Intel RAPL package watts.
-const RAPL_UDEV_SNIPPET: &str =
-    "SUBSYSTEM==\"powercap\", KERNEL==\"intel-rapl:*\", RUN+=\"/bin/chmod 0440 /sys%p/energy_uj\"";
 
 /// Pure view-model entry for one discovered `hwmon` sensor in Sensors Settings.
 #[derive(Debug, Clone, PartialEq)]
@@ -102,8 +100,9 @@ pub(crate) fn view<'a>(ctx: &SettingsContext<'a>) -> Element<'a, SettingsMessage
         .width(Length::Fill);
 
     col = col.push(render_search_bar(ctx, &model));
-    col = col.push(render_hardware_probes_card(ctx, &model));
-    col = col.push(render_rapl_info_card(&model));
+    if let Some(probes_card) = render_hardware_probes_card(ctx, &model) {
+        col = col.push(probes_card);
+    }
     col = col.push(render_nic_visibility_card(ctx, &model));
     col = col.push(render_hwmon_section(ctx, &model));
 
@@ -476,10 +475,20 @@ fn render_search_bar<'a>(
     bento_card(content).into()
 }
 
+#[allow(clippy::too_many_lines)]
 fn render_hardware_probes_card<'a>(
     ctx: &SettingsContext<'a>,
     model: &SensorsSettingsModel,
-) -> Element<'a, SettingsMessage> {
+) -> Option<Element<'a, SettingsMessage>> {
+    let caps = ctx.snapshot.map(DeviceCapabilities::from_snapshot);
+    let has_nvidia = caps.is_none_or(|c| c.has_nvidia_gpu);
+    let has_drm = caps.is_none_or(|c| c.has_hardware_drm_gpu);
+
+    // Hide the GPU Probes card completely on VMs/headless hosts with zero hardware GPUs.
+    if !has_nvidia && !has_drm {
+        return None;
+    }
+
     let header = bento_card_header(
         PulseIcon::Gpu,
         model.accent,
@@ -487,157 +496,112 @@ fn render_hardware_probes_card<'a>(
         None,
     );
 
-    let rtd3_row = widget::row::with_capacity(2)
-        .align_y(Alignment::Center)
-        .spacing(8)
-        .width(Length::Fill)
-        .push(
-            widget::column::with_capacity(2)
-                .spacing(2)
-                .width(Length::Fill)
-                .push(
-                    widget::text::caption(fl!("settings-sensors-rtd3-title"))
-                        .size(12.0)
-                        .font(font::semibold())
-                        .class(theme::Text::Color(rgba8_to_color(model.primary_text))),
-                )
-                .push(muted_caption(
-                    fl!("settings-sensors-rtd3-desc"),
-                    model.secondary_text,
-                )),
-        )
-        .push(
-            widget::toggler(ctx.config.rtd3_sleep_guard)
-                .size(20.0)
-                .on_toggle(SettingsMessage::ToggleRtd3SleepGuard),
-        );
-
-    let fdinfo_desc = if ctx.in_flatpak {
-        fl!("settings-sensors-fdinfo-desc-flatpak")
-    } else {
-        fl!("settings-sensors-fdinfo-desc-native")
-    };
-
-    let fdinfo_row = widget::row::with_capacity(2)
-        .align_y(Alignment::Center)
-        .spacing(8)
-        .width(Length::Fill)
-        .push(
-            widget::column::with_capacity(2)
-                .spacing(2)
-                .width(Length::Fill)
-                .push(
-                    widget::text::caption(fl!("settings-sensors-fdinfo-title"))
-                        .size(12.0)
-                        .font(font::semibold())
-                        .class(theme::Text::Color(rgba8_to_color(model.primary_text))),
-                )
-                .push(muted_caption(fdinfo_desc, model.secondary_text)),
-        )
-        .push(
-            widget::toggler(ctx.config.enable_gpu_fdinfo)
-                .size(20.0)
-                .on_toggle(SettingsMessage::ToggleGpuFdinfo),
-        );
-
     let mut col = widget::column::with_capacity(5)
         .spacing(8)
         .width(Length::Fill)
-        .push(header)
-        .push(rtd3_row)
-        .push(widget::divider::horizontal::light())
-        .push(fdinfo_row);
+        .push(header);
 
-    if ctx.in_flatpak {
-        let warn_rgba = model.warn;
-        col = col.push(
-            widget::container(
-                widget::text::caption(fl!("settings-sensors-flatpak-fdinfo-warning"))
-                    .size(10.5)
-                    .class(theme::Text::Color(rgba8_to_color(warn_rgba))),
-            )
-            .padding(Padding::from([5, 7]))
+    if has_nvidia {
+        let rtd3_row = widget::row::with_capacity(2)
+            .align_y(Alignment::Center)
+            .spacing(8)
             .width(Length::Fill)
-            .class(theme::Container::custom(move |theme| {
-                let cosmic = theme.cosmic();
-                let warn_c = rgba8_to_color(warn_rgba);
-                cosmic::iced::widget::container::Style {
-                    background: Some(Background::Color(warn_c.scale_alpha(0.12))),
-                    border: Border {
-                        color: warn_c.scale_alpha(if cosmic.is_high_contrast {
-                            0.90
-                        } else {
-                            0.45
-                        }),
-                        width: 1.0,
-                        radius: cosmic.corner_radii.radius_xs.into(),
-                    },
-                    snap: true,
-                    ..Default::default()
-                }
-            })),
-        );
+            .push(
+                widget::column::with_capacity(2)
+                    .spacing(2)
+                    .width(Length::Fill)
+                    .push(
+                        widget::text::caption(fl!("settings-sensors-rtd3-title"))
+                            .size(12.0)
+                            .font(font::semibold())
+                            .class(theme::Text::Color(rgba8_to_color(model.primary_text))),
+                    )
+                    .push(muted_caption(
+                        fl!("settings-sensors-rtd3-desc"),
+                        model.secondary_text,
+                    )),
+            )
+            .push(
+                widget::toggler(ctx.config.rtd3_sleep_guard)
+                    .size(20.0)
+                    .on_toggle(SettingsMessage::ToggleRtd3SleepGuard),
+            );
+        col = col.push(rtd3_row);
     }
 
-    bento_card(col).into()
-}
+    if has_drm {
+        if has_nvidia {
+            col = col.push(widget::divider::horizontal::light());
+        }
 
-fn render_rapl_info_card<'a>(model: &SensorsSettingsModel) -> Element<'a, SettingsMessage> {
-    let header = bento_card_header(
-        PulseIcon::Thermal,
-        model.secondary_text,
-        fl!("settings-sensors-rapl-title"),
-        Some(status_badge(
-            fl!("settings-sensors-rapl-badge"),
-            model.secondary_text,
-        )),
-    );
+        let fdinfo_desc = if ctx.in_flatpak {
+            fl!("settings-sensors-fdinfo-desc-flatpak")
+        } else {
+            fl!("settings-sensors-fdinfo-desc-native")
+        };
 
-    let note = muted_caption(fl!("settings-sensors-rapl-note"), model.secondary_text);
+        let mut fdinfo_row = widget::row::with_capacity(2)
+            .align_y(Alignment::Center)
+            .spacing(8)
+            .width(Length::Fill)
+            .push(
+                widget::column::with_capacity(2)
+                    .spacing(2)
+                    .width(Length::Fill)
+                    .push(
+                        widget::text::caption(fl!("settings-sensors-fdinfo-title"))
+                            .size(12.0)
+                            .font(font::semibold())
+                            .class(theme::Text::Color(rgba8_to_color(model.primary_text))),
+                    )
+                    .push(muted_caption(fdinfo_desc, model.secondary_text)),
+            );
 
-    let snippet = widget::container(
-        widget::text::caption(RAPL_UDEV_SNIPPET)
-            .size(10.0)
-            .font(font::mono())
-            .class(theme::Text::Color(rgba8_to_color(model.primary_text))),
-    )
-    .padding(Padding::from([5, 7]))
-    .width(Length::Fill)
-    .class(theme::Container::custom(rapl_snippet_box_style));
+        // Do not render an interactive toggle under Flatpak where host `/proc/<pid>/fdinfo`
+        // is isolated by the PID namespace.
+        if !ctx.in_flatpak {
+            fdinfo_row = fdinfo_row.push(
+                widget::toggler(ctx.config.enable_gpu_fdinfo)
+                    .size(20.0)
+                    .on_toggle(SettingsMessage::ToggleGpuFdinfo),
+            );
+        }
 
-    let col = widget::column::with_capacity(3)
-        .spacing(6)
-        .width(Length::Fill)
-        .push(header)
-        .push(note)
-        .push(snippet);
+        col = col.push(fdinfo_row);
 
-    bento_card(col).into()
-}
-
-fn rapl_snippet_box_style(theme: &cosmic::Theme) -> cosmic::iced::widget::container::Style {
-    let cosmic = theme.cosmic();
-    let bg = cosmic.background(theme.transparent);
-    let fill = if cosmic.is_high_contrast {
-        Color::from(bg.component.base)
-    } else {
-        Color::from(bg.component.base).scale_alpha(0.45)
-    };
-    let border = if cosmic.is_high_contrast {
-        Color::from(bg.divider)
-    } else {
-        Color::from(bg.divider).scale_alpha(0.40)
-    };
-    cosmic::iced::widget::container::Style {
-        background: Some(Background::Color(fill)),
-        border: Border {
-            color: border,
-            width: 1.0,
-            radius: cosmic.corner_radii.radius_xs.into(),
-        },
-        snap: true,
-        ..Default::default()
+        if ctx.in_flatpak {
+            let warn_rgba = model.warn;
+            col = col.push(
+                widget::container(
+                    widget::text::caption(fl!("settings-sensors-flatpak-fdinfo-warning"))
+                        .size(10.5)
+                        .class(theme::Text::Color(rgba8_to_color(warn_rgba))),
+                )
+                .padding(Padding::from([5, 7]))
+                .width(Length::Fill)
+                .class(theme::Container::custom(move |theme| {
+                    let cosmic = theme.cosmic();
+                    let warn_c = rgba8_to_color(warn_rgba);
+                    cosmic::iced::widget::container::Style {
+                        background: Some(Background::Color(warn_c.scale_alpha(0.12))),
+                        border: Border {
+                            color: warn_c.scale_alpha(if cosmic.is_high_contrast {
+                                0.90
+                            } else {
+                                0.45
+                            }),
+                            width: 1.0,
+                            radius: cosmic.corner_radii.radius_xs.into(),
+                        },
+                        snap: true,
+                        ..Default::default()
+                    }
+                })),
+            );
+        }
     }
+
+    Some(bento_card(col).into())
 }
 
 fn render_nic_visibility_card<'a>(
@@ -706,6 +670,11 @@ fn render_nic_visibility_card<'a>(
     } else if !model.query.is_empty() {
         col = col.push(muted_caption(
             fl!("settings-sensors-nics-no-match"),
+            model.secondary_text,
+        ));
+    } else {
+        col = col.push(muted_caption(
+            fl!("settings-sensors-nics-empty"),
             model.secondary_text,
         ));
     }
@@ -815,6 +784,74 @@ fn render_hwmon_section<'a>(
     col.into()
 }
 
+fn icon_for_chip_name(chip_name: &str) -> PulseIcon {
+    let lower = chip_name.trim().to_ascii_lowercase();
+    if lower.contains("fan")
+        || lower.starts_with("corsair")
+        || lower.starts_with("nzxt")
+        || lower.starts_with("aquacomputer")
+        || matches!(
+            lower.as_str(),
+            "octo" | "quadro" | "d5next" | "gigabyte_waterforce"
+        )
+    {
+        return PulseIcon::Fan;
+    }
+    if matches!(
+        lower.as_str(),
+        "coretemp"
+            | "k10temp"
+            | "k8temp"
+            | "zenpower"
+            | "zenpower3"
+            | "zenpower5"
+            | "amd_energy"
+            | "fam15h_power"
+            | "x86_pkg_temp"
+            | "cpu_thermal"
+            | "soc_thermal"
+            | "brcm_avs_thermal"
+            | "raspberrypi_hwmon"
+            | "scmi_sensors"
+            | "scpi_sensors"
+            | "ampere_smpro"
+            | "smpro_hwmon"
+    ) {
+        return PulseIcon::Cpu;
+    }
+    if matches!(
+        lower.as_str(),
+        "amdgpu" | "radeon" | "nouveau" | "i915" | "xe" | "nvidia" | "panfrost" | "v3d" | "vc4"
+    ) {
+        return PulseIcon::Gpu;
+    }
+    if matches!(lower.as_str(), "spd5118" | "jc42" | "ee1004") {
+        return PulseIcon::Memory;
+    }
+    if matches!(lower.as_str(), "nvme" | "drivetemp") {
+        return PulseIcon::Storage;
+    }
+    if lower.starts_with("iwlwifi")
+        || lower.starts_with("mt79")
+        || lower.starts_with("ath")
+        || lower.starts_with("rtw")
+        || lower.starts_with("r8169")
+        || lower.starts_with("igc")
+        || lower.starts_with("e1000")
+    {
+        return PulseIcon::Network;
+    }
+    if lower.starts_with("ucsi")
+        || lower.starts_with("bat")
+        || lower.starts_with("sbs-")
+        || lower.starts_with("hidpp_battery")
+        || matches!(lower.as_str(), "ac" | "ac0" | "acad" | "adp0" | "adp1")
+    {
+        return PulseIcon::Battery;
+    }
+    PulseIcon::Thermal
+}
+
 fn render_chip_card<'a>(
     ctx: &SettingsContext<'a>,
     chip: &ChipSettingsGroup,
@@ -824,8 +861,9 @@ fn render_chip_card<'a>(
         fl!("settings-sensors-channel-count", count = chip.sensors.len()),
         model.secondary_text,
     );
+    let chip_icon = icon_for_chip_name(&chip.chip_name);
     let header = bento_card_header(
-        PulseIcon::Fan,
+        chip_icon,
         model.accent,
         chip.title.clone(),
         Some(count_badge),

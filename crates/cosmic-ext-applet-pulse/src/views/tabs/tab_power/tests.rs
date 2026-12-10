@@ -193,22 +193,32 @@ fn system76_power_profiles_and_all_graphics_modes() {
     let ui = TabUiState::new();
 
     let profile_cases = [
-        (Some(PowerProfile::Performance), "Performance"),
-        (Some(PowerProfile::Balanced), "Balanced"),
-        (Some(PowerProfile::Battery), "Battery"),
+        (Some(PowerProfile::Performance), true, "Performance"),
+        (Some(PowerProfile::Balanced), true, "Balanced"),
+        (Some(PowerProfile::Battery), true, "Battery"),
+        (Some(PowerProfile::Battery), false, "Power Saver"),
         (
             Some(PowerProfile::Other(String::from("CustomEco"))),
+            false,
             "CustomEco",
         ),
         (
             Some(PowerProfile::Other(String::from("   "))),
+            false,
             "Unavailable",
         ),
-        (None, "Unavailable"),
+        (None, false, "Unavailable"),
     ];
-    for (profile, expected) in profile_cases {
+    for (profile, with_battery, expected) in profile_cases {
         let mut snap = SystemSnapshot::default();
         snap.power.active_profile = profile;
+        if with_battery {
+            snap.power.batteries.push(BatterySnapshot {
+                name: String::from("BAT0"),
+                present: true,
+                ..Default::default()
+            });
+        }
         let ctx = make_ctx(&config, &snap, &ui, ThemeContext::cosmic_dark());
         let model = build_power_tab_model(&ctx);
         assert_eq!(model.system_power.profile_badge.label, expected);
@@ -547,4 +557,39 @@ fn custom_threshold_override_and_voltage_zero_filtering_work_cleanly() {
     assert_eq!(model_ok.batteries[0].charge_bar_fill, custom_normal);
     assert_eq!(model_ok.batteries[0].charge_color, custom_normal);
     drop(view(&ctx_ok));
+}
+
+#[test]
+fn desktop_power_tab_surfaces_cpu_governor_epp_and_gpu_watts_without_battery_clutter() {
+    let config = PulseConfig::default();
+    let ui = TabUiState::new();
+    let mut snap = SystemSnapshot::default();
+    snap.power.active_profile = Some(PowerProfile::Battery);
+    snap.cpu.governor = Some(String::from("powersave"));
+    snap.cpu.energy_performance_preference = Some(String::from("balance_performance"));
+    snap.nvidia_gpus.push(NvidiaGpuSnapshot {
+        name: String::from("NVIDIA GeForce RTX 4080"),
+        power_state: GpuPowerState::Active,
+        power_draw_watts: Some(42.5),
+        ..Default::default()
+    });
+
+    let ctx = make_ctx(&config, &snap, &ui, ThemeContext::cosmic_dark());
+    let model = build_power_tab_model(&ctx);
+    assert_eq!(model.batteries.len(), 0);
+    assert_eq!(model.system_power.profile_badge.label, "Power Saver");
+    assert_eq!(
+        model.system_power.cpu_governor.as_deref(),
+        Some("powersave")
+    );
+    assert_eq!(
+        model.system_power.cpu_epp.as_deref(),
+        Some("balance_performance")
+    );
+    assert_eq!(
+        model.system_power.gpu_power_draw_text.as_deref(),
+        Some("42.5W")
+    );
+    assert!(model.system_power.graphics_mode_badge.is_none());
+    drop(view(&ctx));
 }

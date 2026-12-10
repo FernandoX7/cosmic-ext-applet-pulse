@@ -198,13 +198,13 @@ mod tests {
     ];
 
     const HEADER_TAB_BUDGETS: &[(&str, u16)] = &[
-        ("header-tab-overview", 64),
-        ("header-tab-cpu", 38),
-        ("header-tab-gpu", 39),
-        ("header-tab-fans", 42),
-        ("header-tab-storage", 58),
-        ("header-tab-memory", 60),
-        ("header-tab-net", 35),
+        ("header-tab-overview", 62),
+        ("header-tab-cpu", 32),
+        ("header-tab-gpu", 32),
+        ("header-tab-fans", 58),
+        ("header-tab-storage", 57),
+        ("header-tab-memory", 59),
+        ("header-tab-net", 36),
         ("header-tab-power", 49),
     ];
 

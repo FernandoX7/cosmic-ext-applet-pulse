@@ -644,15 +644,70 @@ fn threshold_coloring_reacts_to_warn_and_critical_temp_and_util_and_sanitizes_na
         false,
     );
     let model_nan = build_gpu_card_model(&ctx_nan);
-    assert_eq!(
-        model_nan.header_badge.as_ref().map(|b| b.label.as_str()),
-        Some("--°F")
-    );
-    assert_eq!(model_nan.hero_secondary.as_deref(), Some("--W"));
-    assert_eq!(
-        model_nan.memory_bar.as_ref().map(|m| m.usage_text.as_str()),
-        Some("--/--")
-    );
-    assert_eq!(model_nan.memory_bar.as_ref().map(|m| m.ratio), Some(0.0));
+    assert!(model_nan.header_badge.is_none());
+    assert!(model_nan.hero_secondary.is_none());
+    assert!(model_nan.memory_bar.is_none());
     let _el = view(&ctx_nan);
+}
+
+#[test]
+fn intel_igpu_clock_bar_and_virtual_vm_display_fallback() {
+    let config = PulseConfig::default();
+    let caches = OverviewChartCaches::new();
+
+    // 1. Intel iGPU without busy% / temp renders live GT Clock Scale Bar cleanly.
+    let mut intel_snap = SystemSnapshot::default();
+    intel_snap.drm_gpus.push(DrmGpuSnapshot {
+        card_name: String::from("card0"),
+        driver: String::from("i915"),
+        vendor: GpuVendor::Intel,
+        pci_bus_id: String::from("0000:00:02.0"),
+        power_state: GpuPowerState::Active,
+        act_freq_mhz: Some(1_200),
+        cur_freq_mhz: Some(1_200),
+        min_freq_mhz: Some(300),
+        max_freq_mhz: Some(1_800),
+        ..Default::default()
+    });
+    let ctx_intel = OverviewContext::new(
+        &config,
+        &intel_snap,
+        &[],
+        ThemeContext::cosmic_dark(),
+        &caches,
+        false,
+    );
+    let model_intel = build_gpu_card_model(&ctx_intel);
+    assert_eq!(model_intel.mode, GpuCardMode::ActiveDrm);
+    assert_eq!(model_intel.hero_value, "1.2 GHz");
+    let clock_bar = model_intel
+        .clock_bar
+        .as_ref()
+        .expect("Intel iGPU without busy% should populate live GT clock bar");
+    assert!((clock_bar.ratio - 0.60).abs() < 1e-3);
+    assert_eq!(clock_bar.usage_text, "300M–1.8G");
+    let _el_intel = view(&ctx_intel);
+
+    // 2. Virtual VM display (`virtio_gpu`) filters out hardware GPU mode to clean `NoGpu`.
+    let mut vm_snap = SystemSnapshot::default();
+    vm_snap.drm_gpus.push(DrmGpuSnapshot {
+        card_name: String::from("card0"),
+        driver: String::from("virtio_gpu"),
+        vendor: GpuVendor::default(),
+        pci_bus_id: String::from("0000:00:01.0"),
+        power_state: GpuPowerState::Unknown,
+        ..Default::default()
+    });
+    let ctx_vm = OverviewContext::new(
+        &config,
+        &vm_snap,
+        &[],
+        ThemeContext::cosmic_dark(),
+        &caches,
+        false,
+    );
+    let model_vm = build_gpu_card_model(&ctx_vm);
+    assert_eq!(model_vm.mode, GpuCardMode::NoGpu);
+    assert_eq!(model_vm.hero_value, "Software Display");
+    let _el_vm = view(&ctx_vm);
 }

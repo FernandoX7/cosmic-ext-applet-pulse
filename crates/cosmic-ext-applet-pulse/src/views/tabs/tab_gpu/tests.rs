@@ -273,7 +273,10 @@ fn active_nvidia_renders_hero_clocks_pcie_power_bar_vram_media_and_throttle() {
     };
     assert_eq!(m.title, "NVIDIA GeForce RTX 5090");
     assert_eq!(m.util_text, "72%");
-    assert_eq!(m.temp_badge.0, "154°F");
+    assert_eq!(
+        m.temp_badge.as_ref().map(|(s, _)| s.as_str()),
+        Some("154°F")
+    );
     assert_eq!(m.pstate_badge.as_ref().map(|(s, _)| s.as_str()), Some("P0"));
     assert!(m.metadata_subtitle.contains("595.45.04"));
     assert!(m.metadata_subtitle.contains("0000:02:00.0"));
@@ -283,13 +286,13 @@ fn active_nvidia_renders_hero_clocks_pcie_power_bar_vram_media_and_throttle() {
     assert!(throttle.summary.contains("HW Thermal"));
     assert!(throttle.summary.contains("Power Cap"));
 
-    assert_eq!(m.graphics_clock_text, "2520 MHz");
-    assert_eq!(m.memory_clock_text, "14001 MHz");
+    assert_eq!(m.graphics_clock_text.as_deref(), Some("2520 MHz"));
+    assert_eq!(m.memory_clock_text.as_deref(), Some("14001 MHz"));
     assert_eq!(m.sm_clock_text.as_deref(), Some("2520 MHz"));
-    assert_eq!(m.pcie_tx_text, "12.5 MiB/s");
-    assert_eq!(m.pcie_rx_text, "1.50 GiB/s");
-    assert_eq!(m.encoder_util_text, "18%");
-    assert_eq!(m.decoder_util_text, "6%");
+    assert_eq!(m.pcie_tx_text.as_deref(), Some("12.5 MiB/s"));
+    assert_eq!(m.pcie_rx_text.as_deref(), Some("1.50 GiB/s"));
+    assert_eq!(m.encoder_util_text.as_deref(), Some("18%"));
+    assert_eq!(m.decoder_util_text.as_deref(), Some("6%"));
 
     let power_bar = m.power.bar.expect("power limit bar present");
     assert!((power_bar.ratio - (315.4 / 450.0)).abs() < 1e-3);
@@ -601,7 +604,10 @@ fn units_thresholds_long_d3_pill_suffix_gtt_fallback_and_engine_names() {
     let GpuDetailBody::ActiveNvidia(m_hot) = model_hot.body else {
         panic!("expected ActiveNvidia");
     };
-    assert_eq!(m_hot.temp_badge.0, "92°C");
+    assert_eq!(
+        m_hot.temp_badge.as_ref().map(|(s, _)| s.as_str()),
+        Some("92°C")
+    );
     assert!(m_hot.accent_border.is_some());
     let vram = m_hot.vram.expect("VRAM breakdown");
     assert_eq!(vram.used_text, "10.0 GB");

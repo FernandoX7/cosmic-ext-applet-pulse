@@ -76,6 +76,7 @@ pub(super) struct RamBreakdownRows {
     pub(super) slab: String,
     pub(super) shared: Option<String>,
     pub(super) dirty: Option<String>,
+    pub(super) zswap: Option<String>,
 }
 
 /// Pure view model for Card 1: Hero RAM overview, detailed breakdown, and history sparkline.
@@ -343,6 +344,7 @@ fn build_ram_breakdown_rows(
             slab: String::from("--"),
             shared: None,
             dirty: None,
+            zswap: None,
         };
     }
 
@@ -372,6 +374,16 @@ fn build_ram_breakdown_rows(
         }
     });
 
+    let zswap = (mem.zswap_kib > 0 || mem.zswapped_kib > 0).then(|| {
+        if mem.zswap_kib > 0 && mem.zswapped_kib > 0 {
+            format!("{} / {}", fmt_kib(mem.zswap_kib), fmt_kib(mem.zswapped_kib))
+        } else if mem.zswapped_kib > 0 {
+            fmt_kib(mem.zswapped_kib)
+        } else {
+            fmt_kib(mem.zswap_kib)
+        }
+    });
+
     RamBreakdownRows {
         active: fmt_kib(mem.active_kib),
         inactive: fmt_kib(mem.inactive_kib),
@@ -382,6 +394,7 @@ fn build_ram_breakdown_rows(
         slab,
         shared,
         dirty,
+        zswap,
     }
 }
 

@@ -41,6 +41,7 @@ pub(crate) use model::{
 const MEMORY_DONUT_DIAMETER_PX: f32 = 70.0;
 
 /// Renders the Overview Memory Bento card (clicking navigates to [`TabId::Memory`]).
+#[allow(clippy::too_many_lines)]
 pub(crate) fn view<'a>(ctx: &OverviewContext<'a>) -> Element<'a, Message> {
     let mem = &ctx.snapshot.memory;
     let size_std = ctx.config.units.size_standard;
@@ -67,6 +68,9 @@ pub(crate) fn view<'a>(ctx: &OverviewContext<'a>) -> Element<'a, Message> {
     let hero_row = build_donut_legend_row(ctx, &breakdown, &palette, size_std);
     let zram_row = model::build_zram_row_model(&swap.zram, &palette, size_std);
     let disk_row = model::build_disk_swap_row_model(&swap.topology, &palette, ctx.config);
+    let has_zswap = !swap.zram.present && (mem.zswap_kib > 0 || mem.zswapped_kib > 0);
+    let collapse_no_swap =
+        !swap.zram.present && !has_zswap && matches!(swap.topology, model::SwapTopology::NoSwap);
 
     let mut content = widget::column::with_capacity(4)
         .spacing(6)
@@ -78,25 +82,70 @@ pub(crate) fn view<'a>(ctx: &OverviewContext<'a>) -> Element<'a, Message> {
         content = content.push(swap_bar);
     }
 
-    let swap_rows = widget::column::with_capacity(2)
-        .spacing(4)
-        .width(Length::Fill)
-        .push(metric_badge_row(
-            fl!("overview-memory-zram"),
-            zram_row.detail_text,
-            zram_row.detail_color,
-            zram_row.badge_label,
-            zram_row.badge_color,
-            palette.secondary_text,
-        ))
-        .push(metric_badge_row(
-            disk_row.row_label,
-            disk_row.detail_text,
-            disk_row.detail_color,
-            disk_row.badge_label,
-            disk_row.badge_color,
-            palette.secondary_text,
-        ));
+    let swap_rows = if collapse_no_swap {
+        // Desktop with neither ZRAM nor disk swap: show a single clean status row rather than
+        // stacking two redundant `Off` / `No swap` muted rows.
+        widget::column::with_capacity(1)
+            .spacing(4)
+            .width(Length::Fill)
+            .push(metric_badge_row(
+                disk_row.row_label,
+                disk_row.detail_text,
+                disk_row.detail_color,
+                disk_row.badge_label,
+                disk_row.badge_color,
+                palette.secondary_text,
+            ))
+    } else if has_zswap {
+        let zswap_detail =
+            Some(fmt_bytes_compact(mem.zswapped_kib.saturating_mul(1024), size_std, 1).to_string());
+        let zswap_badge = if mem.zswap_kib > 0 && mem.zswapped_kib > 0 {
+            #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+            let ratio = (mem.zswapped_kib as f64 / mem.zswap_kib as f64) as f32;
+            model::format_zram_ratio(ratio.is_finite().then_some(ratio))
+        } else {
+            fl!("common-active")
+        };
+        widget::column::with_capacity(2)
+            .spacing(4)
+            .width(Length::Fill)
+            .push(metric_badge_row(
+                fl!("overview-memory-zswap"),
+                zswap_detail,
+                palette.primary_text,
+                zswap_badge,
+                palette.cache_arc,
+                palette.secondary_text,
+            ))
+            .push(metric_badge_row(
+                disk_row.row_label,
+                disk_row.detail_text,
+                disk_row.detail_color,
+                disk_row.badge_label,
+                disk_row.badge_color,
+                palette.secondary_text,
+            ))
+    } else {
+        widget::column::with_capacity(2)
+            .spacing(4)
+            .width(Length::Fill)
+            .push(metric_badge_row(
+                fl!("overview-memory-zram"),
+                zram_row.detail_text,
+                zram_row.detail_color,
+                zram_row.badge_label,
+                zram_row.badge_color,
+                palette.secondary_text,
+            ))
+            .push(metric_badge_row(
+                disk_row.row_label,
+                disk_row.detail_text,
+                disk_row.detail_color,
+                disk_row.badge_label,
+                disk_row.badge_color,
+                palette.secondary_text,
+            ))
+    };
 
     content = content.push(swap_rows);
 

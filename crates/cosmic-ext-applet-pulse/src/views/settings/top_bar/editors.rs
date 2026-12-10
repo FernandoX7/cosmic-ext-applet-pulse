@@ -12,6 +12,7 @@ use pulse_config::{
     FanSensorTarget, GpuPillConfig, GpuSelector, MemoryDisplayMode, MemoryPillConfig,
     NetworkPillConfig, PillVisual, Rgba8, SeparatorStyle, StoragePillConfig, TopBarItem,
 };
+use pulse_telemetry::DiskKind;
 
 use super::super::{SettingsContext, SettingsMessage};
 use super::{chip_button, fill_chip_button, optional_text_from_input, toggle_chip, truncate_chars};
@@ -713,7 +714,17 @@ fn render_fan_sensor_editor<'a>(
         ));
     }
 
-    let toggles = widget::row::with_capacity(4)
+    // Only display fan-specific toggles (`Show PWM %`, `Hide when 0 RPM`) for fan targets
+    // (or custom `/fan` channels), not for temperature/voltage/power custom sensors.
+    let is_fan_target = match &cfg.target {
+        FanSensorTarget::MaxFan | FanSensorTarget::AllFans => true,
+        FanSensorTarget::SpecificSensor(key) => key
+            .rsplit('/')
+            .next()
+            .is_some_and(|ch| ch.starts_with("fan")),
+    };
+
+    let mut toggles = widget::row::with_capacity(4)
         .spacing(4)
         .width(Length::Fill)
         .push(toggle_chip(
@@ -725,37 +736,40 @@ fn render_fan_sensor_editor<'a>(
                 next.show_icon = !cfg.show_icon;
                 SettingsMessage::UpdateItem(idx, TopBarItem::FanSensor(next))
             },
-        ))
-        .push(toggle_chip(
-            fl!("settings-top-bar-fan-pwm"),
-            cfg.show_pwm_percent,
-            fl!("settings-top-bar-fan-pwm-desc"),
-            {
-                let mut next = cfg.clone();
-                next.show_pwm_percent = !cfg.show_pwm_percent;
-                SettingsMessage::UpdateItem(idx, TopBarItem::FanSensor(next))
-            },
-        ))
-        .push(toggle_chip(
-            fl!("settings-top-bar-fan-hide-zero"),
-            cfg.hide_when_zero,
-            fl!("settings-top-bar-fan-hide-zero-desc"),
-            {
-                let mut next = cfg.clone();
-                next.hide_when_zero = !cfg.hide_when_zero;
-                SettingsMessage::UpdateItem(idx, TopBarItem::FanSensor(next))
-            },
-        ))
-        .push(toggle_chip(
-            fl!("settings-top-bar-toggle-two-line"),
-            cfg.stacked_two_line,
-            fl!("settings-top-bar-fan-stack-desc"),
-            {
-                let mut next = cfg.clone();
-                next.stacked_two_line = !cfg.stacked_two_line;
-                SettingsMessage::UpdateItem(idx, TopBarItem::FanSensor(next))
-            },
         ));
+    if is_fan_target {
+        toggles = toggles
+            .push(toggle_chip(
+                fl!("settings-top-bar-fan-pwm"),
+                cfg.show_pwm_percent,
+                fl!("settings-top-bar-fan-pwm-desc"),
+                {
+                    let mut next = cfg.clone();
+                    next.show_pwm_percent = !cfg.show_pwm_percent;
+                    SettingsMessage::UpdateItem(idx, TopBarItem::FanSensor(next))
+                },
+            ))
+            .push(toggle_chip(
+                fl!("settings-top-bar-fan-hide-zero"),
+                cfg.hide_when_zero,
+                fl!("settings-top-bar-fan-hide-zero-desc"),
+                {
+                    let mut next = cfg.clone();
+                    next.hide_when_zero = !cfg.hide_when_zero;
+                    SettingsMessage::UpdateItem(idx, TopBarItem::FanSensor(next))
+                },
+            ));
+    }
+    toggles = toggles.push(toggle_chip(
+        fl!("settings-top-bar-toggle-two-line"),
+        cfg.stacked_two_line,
+        fl!("settings-top-bar-fan-stack-desc"),
+        {
+            let mut next = cfg.clone();
+            next.stacked_two_line = !cfg.stacked_two_line;
+            SettingsMessage::UpdateItem(idx, TopBarItem::FanSensor(next))
+        },
+    ));
 
     let visual_picker = render_visual_picker(
         cfg.visual,
@@ -906,7 +920,19 @@ fn render_storage_editor<'a>(
                 SettingsMessage::UpdateItem(idx, TopBarItem::Storage(next))
             },
         ));
-        for disk in snap.storage.disks.iter().take(3) {
+        // Prefer physical disks over stacked LUKS+LVM `dm-*` virtual devices for quick-filter chips.
+        let has_physical = snap
+            .storage
+            .disks
+            .iter()
+            .any(|d| d.kind != DiskKind::Virtual);
+        for disk in snap
+            .storage
+            .disks
+            .iter()
+            .filter(|d| !has_physical || d.kind != DiskKind::Virtual)
+            .take(3)
+        {
             let name = disk.name.clone();
             disk_chips = disk_chips.push(chip_button(
                 truncate_chars(&name, 10),

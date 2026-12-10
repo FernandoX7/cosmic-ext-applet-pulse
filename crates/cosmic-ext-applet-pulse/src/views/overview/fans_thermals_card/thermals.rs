@@ -252,7 +252,26 @@ pub(super) fn build_thermal_pills(
         append_fallback_pills(&mut pills, &compute_fallbacks, 2, ctx);
     }
 
+    // 6. Disambiguate any duplicate fallback labels (e.g. multiple `acpitz` or `Temp` zones).
+    disambiguate_duplicate_pill_labels(&mut pills);
+
     pills
+}
+
+fn disambiguate_duplicate_pill_labels(pills: &mut [ThermalPillModel]) {
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    for pill in pills.iter() {
+        *counts.entry(pill.label.to_ascii_lowercase()).or_insert(0) += 1;
+    }
+    let mut seen: BTreeMap<String, usize> = BTreeMap::new();
+    for pill in pills.iter_mut() {
+        let key = pill.label.to_ascii_lowercase();
+        if counts.get(&key).copied().unwrap_or(0) > 1 {
+            let ordinal = seen.entry(key).or_insert(0);
+            *ordinal += 1;
+            pill.label = format!("{} {ordinal}", pill.label);
+        }
+    }
 }
 
 fn append_nvme_thermal_pills(

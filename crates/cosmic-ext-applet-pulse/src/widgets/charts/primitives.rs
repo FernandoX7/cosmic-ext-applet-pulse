@@ -614,8 +614,7 @@ fn draw_single_sparkline_curve(
     let (points, count, any_above_baseline) =
         simplify_sparkline_points(samples, pad_x, bottom_y, inner_w, inner_h);
 
-    if count == 1 {
-        frame.fill(&Path::circle(points[0], 2.0), stroke_color);
+    if count < 2 {
         return;
     }
 
@@ -703,6 +702,16 @@ pub(crate) struct SemicircleGaugeConfig {
     pub(crate) unit_color: Rgba8,
     /// Arc stroke thickness in logical pixels.
     pub(crate) stroke_width: f32,
+}
+
+/// Formats a fan tachometer speed compactly so 5-digit server/workstation fans
+/// (`>= 10_000 RPM`, e.g. `"10.4k"`) never overflow a 42 px semicircle gauge cavity.
+pub(crate) fn format_gauge_rpm(rpm: u32) -> String {
+    if rpm >= 10_000 {
+        format!("{:.1}k", f64::from(rpm) / 1_000.0)
+    } else {
+        rpm.to_string()
+    }
 }
 
 /// Renders a cached `tiny-skia` 180° semicircle RPM/load gauge widget.
@@ -1066,9 +1075,14 @@ impl PerCoreValues {
     }
 
     /// Builds normalized `[0.0, 1.0]` ratios from core utilization percentages (`0.0..=100.0`).
+    ///
+    /// Zero heap allocation for `<= 64` logical cores; high-core-count workstations (`> 64`
+    /// cores such as 96–192c Threadripper/EPYC/Thelio Astra) are evenly bucket-averaged into
+    /// [`PER_CORE_MAX_BARS`] bars so higher cores are never silently dropped.
     pub(crate) fn from_percentages(iter: impl IntoIterator<Item = f32>) -> Self {
         let mut out = Self::empty();
-        for pct in iter.into_iter().take(PER_CORE_MAX_BARS) {
+        let mut iter = iter.into_iter();
+        for pct in iter.by_ref().take(PER_CORE_MAX_BARS) {
             let r = if pct.is_finite() {
                 (pct / 100.0).clamp(0.0, 1.0)
             } else {
@@ -1077,6 +1091,39 @@ impl PerCoreValues {
             out.ratios[out.len] = r;
             out.len += 1;
         }
+        let Some(overflow_first) = iter.next() else {
+            return out;
+        };
+
+        let mut all = Vec::with_capacity(PER_CORE_MAX_BARS * 2);
+        all.extend_from_slice(&out.ratios[..out.len]);
+        let push_norm = |buf: &mut Vec<f32>, pct: f32| {
+            let r = if pct.is_finite() {
+                (pct / 100.0).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            buf.push(r);
+        };
+        push_norm(&mut all, overflow_first);
+        for pct in iter {
+            push_norm(&mut all, pct);
+        }
+
+        let n = all.len();
+        for (bin, slot) in out.ratios.iter_mut().enumerate() {
+            let start = bin * n / PER_CORE_MAX_BARS;
+            let end = ((bin + 1) * n / PER_CORE_MAX_BARS).max(start + 1).min(n);
+            let mut sum = 0.0_f64;
+            for &v in &all[start..end] {
+                sum += f64::from(v);
+            }
+            #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+            {
+                *slot = (sum / (end - start) as f64).clamp(0.0, 1.0) as f32;
+            }
+        }
+        out.len = PER_CORE_MAX_BARS;
         out
     }
 

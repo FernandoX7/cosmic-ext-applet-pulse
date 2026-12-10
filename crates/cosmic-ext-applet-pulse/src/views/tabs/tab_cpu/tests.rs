@@ -152,7 +152,7 @@ fn hybrid_24core_sparse_coretemp_renders_dedicated_thermal_subgrid_safely() {
     assert_eq!(model.summary.model_display, "Intel Core Ultra 9 275HX");
     assert_eq!(model.summary.core_badge.as_deref(), Some("24 cores"));
     assert_eq!(model.summary.usage_text, "38.4%");
-    assert_eq!(model.summary.temp_text, "54°C");
+    assert_eq!(model.summary.temp_text.as_deref(), Some("54°C"));
     assert_eq!(model.summary.max_freq_text, "5.40 GHz");
     assert_eq!(model.summary.avg_freq_text, "3.43 GHz");
     assert_eq!(model.summary.breakdown.len(), 4);
@@ -614,7 +614,7 @@ fn empty_initial_snapshot_and_empty_core_temps_fallback_gracefully() {
     assert_eq!(model.summary.model_display, "Processor");
     assert!(model.summary.core_badge.is_none());
     assert_eq!(model.summary.usage_text, "--%");
-    assert_eq!(model.summary.temp_text, "--°C");
+    assert_eq!(model.summary.temp_text, None);
     assert_eq!(model.summary.avg_freq_text, "-- GHz");
     assert_eq!(model.summary.max_freq_text, "-- GHz");
     assert!(model.summary.sparkline_series.is_empty());
@@ -628,15 +628,17 @@ fn empty_initial_snapshot_and_empty_core_temps_fallback_gracefully() {
     );
     assert!(model.colors.card_accent_border.is_none());
 
-    // EPP and optional kernel counters omitted cleanly when absent.
+    // Governor, Scaling Driver, EPP, and optional kernel counters omitted cleanly when absent.
     assert!(
         model
             .scheduler
             .rows
             .iter()
-            .all(|r| r.label != "Energy Perf. Pref.")
+            .all(|r| r.label != "Energy Perf. Pref."
+                && r.label != "Governor"
+                && r.label != "Scaling Driver")
     );
-    assert_eq!(model.scheduler.rows.len(), 3);
+    assert_eq!(model.scheduler.rows.len(), 1);
 
     assert_eq!(
         model.per_core.thermal_mode,
@@ -651,7 +653,7 @@ fn empty_initial_snapshot_and_empty_core_temps_fallback_gracefully() {
 
     let _empty_view = view(&ctx);
 
-    // Now populate cores + package temp only (empty `core_temps`): shows `--` per core + Pkg note.
+    // Now populate cores + package temp only (empty `core_temps`): omits redundant `--` per core + shows Pkg note.
     let mut pkg_only = SystemSnapshot::default();
     pkg_only.cpu.usage_percent = Some(14.0);
     pkg_only.cpu.coretemp.package_celsius = Some(58.0);
@@ -677,10 +679,7 @@ fn empty_initial_snapshot_and_empty_core_temps_fallback_gracefully() {
         pkg_model.per_core.thermal_mode,
         CoreThermalMode::PackageFallback
     );
-    assert_eq!(
-        pkg_model.per_core.cores[0].inline_temp_text.as_deref(),
-        Some("--")
-    );
+    assert_eq!(pkg_model.per_core.cores[0].inline_temp_text, None);
     assert_eq!(
         pkg_model.per_core.header_summary.as_deref(),
         Some("1 core · Pkg 58°C")
@@ -729,7 +728,7 @@ fn non_finite_cpu_telemetry_sanitizes_cleanly() {
     );
     let nan_model = build_cpu_tab_model(&nan_ctx, None);
     assert_eq!(nan_model.summary.usage_text, "--%");
-    assert_eq!(nan_model.summary.temp_text, "--°C");
+    assert_eq!(nan_model.summary.temp_text, None);
     assert_eq!(nan_model.summary.avg_freq_text, "-- GHz");
     assert_eq!(nan_model.summary.max_freq_text, "-- GHz");
     assert_eq!(

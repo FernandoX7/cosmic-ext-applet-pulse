@@ -47,7 +47,8 @@ pub(crate) fn view<'a>(ctx: &OverviewContext<'a>) -> Element<'a, Message> {
         PulseIcon::Cpu,
         card.colors.icon,
         fl!("overview-cpu-title"),
-        Some(status_badge(card.temp_text, card.colors.temp_badge)),
+        card.temp_text
+            .map(|t| status_badge(t, card.colors.temp_badge)),
     );
 
     let model_row = render_model_row(

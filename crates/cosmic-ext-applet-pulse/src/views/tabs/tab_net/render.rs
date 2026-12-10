@@ -95,40 +95,53 @@ fn render_aggregate_filter_card<'a>(
         Some(agg_rates.into()),
     );
 
-    let filter_row = widget::row::with_capacity(4)
-        .align_y(Alignment::Center)
-        .spacing(6)
-        .width(Length::Fill)
-        .push(filter_pill_button(
-            bar.virtual_pill_label.clone(),
-            bar.show_virtual_nics,
-            bar.virtual_pill_a11y.clone(),
-            Message::Settings(SettingsMessage::ToggleShowVirtualNics(
-                !bar.show_virtual_nics,
-            )),
-        ))
-        .push(filter_pill_button(
-            bar.vpn_pill_label.clone(),
-            bar.show_vpn_nics,
-            bar.vpn_pill_a11y.clone(),
-            Message::Settings(SettingsMessage::ToggleShowVpnNics(!bar.show_vpn_nics)),
-        ))
-        .push(widget::space::horizontal().width(Length::Fill))
-        .push(mono_text(
-            format!("{}/{}", bar.visible_count, bar.total_count),
-            10.0,
-            colors.module.secondary_text,
-        ));
+    let show_virtual_pill = bar.virtual_count > 0 || bar.show_virtual_nics;
+    let show_vpn_pill = bar.vpn_count > 0 || bar.show_vpn_nics;
+    let show_filter_row = show_virtual_pill || show_vpn_pill || bar.visible_count < bar.total_count;
 
-    let content = widget::column::with_capacity(3)
+    let mut content = widget::column::with_capacity(3)
         .spacing(6)
         .width(Length::Fill)
         .push(header)
         .push(muted_caption(
             bar.summary_caption.clone(),
             colors.module.secondary_text,
-        ))
-        .push(filter_row);
+        ));
+
+    if show_filter_row {
+        let mut filter_row = widget::row::with_capacity(4)
+            .align_y(Alignment::Center)
+            .spacing(6)
+            .width(Length::Fill);
+
+        if show_virtual_pill {
+            filter_row = filter_row.push(filter_pill_button(
+                bar.virtual_pill_label.clone(),
+                bar.show_virtual_nics,
+                bar.virtual_pill_a11y.clone(),
+                Message::Settings(SettingsMessage::ToggleShowVirtualNics(
+                    !bar.show_virtual_nics,
+                )),
+            ));
+        }
+        if show_vpn_pill {
+            filter_row = filter_row.push(filter_pill_button(
+                bar.vpn_pill_label.clone(),
+                bar.show_vpn_nics,
+                bar.vpn_pill_a11y.clone(),
+                Message::Settings(SettingsMessage::ToggleShowVpnNics(!bar.show_vpn_nics)),
+            ));
+        }
+        filter_row = filter_row
+            .push(widget::space::horizontal().width(Length::Fill))
+            .push(mono_text(
+                format!("{}/{}", bar.visible_count, bar.total_count),
+                10.0,
+                colors.module.secondary_text,
+            ));
+
+        content = content.push(filter_row);
+    }
 
     section_card(content)
 }
@@ -174,12 +187,42 @@ fn render_nic_card_header<'a>(card: &NicCardModel, colors: &NetTabColors) -> Ele
         .into()
 }
 
+#[allow(clippy::too_many_lines)]
 fn render_nic_card<'a>(
     ctx: &TabContext<'a>,
     card: &NicCardModel,
     colors: &NetTabColors,
 ) -> Element<'a, Message> {
     let header_row = render_nic_card_header(card, colors);
+
+    if card.is_collapsed_offline {
+        let mut compact = widget::column::with_capacity(3)
+            .spacing(4)
+            .width(Length::Fill)
+            .push(header_row);
+        if let Some(ref boot_text) = card.boot_totals_text {
+            compact = compact.push(kv_row(
+                fl!("tab-net-label-since-boot"),
+                boot_text.clone(),
+                colors.module.secondary_text,
+                colors.module.secondary_text,
+            ));
+        }
+        if let Some(ref err) = card.errors_drops {
+            let err_color = if err.is_critical {
+                colors.module.critical
+            } else {
+                colors.module.warn
+            };
+            compact = compact.push(kv_row(
+                err.label.clone(),
+                err.summary_text.clone(),
+                colors.module.secondary_text,
+                err_color,
+            ));
+        }
+        return section_card(compact);
+    }
 
     let mut rate_row = widget::row::with_capacity(4)
         .align_y(Alignment::Center)

@@ -75,13 +75,13 @@ static HANDLE_CLOSE: LazyLock<widget::icon::Handle> =
 /// Proportions are tuned for the `416 px` inner popover width (`440 px` minus `24 px` padding)
 /// so every tab label stays on a single line (`Wrapping::None`) with zero clipping.
 pub(crate) const HEADER_TABS: &[(TabId, u16)] = &[
-    (TabId::Overview, 64),
-    (TabId::Cpu, 38),
-    (TabId::Gpu, 39),
-    (TabId::Sensors, 42),
-    (TabId::Storage, 58),
-    (TabId::Memory, 60),
-    (TabId::Network, 35),
+    (TabId::Overview, 62),
+    (TabId::Cpu, 32),
+    (TabId::Gpu, 32),
+    (TabId::Sensors, 58),
+    (TabId::Storage, 57),
+    (TabId::Memory, 59),
+    (TabId::Network, 36),
     (TabId::Power, 49),
 ];
 
@@ -125,12 +125,19 @@ pub(crate) fn view<'a>(props: &HeaderProps<'a>) -> Element<'a, Message> {
 }
 
 /// Formats a [`PowerProfile`] into its concise pill badge label (`"Performance"`, `"Balanced"`,
-/// `"Battery"`, or a bounded custom profile name).
-pub(crate) fn power_profile_badge_text(profile: &PowerProfile) -> Option<String> {
+/// `"Battery"` on laptops or `"Power Saver"` on desktops/VMs, or a bounded custom profile name).
+pub(crate) fn power_profile_badge_text_for_host(
+    profile: &PowerProfile,
+    has_battery: bool,
+) -> Option<String> {
     match profile {
         PowerProfile::Performance => Some(fl!("header-power-profile-performance")),
         PowerProfile::Balanced => Some(fl!("header-power-profile-balanced")),
-        PowerProfile::Battery => Some(fl!("header-power-profile-battery")),
+        PowerProfile::Battery => Some(if has_battery {
+            fl!("header-power-profile-battery")
+        } else {
+            fl!("header-power-profile-power-saver")
+        }),
         PowerProfile::Other(raw) => {
             let trimmed = raw.trim();
             if trimmed.is_empty() {
@@ -148,6 +155,12 @@ pub(crate) fn power_profile_badge_text(profile: &PowerProfile) -> Option<String>
             }
         }
     }
+}
+
+/// Formats a [`PowerProfile`] assuming a battery-equipped host (convenience wrapper).
+#[cfg(test)]
+pub(crate) fn power_profile_badge_text(profile: &PowerProfile) -> Option<String> {
+    power_profile_badge_text_for_host(profile, true)
 }
 
 /// Maps a [`PowerProfile`] to its semantic palette swatch for the header pill badge.
@@ -192,8 +205,11 @@ fn render_top_row<'a>(props: &HeaderProps<'a>, resolver: &ColorResolver) -> Elem
         .push(brand_icon)
         .push(title);
 
+    let has_battery = props
+        .snapshot
+        .is_some_and(|s| s.power.batteries.iter().any(|b| b.present));
     if let Some(profile) = props.snapshot.and_then(|s| s.power.active_profile.as_ref())
-        && let Some(label) = power_profile_badge_text(profile)
+        && let Some(label) = power_profile_badge_text_for_host(profile, has_battery)
     {
         let badge_color =
             resolve_guarded_swatch(resolver, props.config, power_profile_swatch(profile));
@@ -653,15 +669,15 @@ mod tests {
         assert_eq!(
             labels,
             vec![
-                "Overview", "CPU", "GPU", "Fans", "Storage", "Memory", "Net", "Power"
+                "Overview", "CPU", "GPU", "Sensors", "Storage", "Memory", "Net", "Power"
             ]
         );
 
-        let fans_entry = HEADER_TABS
+        let sensors_entry = HEADER_TABS
             .iter()
-            .find(|&&(id, _)| header_tab_label(id) == "Fans")
-            .expect("Fans tab present");
-        assert_eq!(fans_entry.0, TabId::Sensors);
+            .find(|&&(id, _)| header_tab_label(id) == "Sensors")
+            .expect("Sensors tab present");
+        assert_eq!(sensors_entry.0, TabId::Sensors);
 
         let tab_ids: Vec<TabId> = HEADER_TABS.iter().map(|&(id, _)| id).collect();
         assert_eq!(
@@ -718,6 +734,10 @@ mod tests {
         assert_eq!(
             power_profile_badge_text(&PowerProfile::Battery).as_deref(),
             Some("Battery")
+        );
+        assert_eq!(
+            power_profile_badge_text_for_host(&PowerProfile::Battery, false).as_deref(),
+            Some("Power Saver")
         );
         assert_eq!(
             power_profile_badge_text(&PowerProfile::Other(String::from("  CustomEco  ")))

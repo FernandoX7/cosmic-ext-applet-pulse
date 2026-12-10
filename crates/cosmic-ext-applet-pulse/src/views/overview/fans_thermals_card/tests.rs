@@ -642,3 +642,59 @@ fn custom_threshold_color_spec_and_all_fans_hidden_and_utf8_truncation() {
     assert_eq!(truncate_label("DDR5 ×2 — Long Name", 8), "DDR5 ×2…");
     assert_eq!(truncate_label("DDR5 ×2 — Long Name", 8).chars().count(), 8);
 }
+
+#[test]
+fn desktop_zero_fans_promotes_thermals_and_vm_zero_sensors_renders_cleanly() {
+    let config = PulseConfig::default();
+
+    // 1. Desktop with 0 fans and 3 thermal zones renders promoted thermals + "No fan sensors".
+    let desktop_hwmon = HwmonSnapshot {
+        chips: vec![
+            make_temp_chip(
+                "nvme",
+                "nvme0",
+                HwmonBusClass::SlowBus,
+                vec![(1, "Composite", 38.0, Some(75.0), Some(85.0))],
+            ),
+            make_temp_chip(
+                "spd5118",
+                "10-0050",
+                HwmonBusClass::SlowBus,
+                vec![(1, "temp1", 34.0, Some(85.0), Some(95.0))],
+            ),
+        ],
+        fans: Vec::new(),
+    };
+    let desktop_model = run_model(&config, desktop_hwmon.clone());
+    assert_eq!(desktop_model.fans.len(), 0);
+    assert_eq!(desktop_model.thermal_pills.len(), 2);
+    let snap = SystemSnapshot {
+        hwmon: desktop_hwmon,
+        ..Default::default()
+    };
+    let caches = OverviewChartCaches::new();
+    let ctx_desktop = OverviewContext::new(
+        &config,
+        &snap,
+        &[],
+        ThemeContext::cosmic_dark(),
+        &caches,
+        false,
+    );
+    let _el_desktop = view(&ctx_desktop);
+
+    // 2. VM with 0 fans and 0 thermals constructs balanced empty card without panicking.
+    let vm_snap = SystemSnapshot::default();
+    let vm_model = run_model(&config, HwmonSnapshot::default());
+    assert_eq!(vm_model.fans.len(), 0);
+    assert_eq!(vm_model.thermal_pills.len(), 0);
+    let ctx_vm = OverviewContext::new(
+        &config,
+        &vm_snap,
+        &[],
+        ThemeContext::cosmic_light(),
+        &caches,
+        false,
+    );
+    let _el_vm = view(&ctx_vm);
+}

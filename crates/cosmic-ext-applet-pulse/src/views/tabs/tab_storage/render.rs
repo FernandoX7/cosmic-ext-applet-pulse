@@ -48,7 +48,21 @@ pub(super) fn render_storage_tab<'a>(
         body = body.push(flatpak_banner(Some(&detail), &ctx.resolver, ctx.config));
     }
 
-    body = body.push(render_smart_section(model));
+    // Never stack an empty SMART Diagnostics card above an empty "No Storage Devices" card.
+    if model.show_empty_devices_card {
+        body = body.push(empty_state_card(
+            PulseIcon::Storage,
+            model.colors.icon,
+            fl!("tab-storage-empty-title"),
+            fl!("tab-storage-empty-subtitle"),
+            model.colors.secondary_text,
+        ));
+        return tab_scroll(body);
+    }
+
+    if !model.smart.virtual_only_disks {
+        body = body.push(render_smart_section(model));
+    }
 
     if !model.throughput.disks.is_empty() {
         body = body.push(render_throughput_section(ctx, model));
@@ -56,12 +70,11 @@ pub(super) fn render_storage_tab<'a>(
 
     if model.mounts.show_section {
         body = body.push(render_mounts_section(ctx, model));
-    } else if model.show_empty_devices_card {
-        body = body.push(empty_state_card(
-            PulseIcon::Storage,
-            model.colors.icon,
-            fl!("tab-storage-empty-title"),
-            fl!("tab-storage-empty-subtitle"),
+    }
+
+    if model.smart.virtual_only_disks {
+        body = body.push(muted_caption(
+            model.smart.empty_message.clone(),
             model.colors.secondary_text,
         ));
     }

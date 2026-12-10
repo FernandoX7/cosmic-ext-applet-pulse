@@ -945,3 +945,25 @@ fn tab_chart_caches_invalidate_selectively_by_active_tab_and_mutated_slot() {
             .any()
     );
 }
+
+#[test]
+fn high_core_count_bucketing_and_five_digit_fan_rpm_formatting() {
+    // 128-core Threadripper / Ampere Altra workstation evenly averages into 64 bins.
+    let mut cores = [20.0_f32; 128];
+    cores[0] = 100.0;
+    cores[1] = 80.0;
+    cores[126] = 60.0;
+    cores[127] = 40.0;
+    let bucketed = PerCoreValues::from_percentages(cores.iter().copied());
+    assert_eq!(bucketed.len(), 64);
+    assert!((bucketed.as_slice()[0] - 0.90).abs() < 1e-4);
+    assert!((bucketed.as_slice()[1] - 0.20).abs() < 1e-4);
+    assert!((bucketed.as_slice()[63] - 0.50).abs() < 1e-4);
+
+    // 5-digit server/rack/blower fan RPMs compact to `"10.4k"` so gauge centers never clip.
+    assert_eq!(format_gauge_rpm(0), "0");
+    assert_eq!(format_gauge_rpm(2_400), "2400");
+    assert_eq!(format_gauge_rpm(9_999), "9999");
+    assert_eq!(format_gauge_rpm(10_400), "10.4k");
+    assert_eq!(format_gauge_rpm(15_000), "15.0k");
+}

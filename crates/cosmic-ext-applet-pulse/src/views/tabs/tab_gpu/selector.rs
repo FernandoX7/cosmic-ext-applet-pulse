@@ -83,6 +83,11 @@ fn collect_gpu_entries(snap: &SystemSnapshot) -> Vec<(String, GpuRef<'_>)> {
         entries.push((nvidia_gpu_key(nv), GpuRef::Nvidia(nv)));
     }
     for (idx, drm) in snap.drm_gpus.iter().enumerate() {
+        // Filter out software/virtual DRM display adapters (`simpledrm`, `virtio_gpu`, `qxl`)
+        // so VMs show a clean empty state and hybrid hosts aren't cluttered by firmware framebuffers.
+        if drm.is_virtual_display() {
+            continue;
+        }
         entries.push((drm_gpu_key(drm, idx), GpuRef::Drm(drm)));
     }
     entries
@@ -405,9 +410,11 @@ pub(super) fn build_gpu_sparkline(
 }
 
 fn format_drm_pill_base_label(drm: &DrmGpuSnapshot) -> String {
+    let integrated = is_integrated_drm(drm);
     match drm.vendor {
-        GpuVendor::Intel if !has_vram(drm) => fl!("tab-gpu-pill-intel-igpu"),
+        GpuVendor::Intel if integrated => fl!("tab-gpu-pill-intel-igpu"),
         GpuVendor::Intel => fl!("tab-gpu-pill-intel-dgpu"),
+        GpuVendor::Amd if integrated => fl!("tab-gpu-pill-amd-igpu"),
         GpuVendor::Amd if has_vram(drm) => fl!("tab-gpu-pill-amd-dgpu"),
         GpuVendor::Amd => fl!("tab-gpu-pill-amd"),
         GpuVendor::Nvidia => fl!("tab-gpu-pill-nvidia-drm"),

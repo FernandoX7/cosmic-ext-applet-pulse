@@ -9,10 +9,10 @@ use cosmic::iced::widget::text::Wrapping;
 use cosmic::iced::{Alignment, Length, Padding};
 use cosmic::{Element, font, widget};
 use pulse_config::{
-    BatteryPillConfig, CpuPillConfig, CpuTempDisplay, D3SleepMode, FanSensorPillConfig,
-    FanSensorTarget, GpuPillConfig, GpuSelector, MemoryDisplayMode, MemoryPillConfig, ModuleId,
-    NetworkPillConfig, PillVisual, PulseConfig, Rgba8, SeparatorStyle, StoragePillConfig,
-    TopBarFitPlan, TopBarItem,
+    BatteryPillConfig, CpuPillConfig, CpuTempDisplay, D3SleepMode, DeviceCapabilities,
+    FanSensorPillConfig, FanSensorTarget, GpuPillConfig, GpuSelector, MemoryDisplayMode,
+    MemoryPillConfig, ModuleId, NetworkPillConfig, PillVisual, PulseConfig, Rgba8, SeparatorStyle,
+    StoragePillConfig, TopBarFitPlan, TopBarItem,
 };
 use pulse_telemetry::{SensorKind, SystemSnapshot};
 
@@ -570,6 +570,11 @@ fn render_add_sensor_picker<'a>(
 ) -> Element<'a, SettingsMessage> {
     let options = collect_hwmon_sensor_options(ctx.snapshot, ctx.config);
     if options.is_empty() {
+        let note = if ctx.snapshot.is_some() {
+            fl!("settings-top-bar-sensor-picker-empty")
+        } else {
+            fl!("settings-top-bar-sensor-picker-sampling")
+        };
         return nested_panel(
             widget::column::with_capacity(2)
                 .spacing(4)
@@ -578,10 +583,7 @@ fn render_add_sensor_picker<'a>(
                     widget::text::caption(fl!("settings-top-bar-sensor-picker-title"))
                         .font(font::semibold()),
                 )
-                .push(muted_caption(
-                    fl!("settings-top-bar-sensor-picker-sampling"),
-                    secondary,
-                )),
+                .push(muted_caption(note, secondary)),
             false,
         );
     }
@@ -677,6 +679,7 @@ fn render_add_sensor_picker<'a>(
     )
 }
 
+#[allow(clippy::too_many_lines)]
 fn render_ordered_item_row<'a>(
     ctx: &SettingsContext<'a>,
     idx: usize,
@@ -725,14 +728,24 @@ fn render_ordered_item_row<'a>(
                 .wrapping(Wrapping::None),
         );
 
-    let mut label_col = widget::column::with_capacity(if is_shed { 3 } else { 2 })
-        .spacing(2)
-        .width(Length::Fill)
-        .push(title_row)
-        .push(muted_caption(subtitle_str, colors.secondary));
+    let is_unsupported = ctx.snapshot.is_some_and(|snap| {
+        DeviceCapabilities::from_snapshot(snap).is_top_bar_item_unsupported(item)
+    });
+
+    let mut label_col =
+        widget::column::with_capacity(if is_shed || is_unsupported { 3 } else { 2 })
+            .spacing(2)
+            .width(Length::Fill)
+            .push(title_row)
+            .push(muted_caption(subtitle_str, colors.secondary));
 
     if is_shed {
         label_col = label_col.push(render_shed_badge(colors.warn));
+    } else if enabled && is_unsupported {
+        label_col = label_col.push(status_badge(
+            fl!("settings-common-not-detected"),
+            colors.secondary,
+        ));
     }
 
     let mut controls = widget::row::with_capacity(3)

@@ -20,7 +20,9 @@ use crate::widgets::primitives::{
 };
 use crate::widgets::{muted_caption, rgba8_to_color, status_badge};
 
-use super::model::{BadgeModel, BatteryCardModel, PowerTabModel, SystemPowerModel};
+use super::model::{
+    AcMainsState, BadgeModel, BatteryCardModel, DgpuPowerStatus, PowerTabModel, SystemPowerModel,
+};
 
 pub(super) fn render_power_tab<'a>(
     ctx: &TabContext<'a>,
@@ -30,24 +32,35 @@ pub(super) fn render_power_tab<'a>(
         .spacing(8)
         .width(Length::Fill);
 
+    let sys = &model.system_power;
+    let has_desktop_power_telemetry = sys.profile_available
+        || sys.graphics_mode_badge.is_some()
+        || sys.dgpu_status != DgpuPowerStatus::NoneDetected
+        || sys.cpu_governor.is_some()
+        || sys.cpu_epp.is_some()
+        || sys.gpu_power_draw_text.is_some();
+
     if let Some(ref empty) = model.desktop_empty {
-        body = body.push(empty_state_card(
-            PulseIcon::Battery,
-            empty.icon_color,
-            empty.title.clone(),
-            empty.subtitle.clone(),
-            empty.secondary_text,
-        ));
+        if has_desktop_power_telemetry {
+            // Desktop / workstation with active power/CPU/GPU telemetry: promote the System Power
+            // card cleanly instead of leading with an empty "No battery detected" wall.
+            let ac_badge = (model.ac_state != AcMainsState::Unknown).then_some(&model.ac_badge);
+            body = body.push(render_system_power_card(sys, ac_badge));
+        } else {
+            body = body.push(empty_state_card(
+                PulseIcon::Battery,
+                empty.icon_color,
+                empty.title.clone(),
+                empty.subtitle.clone(),
+                empty.secondary_text,
+            ));
+        }
     } else {
         for bat in &model.batteries {
             body = body.push(render_battery_card(ctx, bat, &model.ac_badge));
         }
+        body = body.push(render_system_power_card(sys, None));
     }
-
-    body = body.push(render_system_power_card(
-        &model.system_power,
-        model.desktop_empty.is_some().then_some(&model.ac_badge),
-    ));
 
     tab_scroll(body)
 }
@@ -256,7 +269,7 @@ fn render_system_power_card<'a>(
         |ac| status_badge(ac.label.clone(), ac.color),
     );
 
-    let mut content = widget::column::with_capacity(7)
+    let mut content = widget::column::with_capacity(9)
         .spacing(7)
         .width(Length::Fill)
         .push(section_header(
@@ -264,13 +277,43 @@ fn render_system_power_card<'a>(
             sys.icon_color,
             fl!("tab-power-section-system-power"),
             Some(header_right),
-        ))
-        .push(badge_stat_row(
+        ));
+
+    if sys.profile_available || sys.has_battery {
+        content = content.push(badge_stat_row(
             fl!("tab-power-label-power-profile"),
             sys.profile_badge.label.clone(),
             sys.profile_badge.color,
             sys.secondary_text,
         ));
+    }
+
+    if let Some(ref gov) = sys.cpu_governor {
+        content = content.push(kv_row(
+            fl!("tab-power-label-cpu-governor"),
+            gov.clone(),
+            sys.secondary_text,
+            sys.primary_text,
+        ));
+    }
+
+    if let Some(ref epp) = sys.cpu_epp {
+        content = content.push(kv_row(
+            fl!("tab-power-label-cpu-epp"),
+            epp.clone(),
+            sys.secondary_text,
+            sys.primary_text,
+        ));
+    }
+
+    if let Some(ref gpu_w) = sys.gpu_power_draw_text {
+        content = content.push(kv_row(
+            fl!("tab-power-label-gpu-power"),
+            gpu_w.clone(),
+            sys.secondary_text,
+            sys.primary_text,
+        ));
+    }
 
     if let Some(ref gfx) = sys.graphics_mode_badge {
         content = content.push(badge_stat_row(
@@ -279,36 +322,31 @@ fn render_system_power_card<'a>(
             gfx.color,
             sys.secondary_text,
         ));
-    } else {
-        content = content.push(kv_row(
-            fl!("tab-power-label-graphics-mode"),
-            fl!("tab-power-unavailable"),
-            sys.secondary_text,
+    }
+
+    if sys.dgpu_status != DgpuPowerStatus::NoneDetected {
+        content = content.push(badge_stat_row(
+            fl!("tab-power-label-discrete-gpu"),
+            sys.dgpu_badge.label.clone(),
+            sys.dgpu_badge.color,
             sys.secondary_text,
         ));
+
+        if let Some(ref detail) = sys.dgpu_detail {
+            content = content.push(single_line_text(detail.clone(), 10.5, sys.secondary_text));
+        }
     }
 
-    content = content.push(badge_stat_row(
-        fl!("tab-power-label-discrete-gpu"),
-        sys.dgpu_badge.label.clone(),
-        sys.dgpu_badge.color,
-        sys.secondary_text,
-    ));
-
-    if let Some(ref detail) = sys.dgpu_detail {
-        content = content.push(single_line_text(detail.clone(), 10.5, sys.secondary_text));
+    // Only display Charge Thresholds in System Power when a battery is present, thresholds
+    // are supported, AND the Battery card above did not already render the exact same row.
+    if sys.has_battery && sys.thresholds_available && !sys.battery_showed_thresholds {
+        content = content.push(kv_row(
+            fl!("tab-power-label-charge-thresholds"),
+            sys.thresholds_text.clone(),
+            sys.secondary_text,
+            sys.primary_text,
+        ));
     }
-
-    content = content.push(kv_row(
-        fl!("tab-power-label-charge-thresholds"),
-        sys.thresholds_text.clone(),
-        sys.secondary_text,
-        if sys.thresholds_available {
-            sys.primary_text
-        } else {
-            sys.secondary_text
-        },
-    ));
 
     section_card(content)
 }

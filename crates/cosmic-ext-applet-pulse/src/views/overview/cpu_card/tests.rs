@@ -188,7 +188,7 @@ fn hybrid_24core_snapshot_extracts_boost_avg_ghz_and_2x12_grid() {
     assert_eq!(model.model_display, "Intel Core Ultra 9 275HX");
     assert_eq!(model.core_badge.as_deref(), Some("24c"));
     assert_eq!(model.usage_text, "38%");
-    assert_eq!(model.temp_text, "54°C");
+    assert_eq!(model.temp_text.as_deref(), Some("54°C"));
     assert_eq!(model.primary_freq_text, "5.4 GHz");
     assert_eq!(model.secondary_meta_text.as_deref(), Some("avg 3.4 GHz"));
     assert!(model.has_live_freq);
@@ -263,7 +263,7 @@ fn honors_fahrenheit_units_and_threshold_colors_for_warn_and_critical() {
     let expected_colors = ctx.module_colors(ModuleId::Cpu, None);
     let model = build_cpu_card_model(&ctx, Some("AMD Ryzen 9 9950X 16-Core Processor"));
 
-    assert_eq!(model.temp_text, "198°F");
+    assert_eq!(model.temp_text.as_deref(), Some("198°F"));
     assert_eq!(model.usage_severity, AlertSeverity::Critical);
     assert_eq!(model.temp_severity, AlertSeverity::Critical);
     assert_eq!(model.overall_severity, AlertSeverity::Critical);
@@ -355,7 +355,7 @@ fn honors_custom_threshold_color_override_and_core_temp_fallback() {
     let model = build_cpu_card_model(&ctx, Some("AMD Ryzen 9 9950X"));
 
     // Falls back to hottest core temp (81°C >= 75°C warn threshold) and resolves custom threshold.
-    assert_eq!(model.temp_text, "81°C");
+    assert_eq!(model.temp_text.as_deref(), Some("81°C"));
     assert_eq!(model.colors.temp_badge, custom_warn);
     assert_eq!(model.colors.usage_text, custom_normal);
 }
@@ -379,7 +379,7 @@ fn empty_and_missing_sensors_fallback_gracefully() {
     assert_eq!(model.model_display, "Processor");
     assert!(model.core_badge.is_none());
     assert_eq!(model.usage_text, "--%");
-    assert_eq!(model.temp_text, "--°C");
+    assert_eq!(model.temp_text, None);
     assert_eq!(model.colors.temp_badge, expected_colors.secondary_text);
     assert_eq!(model.primary_freq_text, "-- GHz");
     assert_eq!(model.secondary_meta_text.as_deref(), Some("sampling…"));
@@ -422,4 +422,62 @@ fn sub_ghz_frequency_and_identical_avg_fallback_to_load_avg() {
     assert_eq!(model.secondary_meta_text.as_deref(), Some("load 0.42"));
     assert_eq!(fmt_card_freq(Some(999.7)), "1.0 GHz");
     assert_eq!(fmt_card_freq(Some(f32::NAN)), "-- GHz");
+}
+
+#[test]
+fn arm64_midr_decoding_and_vm_no_cpufreq_load_promotion() {
+    // Ampere Altra / System76 Thelio Astra ARM64 `/proc/cpuinfo` without `model name`:
+    let arm_cpuinfo = "\
+processor\t: 0
+BogoMIPS\t: 50.00
+Features\t: fp asimd evtstrm aes pmull sha1 sha2 crc32 atomics
+CPU implementer\t: 0x41
+CPU architecture: 8
+CPU variant\t: 0x3
+CPU part\t: 0xd0c
+CPU revision\t: 1
+";
+    assert_eq!(
+        parse_proc_cpuinfo_reader(std::io::Cursor::new(arm_cpuinfo)).as_deref(),
+        Some("ARM Neoverse N1")
+    );
+
+    // Numeric x86 `model : 181` line must NOT hijack fallback when `model name` is absent:
+    let numeric_model_only = "\
+processor\t: 0
+model\t\t: 181
+CPU implementer\t: 0x41
+CPU part\t: 0xd49
+";
+    assert_eq!(
+        parse_proc_cpuinfo_reader(std::io::Cursor::new(numeric_model_only)).as_deref(),
+        Some("ARM Neoverse N2")
+    );
+
+    // VM / restricted kernel without cpufreq or CPU temperature promotes 1m & 5m load averages.
+    let mut vm_snap = SystemSnapshot::default();
+    vm_snap.cpu.usage_percent = Some(22.0);
+    vm_snap.cpu.load_avg = Some(LoadAverage {
+        one: 1.25,
+        five: 0.90,
+        fifteen: 0.70,
+        runnable_entities: 2,
+        total_entities: 310,
+    });
+    let config = PulseConfig::default();
+    let caches = OverviewChartCaches::new();
+    let ctx = OverviewContext::new(
+        &config,
+        &vm_snap,
+        &[],
+        ThemeContext::cosmic_dark(),
+        &caches,
+        false,
+    );
+    let model = build_cpu_card_model(&ctx, Some("QEMU Virtual CPU version 2.5+"));
+    assert_eq!(model.temp_text, None);
+    assert!(!model.has_live_freq);
+    assert_eq!(model.primary_freq_text, "load 1.25");
+    assert_eq!(model.secondary_meta_text.as_deref(), Some("5m 0.90"));
+    let _el = view(&ctx);
 }

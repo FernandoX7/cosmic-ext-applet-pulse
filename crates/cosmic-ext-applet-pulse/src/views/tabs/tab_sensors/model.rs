@@ -134,7 +134,9 @@ fn build_fan_summaries(
         let ratio = compute_fan_gauge_ratio(fan);
         let subtitle = format_fan_subtitle(fan);
 
-        let (severity, colors) = if let Some(rule) = ctx.config.alerts.sensor_overrides.get(&key) {
+        let (severity, colors) = if fan.fault {
+            (AlertSeverity::Critical, *base_fan_colors)
+        } else if let Some(rule) = ctx.config.alerts.sensor_overrides.get(&key) {
             #[allow(clippy::cast_precision_loss)]
             let rpm_f = fan.rpm as f32;
             let sev = evaluate_override_rule(*rule, rpm_f);
@@ -432,11 +434,20 @@ fn build_sensor_row(
     }
 }
 
+#[allow(clippy::too_many_lines)]
 fn classify_chip_category(chip: &HwmonChip, visible_sensors: &[&HwmonSensor]) -> ChipCategory {
     let lower = chip.chip_name.trim().to_ascii_lowercase();
 
     if lower == "acpi_fan"
         || lower.ends_with("_fan")
+        || lower.starts_with("corsair")
+        || lower.starts_with("nzxt")
+        || lower.starts_with("kraken")
+        || lower.starts_with("aquacomputer")
+        || matches!(
+            lower.as_str(),
+            "octo" | "quadro" | "d5next" | "gigabyte_waterforce"
+        )
         || (!visible_sensors.is_empty()
             && visible_sensors
                 .iter()
@@ -451,10 +462,19 @@ fn classify_chip_category(chip: &HwmonChip, visible_sensors: &[&HwmonSensor]) ->
             | "k10temp"
             | "k8temp"
             | "zenpower"
+            | "zenpower3"
+            | "zenpower5"
+            | "amd_energy"
             | "fam15h_power"
             | "x86_pkg_temp"
             | "cpu_thermal"
             | "soc_thermal"
+            | "brcm_avs_thermal"
+            | "raspberrypi_hwmon"
+            | "scmi_sensors"
+            | "scpi_sensors"
+            | "ampere_smpro"
+            | "smpro_hwmon"
     ) {
         return ChipCategory::Cpu;
     }
@@ -500,6 +520,13 @@ fn classify_chip_category(chip: &HwmonChip, visible_sensors: &[&HwmonSensor]) ->
     if lower == "acpitz"
         || lower.starts_with("pch_")
         || lower.starts_with("int340")
+        || lower.starts_with("nct6")
+        || lower.starts_with("nct7")
+        || lower.starts_with("it87")
+        || lower.starts_with("f718")
+        || lower.starts_with("w836")
+        || lower.starts_with("tuxedo")
+        || lower.starts_with("asus")
         || matches!(
             lower.as_str(),
             "system76"
@@ -507,14 +534,16 @@ fn classify_chip_category(chip: &HwmonChip, visible_sensors: &[&HwmonSensor]) ->
                 | "thinkpad"
                 | "dell_smm"
                 | "dell_ddv"
-                | "asus_ec_sensors"
-                | "asus-ec-sensors"
                 | "cros_ec"
                 | "applesmc"
+                | "macsmc_hwmon"
+                | "hp"
                 | "hp_wmi"
                 | "acer_wmi"
                 | "msi_ec"
                 | "gigabyte_wmi"
+                | "lenovo_ec"
+                | "legion_hwmon"
         )
     {
         return ChipCategory::ThermalBoard;
@@ -624,15 +653,20 @@ pub(super) fn format_sensor_reading(sensor: &HwmonSensor, temp_unit: TempUnit) -
 }
 
 fn format_fan_subtitle(fan: &FanReading) -> String {
+    if fan.fault {
+        return fl!("tab-sensors-badge-fault");
+    }
     let pwm = fan.pwm_percent.filter(|p| p.is_finite());
     let max_rpm = fan.max_rpm.filter(|&m| m > 0);
-    match (pwm, max_rpm) {
-        (Some(p), _) => {
+    let target_rpm = fan.target_rpm.filter(|&t| t > 0);
+    match (pwm, target_rpm, max_rpm) {
+        (Some(p), _, _) => {
             let percent = format!("{:.0}", p.clamp(0.0, 100.0));
             fl!("tab-sensors-fan-pwm", percent = percent)
         }
-        (None, Some(m)) => fl!("tab-sensors-fan-max", rpm = m),
-        (None, None) => {
+        (None, Some(target), _) => fl!("tab-sensors-fan-target", rpm = target),
+        (None, None, Some(m)) => fl!("tab-sensors-fan-max", rpm = m),
+        (None, None, None) => {
             let chip = fan.chip_name.trim();
             if chip.is_empty() {
                 fl!("tab-sensors-fan-tachometer")

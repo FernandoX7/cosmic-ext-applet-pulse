@@ -402,7 +402,7 @@ fn desktop_without_wifi_omits_wifi_block_and_handles_link_states_and_speeds() {
     let enp5 = cards.iter().find(|c| c.name == "enp5s0").unwrap();
     assert_eq!(enp5.speed_badge.as_deref(), Some("10 Gbps"));
     assert_eq!(enp5.link_badge, NicLinkBadge::LowerLayerDown);
-    assert_eq!(enp5.link_badge.label(), "LowerLayerDown");
+    assert_eq!(enp5.link_badge.label(), "No Carrier");
 
     let enp6 = cards.iter().find(|c| c.name == "enp6s0").unwrap();
     assert!(enp6.speed_badge.is_none());
@@ -589,5 +589,44 @@ fn compact_units_drops_only_single_sample_fallback_and_light_theme_render() {
     assert!(wifi.bitrate_text.is_none());
     assert_eq!(format_wifi_band_and_freq(915).as_deref(), Some("915 MHz"));
 
+    drop(view(&ctx));
+}
+
+#[test]
+fn hidden_ssid_wifi_up_and_offline_idle_nic_collapse_cleanly() {
+    let hidden = build_wifi_details_model_with_link(
+        &WifiInfo {
+            ssid: None,
+            signal_percent: Some(74),
+            signal_dbm: Some(-61),
+            frequency_mhz: Some(5_180),
+            bitrate_kbps: Some(433_300),
+        },
+        LinkState::Up,
+    );
+    assert!(hidden.is_connected);
+    assert_eq!(hidden.ssid_display, "Hidden Network");
+    assert_eq!(hidden.signal_tier, Some(WifiSignalTier::Good));
+
+    let cfg = PulseConfig::default();
+    let mut snap = SystemSnapshot::default();
+    snap.network.interfaces.push(NetworkInterfaceSnapshot {
+        name: String::from("enp3s0"),
+        kind: InterfaceKind::Ethernet,
+        link_state: LinkState::Down,
+        carrier: Some(false),
+        rx_bytes_per_sec: 0.0,
+        tx_bytes_per_sec: 0.0,
+        ..Default::default()
+    });
+    let ui = TabUiState::new();
+    let ctx = make_ctx(&cfg, &snap, &ui);
+    let model = build_net_tab_model(&ctx);
+    let NetTabBody::Interfaces(ref cards) = model.body else {
+        panic!("expected offline card");
+    };
+    assert_eq!(cards.len(), 1);
+    assert!(cards[0].is_collapsed_offline);
+    assert!(cards[0].sparkline.is_none());
     drop(view(&ctx));
 }

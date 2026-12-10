@@ -72,13 +72,13 @@ A11Y_STR_MAX_BYTES = 64
 # Popover geometry budgets (440 px target width, 416 px inner width, 11 px font).
 HEADER_TABS_AVAILABLE_PX = 398.0  # 416 - 4 bar padding - 7 * 2 gaps
 HEADER_TABS: tuple[tuple[str, int], ...] = (
-    ("header-tab-overview", 64),
-    ("header-tab-cpu", 38),
-    ("header-tab-gpu", 39),
-    ("header-tab-fans", 42),
-    ("header-tab-storage", 58),
-    ("header-tab-memory", 60),
-    ("header-tab-net", 35),
+    ("header-tab-overview", 62),
+    ("header-tab-cpu", 32),
+    ("header-tab-gpu", 32),
+    ("header-tab-fans", 58),
+    ("header-tab-storage", 57),
+    ("header-tab-memory", 59),
+    ("header-tab-net", 36),
     ("header-tab-power", 49),
 )
 HEADER_TABS_TOTAL_PORTIONS = sum(portion for _, portion in HEADER_TABS)

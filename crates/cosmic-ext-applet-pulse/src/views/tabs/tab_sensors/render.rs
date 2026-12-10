@@ -15,7 +15,7 @@ use crate::views::tabs::{
     TabContext, empty_state_card, filter_pill_button, mono_text, section_card,
     section_card_with_accent, section_header, tab_scroll,
 };
-use crate::widgets::charts::{SemicircleGaugeConfig, semicircle_gauge};
+use crate::widgets::charts::{SemicircleGaugeConfig, format_gauge_rpm, semicircle_gauge};
 use crate::widgets::primitives::{
     inset_surface_class, semibold_text, severity_color, single_line_text, solid_rounded_box_class,
 };
@@ -201,7 +201,7 @@ fn render_fan_gauge_tile<'a>(
                 ratio: fan.ratio,
                 stroke: fan.stroke,
                 track: fan_colors.secondary_text,
-                value_text: fan.rpm.to_string(),
+                value_text: format_gauge_rpm(fan.rpm),
                 value_color: fan.value_color,
                 unit_text: Some(String::from("RPM")),
                 unit_color: fan_colors.secondary_text,

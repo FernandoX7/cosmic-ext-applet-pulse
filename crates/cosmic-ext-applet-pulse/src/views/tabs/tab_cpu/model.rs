@@ -129,7 +129,7 @@ fn build_summary_model(
     let model_display = truncate_ellipsis(&model_full, MAX_MODEL_NAME_CHARS);
 
     let usage_text = fmt_percent(usage, 1).to_string();
-    let temp_text = fmt_temp(temp_c, ctx.config.units.temp, 0).to_string();
+    let temp_text = temp_c.map(|t| fmt_temp(Some(t), ctx.config.units.temp, 0).to_string());
     let avg_freq_text = fmt_detail_freq_mhz(avg_freq_mhz);
     let max_freq_text = fmt_detail_freq_mhz(max_freq_mhz);
 
@@ -261,26 +261,22 @@ fn build_scheduler_model(cpu: &CpuSnapshot, colors: CpuTabColors) -> SchedulerCa
     let mut rows = Vec::with_capacity(8);
 
     let governor = clean_meta_token(cpu.governor.as_deref());
-    rows.push(MetadataRowModel {
-        label: fl!("tab-cpu-label-governor"),
-        value: governor.clone().unwrap_or_else(|| String::from("--")),
-        value_color: if governor.is_some() {
-            colors.primary_text
-        } else {
-            colors.secondary_text
-        },
-    });
+    if let Some(gov) = governor {
+        rows.push(MetadataRowModel {
+            label: fl!("tab-cpu-label-governor"),
+            value: gov,
+            value_color: colors.primary_text,
+        });
+    }
 
     let driver = clean_meta_token(cpu.scaling_driver.as_deref());
-    rows.push(MetadataRowModel {
-        label: fl!("tab-cpu-label-scaling-driver"),
-        value: driver.clone().unwrap_or_else(|| String::from("--")),
-        value_color: if driver.is_some() {
-            colors.primary_text
-        } else {
-            colors.secondary_text
-        },
-    });
+    if let Some(drv) = driver {
+        rows.push(MetadataRowModel {
+            label: fl!("tab-cpu-label-scaling-driver"),
+            value: drv,
+            value_color: colors.primary_text,
+        });
+    }
 
     if let Some(epp) = clean_meta_token(cpu.energy_performance_preference.as_deref()) {
         rows.push(MetadataRowModel {
@@ -555,10 +551,8 @@ fn build_core_cell_model(
             freq_text: String::from("--MHz"),
             freq_color: colors.secondary_text,
             inline_temp_text: match thermal_mode {
-                CoreThermalMode::InlinePerCore | CoreThermalMode::PackageFallback => {
-                    Some(String::from("--"))
-                }
-                CoreThermalMode::DedicatedSubGrid => None,
+                CoreThermalMode::InlinePerCore => Some(String::from("--")),
+                CoreThermalMode::DedicatedSubGrid | CoreThermalMode::PackageFallback => None,
             },
             inline_temp_color: colors.secondary_text,
         };
@@ -587,8 +581,9 @@ fn build_core_cell_model(
             ),
             None => (Some(String::from("--")), colors.secondary_text),
         },
-        CoreThermalMode::DedicatedSubGrid => (None, colors.secondary_text),
-        CoreThermalMode::PackageFallback => (Some(String::from("--")), colors.secondary_text),
+        CoreThermalMode::DedicatedSubGrid | CoreThermalMode::PackageFallback => {
+            (None, colors.secondary_text)
+        }
     };
 
     CoreCellModel {

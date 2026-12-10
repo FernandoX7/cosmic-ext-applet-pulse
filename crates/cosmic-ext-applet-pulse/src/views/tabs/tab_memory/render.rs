@@ -65,14 +65,12 @@ fn render_hero_ram_card<'a>(
     hero: &RamHeroModel,
     palette: &MemoryTabPalette,
 ) -> Element<'a, Message> {
+    // Only render the severity badge in the card header; pause state is already shown
+    // prominently in the main popover header bar.
     let header_right = hero
         .status_badge_label
         .as_ref()
-        .map(|label| status_badge(label.clone(), hero.status_badge_color))
-        .or_else(|| {
-            ctx.paused
-                .then(|| status_badge(fl!("common-paused"), palette.secondary_text))
-        });
+        .map(|label| status_badge(label.clone(), hero.status_badge_color));
 
     let header = section_header(
         PulseIcon::Memory,
@@ -240,6 +238,15 @@ fn render_breakdown_grid<'a>(
             ));
         }
         (None, None) => {}
+    }
+
+    if let Some(ref zswap) = rows.zswap {
+        col = col.push(kv_row(
+            fl!("tab-memory-label-zswap"),
+            zswap.clone(),
+            secondary,
+            primary,
+        ));
     }
 
     col.into()

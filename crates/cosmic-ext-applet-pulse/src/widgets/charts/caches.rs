@@ -1000,6 +1000,13 @@ fn fingerprint_gpu(snap: &SystemSnapshot, history_60s: &[HistoryPoint]) -> (u64,
             &mut spark_hash,
             u64::from(quantize_whole_temp_opt(drm.temperature_celsius)),
         );
+        // Track DRM GT clock changes so Intel iGPU clock-scale bars update live.
+        let drm_clk = drm.act_freq_mhz.or(drm.cur_freq_mhz).unwrap_or(0) / 25;
+        fnv_u64(&mut spark_hash, u64::from(drm_clk));
+        fnv_u64(
+            &mut spark_hash,
+            u64::from(drm.max_freq_mhz.unwrap_or(0) / 25),
+        );
 
         fnv_u64(&mut vram_hash, u64::from(state_code));
         fnv_u64(

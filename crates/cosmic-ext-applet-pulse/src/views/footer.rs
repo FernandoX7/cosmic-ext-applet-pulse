@@ -12,7 +12,7 @@ use pulse_config::{
     ColorResolver, ColorSpec, NetUnit, PresetSwatch, PulseConfig, Rgba8, SizeStandard, TabId,
     ThemeContext,
 };
-use pulse_telemetry::SystemSnapshot;
+use pulse_telemetry::{LinkState, SystemSnapshot};
 
 use crate::applet::Message;
 use crate::fl;
@@ -34,62 +34,108 @@ pub(crate) struct FooterProps<'a> {
 }
 
 /// Renders the Pulse popover footer bar inside the `416 px` inner popover width.
+#[allow(clippy::too_many_lines)]
 pub(crate) fn view<'a>(props: &FooterProps<'a>) -> Element<'a, Message> {
-    let _ = (props.active_tab, props.paused);
+    let _ = props.paused;
 
     let resolver = ColorResolver::from_theme_config(props.theme_ctx, &props.config.theme);
     let rx_color = resolve_guarded_swatch(&resolver, props.config, PresetSwatch::NetworkDown);
     let tx_color = resolve_guarded_swatch(&resolver, props.config, PresetSwatch::NetworkUp);
+    let muted_color = resolve_guarded_swatch(&resolver, props.config, PresetSwatch::SecondaryText);
 
-    let (rx_str, tx_str) = format_footer_net_rates(
-        props.snapshot,
-        props.config.units.net,
-        props.config.units.size_standard,
-    );
-    let slot_w = net_rate_slot_width_px(props.config.units.net, props.config.units.size_standard);
+    let net_rates = aggregate_visible_physical_net_rates(props.snapshot, props.config);
+    let offline = is_physical_network_offline(props.snapshot, props.config, net_rates);
 
-    let net_icon = tinted_icon(PulseIcon::Network, rx_color, 12.0);
-    let rx_cell = widget::container(
-        widget::text::caption(rx_str.as_str().to_owned())
-            .font(font::mono())
-            .size(10.5)
-            .wrapping(Wrapping::None)
-            .class(theme::Text::Color(rgba8_to_color(rx_color))),
-    )
-    .width(Length::Fixed(slot_w))
-    .align_x(Horizontal::Left);
+    let net_strip_content: Element<'a, Message> = if offline {
+        widget::row::with_capacity(2)
+            .align_y(Alignment::Center)
+            .spacing(5)
+            .push(tinted_icon(PulseIcon::Network, muted_color, 12.0))
+            .push(
+                widget::text::caption(fl!("footer-net-offline"))
+                    .size(10.5)
+                    .wrapping(Wrapping::None)
+                    .class(theme::Text::Color(rgba8_to_color(muted_color))),
+            )
+            .into()
+    } else {
+        let (rx_str, tx_str) = format_net_rates_pair(
+            net_rates,
+            props.config.units.net,
+            props.config.units.size_standard,
+        );
+        let slot_w =
+            net_rate_slot_width_px(props.config.units.net, props.config.units.size_standard);
 
-    let tx_cell = widget::container(
-        widget::text::caption(tx_str.as_str().to_owned())
-            .font(font::mono())
-            .size(10.5)
-            .wrapping(Wrapping::None)
-            .class(theme::Text::Color(rgba8_to_color(tx_color))),
-    )
-    .width(Length::Fixed(slot_w))
-    .align_x(Horizontal::Left);
+        let net_icon = tinted_icon(PulseIcon::Network, rx_color, 12.0);
+        let rx_cell = widget::container(
+            widget::text::caption(rx_str.as_str().to_owned())
+                .font(font::mono())
+                .size(10.5)
+                .wrapping(Wrapping::None)
+                .class(theme::Text::Color(rgba8_to_color(rx_color))),
+        )
+        .width(Length::Fixed(slot_w))
+        .align_x(Horizontal::Left);
 
-    let net_strip = widget::row::with_capacity(3)
-        .align_y(Alignment::Center)
-        .spacing(4)
-        .push(net_icon)
-        .push(rx_cell)
-        .push(tx_cell);
+        let tx_cell = widget::container(
+            widget::text::caption(tx_str.as_str().to_owned())
+                .font(font::mono())
+                .size(10.5)
+                .wrapping(Wrapping::None)
+                .class(theme::Text::Color(rgba8_to_color(tx_color))),
+        )
+        .width(Length::Fixed(slot_w))
+        .align_x(Horizontal::Left);
 
-    let customize_label = fl!("footer-customize-top-bar");
+        widget::row::with_capacity(3)
+            .align_y(Alignment::Center)
+            .spacing(4)
+            .push(net_icon)
+            .push(rx_cell)
+            .push(tx_cell)
+            .into()
+    };
+
+    let net_strip = widget::button::custom(net_strip_content)
+        .name(fl!("header-tab-net"))
+        .description(fl!("footer-net-strip-desc"))
+        .on_press(Message::SelectTab(TabId::Network))
+        .padding(Padding::from([3, 4]))
+        .class(footer_net_button_class());
+
+    let (primary_label, primary_desc, primary_msg) = if props.active_tab == TabId::Settings {
+        (
+            fl!("header-tab-overview"),
+            fl!("footer-back-overview-desc"),
+            Message::SelectTab(TabId::Overview),
+        )
+    } else {
+        (
+            fl!("footer-customize-top-bar"),
+            fl!("footer-customize-top-bar-desc"),
+            Message::OpenCustomizeTopBar,
+        )
+    };
     let customize_btn = widget::button::custom(
-        widget::text::caption(customize_label.clone())
+        widget::text::caption(primary_label.clone())
             .size(11.0)
             .font(font::default())
             .wrapping(Wrapping::None),
     )
-    .name(customize_label)
-    .description(fl!("footer-customize-top-bar-desc"))
-    .on_press(Message::OpenCustomizeTopBar)
+    .name(primary_label)
+    .description(primary_desc)
+    .on_press(primary_msg)
     .padding(Padding::from([5, 7]))
     .class(footer_action_button_class());
 
     let monitor_label = fl!("footer-system-monitor");
+    let custom_cmd = props.config.effective_system_monitor_command();
+    let monitor_desc = if custom_cmd == "cosmic-monitor" {
+        fl!("footer-system-monitor-desc")
+    } else {
+        fl!("footer-system-monitor-custom-desc", cmd = custom_cmd)
+    };
     let monitor_btn = widget::button::custom(
         widget::text::caption(monitor_label.clone())
             .size(11.0)
@@ -97,7 +143,7 @@ pub(crate) fn view<'a>(props: &FooterProps<'a>) -> Element<'a, Message> {
             .wrapping(Wrapping::None),
     )
     .name(monitor_label)
-    .description(fl!("footer-system-monitor-desc"))
+    .description(monitor_desc)
     .on_press(Message::LaunchSystemMonitor)
     .padding(Padding::from([5, 7]))
     .class(footer_action_button_class());
@@ -118,12 +164,11 @@ pub(crate) fn view<'a>(props: &FooterProps<'a>) -> Element<'a, Message> {
         .into()
 }
 
-/// Aggregates receive and transmit throughput (bytes/sec) across all non-virtual physical NICs.
-///
-/// Falls back to `snapshot.network.total_{rx,tx}_bytes_per_sec` when `interfaces` is empty
-/// (e.g., compact synthetic snapshots), and returns `None` while awaiting the initial sample.
-pub(crate) fn aggregate_physical_net_rates(
+/// Aggregates receive and transmit throughput (bytes/sec) across all non-virtual, non-hidden
+/// physical NICs.
+pub(crate) fn aggregate_visible_physical_net_rates(
     snapshot: Option<&SystemSnapshot>,
+    config: &PulseConfig,
 ) -> Option<(f64, f64)> {
     let net = &snapshot?.network;
     if net.interfaces.is_empty() {
@@ -135,20 +180,59 @@ pub(crate) fn aggregate_physical_net_rates(
 
     let mut rx = 0.0_f64;
     let mut tx = 0.0_f64;
-    for iface in net.interfaces.iter().filter(|i| !i.is_virtual) {
+    for iface in net
+        .interfaces
+        .iter()
+        .filter(|i| !i.is_virtual && !config.is_nic_hidden(&i.name))
+    {
         rx += sanitize_rate(iface.rx_bytes_per_sec);
         tx += sanitize_rate(iface.tx_bytes_per_sec);
     }
     Some((rx, tx))
 }
 
-/// Formats the footer's live `↓` and `↑` physical network rates honoring user unit settings.
-pub(crate) fn format_footer_net_rates(
+/// Returns `true` when `snapshot` reports physical interfaces yet zero visible physical NICs
+/// have an active link or non-zero traffic.
+fn is_physical_network_offline(
     snapshot: Option<&SystemSnapshot>,
+    config: &PulseConfig,
+    rates: Option<(f64, f64)>,
+) -> bool {
+    let Some(snap) = snapshot else {
+        return false;
+    };
+    if snap.network.interfaces.is_empty() {
+        return false;
+    }
+    if rates.is_some_and(|(rx, tx)| rx > 0.0 || tx > 0.0) {
+        return false;
+    }
+    let has_up_visible_physical = snap.network.interfaces.iter().any(|iface| {
+        !iface.is_virtual
+            && !config.is_nic_hidden(&iface.name)
+            && (iface.link_state == LinkState::Up
+                || (iface.link_state == LinkState::Unknown && iface.carrier == Some(true)))
+    });
+    !has_up_visible_physical
+}
+
+/// Aggregates receive and transmit throughput (bytes/sec) across all non-virtual physical NICs.
+///
+/// Falls back to `snapshot.network.total_{rx,tx}_bytes_per_sec` when `interfaces` is empty
+/// (e.g., compact synthetic snapshots), and returns `None` while awaiting the initial sample.
+#[cfg(test)]
+pub(crate) fn aggregate_physical_net_rates(
+    snapshot: Option<&SystemSnapshot>,
+) -> Option<(f64, f64)> {
+    aggregate_visible_physical_net_rates(snapshot, &PulseConfig::default())
+}
+
+fn format_net_rates_pair(
+    rates: Option<(f64, f64)>,
     net_unit: NetUnit,
     size_standard: SizeStandard,
 ) -> (PanelStr, PanelStr) {
-    match aggregate_physical_net_rates(snapshot) {
+    match rates {
         Some((rx, tx)) => (
             fmt_net_rate('↓', rx, net_unit, size_standard, FOOTER_NET_DECIMALS),
             fmt_net_rate('↑', tx, net_unit, size_standard, FOOTER_NET_DECIMALS),
@@ -158,6 +242,20 @@ pub(crate) fn format_footer_net_rates(
             PanelStr::from_str_trunc("↑--"),
         ),
     }
+}
+
+/// Formats the footer's live `↓` and `↑` physical network rates honoring user unit settings.
+#[cfg(test)]
+pub(crate) fn format_footer_net_rates(
+    snapshot: Option<&SystemSnapshot>,
+    net_unit: NetUnit,
+    size_standard: SizeStandard,
+) -> (PanelStr, PanelStr) {
+    format_net_rates_pair(
+        aggregate_physical_net_rates(snapshot),
+        net_unit,
+        size_standard,
+    )
 }
 
 /// Fixed logical pixel width reserved for each monospace `↓` / `↑` rate slot so live
@@ -196,6 +294,38 @@ fn resolve_guarded_swatch(
         )
     } else {
         resolver.resolve(&spec, None)
+    }
+}
+
+fn footer_net_button_class() -> theme::Button {
+    let make_style = |focused: bool, theme: &cosmic::Theme, hovered: bool, pressed: bool| {
+        let cosmic = theme.cosmic();
+        let bg_layer = cosmic.background(theme.transparent);
+        let comp = &bg_layer.component;
+
+        let mut s = widget::button::Style::new();
+        s.border_radius = cosmic.corner_radii.radius_xs.into();
+        s.background = if pressed {
+            Some(Background::Color(Color::from(comp.pressed)))
+        } else if hovered {
+            Some(Background::Color(Color::from(comp.hover)))
+        } else {
+            None
+        };
+        s.border_width = if focused { 1.5 } else { 0.0 };
+        s.border_color = if focused {
+            Color::from(cosmic.accent.base)
+        } else {
+            Color::TRANSPARENT
+        };
+        s
+    };
+
+    theme::Button::Custom {
+        active: Box::new(move |focused, theme| make_style(focused, theme, false, false)),
+        disabled: Box::new(move |theme| make_style(false, theme, false, false)),
+        hovered: Box::new(move |focused, theme| make_style(focused, theme, true, false)),
+        pressed: Box::new(move |focused, theme| make_style(focused, theme, true, true)),
     }
 }
 

@@ -15,11 +15,11 @@ use crate::widgets::primitives::{
 };
 
 use super::helpers::{
-    build_companion_drm_row, build_drm_clock_footer, build_drm_memory_bar,
-    build_gpu_sparkline_series, clean_gpu_name, compute_memory_ratio, format_drm_primary_title,
-    format_drm_promoted_extra, format_drm_promoted_label, format_memory_usage,
-    format_promoted_drm_hero, format_sole_drm_hero, is_awake_gpu, select_companion_drm,
-    select_primary_drm, select_primary_nvidia, vram_bar_color,
+    build_companion_drm_row, build_drm_clock_bar, build_drm_clock_footer, build_drm_memory_bar,
+    build_gpu_sparkline_series, clean_gpu_name, compute_memory_ratio, find_virtual_drm_driver,
+    format_drm_primary_title, format_drm_promoted_extra, format_drm_promoted_label,
+    format_memory_usage, format_promoted_drm_hero, format_sole_drm_hero, is_awake_gpu,
+    select_companion_drm, select_primary_drm, select_primary_nvidia, vram_bar_color,
 };
 
 /// High-level multi-GPU display mode chosen purely from the current `SystemSnapshot`.
@@ -75,6 +75,8 @@ pub(super) struct GpuCardModel {
     pub(super) hero_secondary_color: Rgba8,
     pub(super) sparkline: SparklineSeries,
     pub(super) sparkline_config: AreaSparklineConfig,
+    /// Optional GT frequency scale bar rendered when a live DRM iGPU has no busy% sparkline.
+    pub(super) clock_bar: Option<MemoryBarModel>,
     pub(super) memory_bar: Option<MemoryBarModel>,
     pub(super) footer_row: Option<FooterRowModel>,
     pub(super) primary_text_color: Rgba8,
@@ -115,7 +117,7 @@ pub(super) fn build_gpu_card_model(ctx: &OverviewContext<'_>) -> GpuCardModel {
             .drm_gpus
             .iter()
             .enumerate()
-            .find(|&(i, _)| i != primary_idx)
+            .find(|&(i, g)| i != primary_idx && !g.is_virtual_display())
             .map(|(_, g)| g);
         build_sole_drm_model(ctx, drm, companion_drm)
     } else {
@@ -242,18 +244,19 @@ fn build_active_nvidia_model(
 
     let eval = evaluate_gpu_colors(ctx, util_pct, temp_c);
     let temp_str = fmt_temp(temp_c, ctx.config.units.temp, 0).to_string();
-    let header_badge = Some(HeaderBadge {
+    let header_badge = temp_c.map(|_| HeaderBadge {
         label: temp_str.clone(),
-        color: if temp_c.is_some() {
-            eval.temp_badge
-        } else {
-            eval.resolved.secondary_text
-        },
+        color: eval.temp_badge,
     });
 
     let hero_value = fmt_percent(util_pct, 0).to_string();
-    let watts_str = fmt_watts(nv.power_draw_watts, 0).to_string();
+    let watts_opt = nv
+        .power_draw_watts
+        .filter(|v| v.is_finite() && *v >= 0.0)
+        .map(|w| fmt_watts(Some(w), 0).to_string());
+    let watts_str = watts_opt.clone().unwrap_or_else(|| String::from("--W"));
 
+    let has_vram_cap = nv.vram_total_bytes.is_some_and(|t| t > 0);
     let vram_ratio = compute_memory_ratio(nv.vram_used_bytes, nv.vram_total_bytes);
     let vram_text = format_memory_usage(
         nv.vram_used_bytes,
@@ -300,11 +303,12 @@ fn build_active_nvidia_model(
         subtitle_right: None,
         hero_value,
         hero_color: eval.util_text,
-        hero_secondary: Some(watts_str),
+        hero_secondary: watts_opt,
         hero_secondary_color: eval.resolved.secondary_text,
         sparkline,
         sparkline_config,
-        memory_bar: Some(MemoryBarModel {
+        clock_bar: None,
+        memory_bar: has_vram_cap.then(|| MemoryBarModel {
             label: fl!("overview-gpu-vram"),
             usage_text: vram_text,
             ratio: vram_ratio,
@@ -361,6 +365,10 @@ fn build_dormant_nvidia_with_igpu(
     let sparkline = build_gpu_sparkline_series(ctx.history_60s, igpu_util, false);
     let mut sparkline_config = AreaSparklineConfig::from_module_colors(eval.resolved);
     sparkline_config.stroke = eval.stroke;
+    let clock_bar = sparkline
+        .is_empty()
+        .then(|| build_drm_clock_bar(igpu, &eval))
+        .flatten();
 
     let igpu_label = format_drm_promoted_label(igpu);
     let igpu_extra = format_drm_promoted_extra(igpu, ctx.config, igpu_util.is_some());
@@ -411,6 +419,7 @@ fn build_dormant_nvidia_with_igpu(
         hero_secondary_color,
         sparkline,
         sparkline_config,
+        clock_bar,
         memory_bar: None,
         footer_row: Some(FooterRowModel {
             left: igpu_label,
@@ -488,6 +497,7 @@ fn build_dormant_nvidia_only(
         hero_secondary_color: resolved.secondary_text,
         sparkline: SparklineSeries::empty(),
         sparkline_config,
+        clock_bar: None,
         memory_bar: None,
         footer_row: Some(FooterRowModel {
             left: fl!("overview-gpu-runtime-pm"),
@@ -539,6 +549,10 @@ fn build_sole_drm_model(
     let sparkline = build_gpu_sparkline_series(ctx.history_60s, util_pct, util_pct.is_some());
     let mut sparkline_config = AreaSparklineConfig::from_module_colors(eval.resolved);
     sparkline_config.stroke = eval.stroke;
+    let clock_bar = sparkline
+        .is_empty()
+        .then(|| build_drm_clock_bar(drm, &eval))
+        .flatten();
 
     let memory_bar = build_drm_memory_bar(drm, ctx.config.units.size_standard, &eval);
     let footer_row = if let Some(other) = companion_drm {
@@ -588,6 +602,7 @@ fn build_sole_drm_model(
         hero_secondary_color: eval.resolved.secondary_text,
         sparkline,
         sparkline_config,
+        clock_bar,
         memory_bar,
         footer_row,
         primary_text_color: eval.resolved.primary_text,
@@ -654,6 +669,7 @@ fn build_dormant_drm_model(
         hero_secondary_color: resolved.secondary_text,
         sparkline: SparklineSeries::empty(),
         sparkline_config,
+        clock_bar: None,
         memory_bar: None,
         footer_row: Some(FooterRowModel {
             left: fl!("overview-gpu-runtime-pm"),
@@ -678,6 +694,20 @@ fn build_no_gpu_model(ctx: &OverviewContext<'_>) -> GpuCardModel {
     let resolved = ctx.module_colors(ModuleId::Gpu, None);
     let mut sparkline_config = AreaSparklineConfig::from_module_colors(resolved);
     sparkline_config.stroke = resolved.secondary_text;
+    let virtual_driver = find_virtual_drm_driver(ctx.snapshot);
+    let (subtitle_left, hero_value, footer_right) = if let Some(drv) = virtual_driver {
+        (
+            fl!("overview-gpu-software-display"),
+            fl!("overview-gpu-software-display"),
+            drv.to_owned(),
+        )
+    } else {
+        (
+            fl!("overview-gpu-no-supported"),
+            fl!("overview-gpu-none-detected"),
+            fl!("overview-gpu-unavailable"),
+        )
+    };
 
     GpuCardModel {
         mode: GpuCardMode::NoGpu,
@@ -687,18 +717,19 @@ fn build_no_gpu_model(ctx: &OverviewContext<'_>) -> GpuCardModel {
             label: fl!("common-none"),
             color: resolved.secondary_text,
         }),
-        subtitle_left: fl!("overview-gpu-no-supported"),
+        subtitle_left,
         subtitle_right: None,
-        hero_value: fl!("overview-gpu-none-detected"),
+        hero_value,
         hero_color: resolved.secondary_text,
         hero_secondary: None,
         hero_secondary_color: resolved.secondary_text,
         sparkline: SparklineSeries::empty(),
         sparkline_config,
+        clock_bar: None,
         memory_bar: None,
         footer_row: Some(FooterRowModel {
             left: String::from("NVML / DRM"),
-            right: fl!("overview-gpu-unavailable"),
+            right: footer_right,
         }),
         primary_text_color: resolved.primary_text,
         secondary_text_color: resolved.secondary_text,

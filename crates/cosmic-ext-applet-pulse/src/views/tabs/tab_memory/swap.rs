@@ -359,7 +359,7 @@ fn classify_swap_card_header(
             Some(fl!("tab-memory-swap-empty-none")),
         ),
         (false, true) => (
-            fl!("tab-memory-section-disk-swap"),
+            fl!("overview-memory-swap"),
             fl!("tab-memory-swap-zram-only"),
             palette.cache_arc,
             Some(fl!("tab-memory-swap-empty-disk")),
