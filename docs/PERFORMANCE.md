@@ -3,6 +3,20 @@
 
 # Pulse (`cosmic-ext-applet-pulse`) — Performance & Release Hardening Audit
 
+<p align="center">
+  <strong>English</strong> |
+  <a href="i18n/de/PERFORMANCE.md">Deutsch</a> |
+  <a href="i18n/es/PERFORMANCE.md">Español</a> |
+  <a href="i18n/fr/PERFORMANCE.md">Français</a> |
+  <a href="i18n/it/PERFORMANCE.md">Italiano</a> |
+  <a href="i18n/ja/PERFORMANCE.md">日本語</a> |
+  <a href="i18n/ko/PERFORMANCE.md">한국어</a> |
+  <a href="i18n/pl/PERFORMANCE.md">Polski</a> |
+  <a href="i18n/pt-BR/PERFORMANCE.md">Português (Brasil)</a> |
+  <a href="i18n/ru/PERFORMANCE.md">Русский</a> |
+  <a href="i18n/zh-Hans/PERFORMANCE.md">简体中文</a>
+</p>
+
 This document records the live Pop!_OS COSMIC 26.04 production performance, syscall, memory/thread leak, and resilience audit for **Pulse v0.1.0** (`cosmic-ext-applet-pulse`). Every figure below is empirically measured on real hardware inside `cosmic-panel`; nothing is estimated or extrapolated.
 
 ---
@@ -38,7 +52,7 @@ Built with workspace `[profile.release]`: `opt-level = 3`, `lto = "fat"`, `codeg
 | **Native `.deb` (`cargo-deb`)** | — | **`6,370,004` B (`6.07 MiB`)**, `Depends: libc6, libxkbcommon0` | Verified (`dpkg-deb -I/-c`) |
 | **Dynamic shared libraries (`ldd`)** | `libxkbcommon.so.0`, `libgcc_s.so.1`, `libm.so.6`, `libc.so.6` | **`libxkbcommon.so.0`, `libgcc_s.so.1`, `libm.so.6`, `libc.so.6`** (**zero** `libvulkan`, **zero** `libEGL`/`libGL`, **zero** hard-linked `libnvidia-ml`) | Zero new deps |
 
-> **Binary footprint note:** Despite adding the full panel Space Budget engine (`pulse-config::budget`), Top-Bar Space Budget Studio UI (`Hidden — no space` badges, live budget meter, preset width cards), quantized selective `TabChartCaches` invalidation, instant `PackageOnly` per-core FD release (`86c0533`), and 8 new Fluent keys, shared style primitives (`widgets/primitives.rs`), unified `ChartProgram` dispatch, and `.sort_unstable_by` held net release growth to **`+36.9 KiB` (`+0.18%`)**. Full live idle/`strace`/20×/open-popover measurements below were recorded on `5e87307`, and the instant `114 → 83` post-close FD drop was spot-checked across 5 live cycles directly on `86c0533`. For the subsequent 11-locale Wave-1 internationalization footprint (`22,297,312` B / `21.26 MiB` binary, `6,489,756` B / `6.19 MiB` `.deb`) and live `de_DE.UTF-8` closed-idle audit, see [Section 9](#9-11-locale-internationalization-footprint--live-non-english-idle-audit).
+> **Binary footprint note:** Despite adding the full panel Space Budget engine (`pulse-config::budget`), Top-Bar Space Budget Studio UI (`Hidden — no space` badges, live budget meter, preset width cards), quantized selective `TabChartCaches` invalidation, instant `PackageOnly` per-core FD release (`86c0533`), and 8 new Fluent keys, shared style primitives (`widgets/primitives.rs`), unified `ChartProgram` dispatch, and `.sort_unstable_by` held net release growth to **`+36.9 KiB` (`+0.18%`)**. Full live idle/`strace`/20×/open-popover measurements below were recorded on `5e87307`, and the instant `114 → 83` post-close FD drop was spot-checked across 5 live cycles directly on `86c0533`. For the subsequent 11-locale Wave-1 internationalization and post-`DeviceCapabilities` release footprint (`22,417,632` B / `21.38 MiB` binary, `6,537,296` B / `6.23 MiB` `.deb`, `14,289` validated keys / `1,299` per locale) and live `de_DE.UTF-8` closed-idle audit, see [Section 9](#9-11-locale-internationalization--devicecapabilities-release-footprint).
 
 ---
 
@@ -264,20 +278,26 @@ Measured live on `PID 3886162` (`440 px` logical width = `880 px` physical @ 200
 
 ---
 
-## 9. 11-Locale Internationalization Footprint & Live Non-English Idle Audit
+## 9. 11-Locale Internationalization & `DeviceCapabilities` Release Footprint
 
-Following the 1-locale baseline (`86c0533`), Pulse added 10 complete Wave-1 LTR Fluent catalogs (`de`, `es`, `fr`, `pt-BR`, `ru`, `zh-Hans`, `pl`, `it`, `ja`, `ko`; `14,036` total embedded keys across 11 locales), localized `.desktop` metadata, and live 440 px visual-audit refinements (`cf39170`, `176def4`) with **zero `Cargo.lock` dependency changes** (`git diff e4b8498 -- Cargo.lock` empty; Flatpak `cargo-sources.json` unchanged).
+Following the 1-locale baseline (`86c0533`), Pulse landed two final v0.1.0 milestones with **zero `Cargo.lock` dependency changes** (Flatpak `cargo-sources.json` unchanged):
 
-### 11-Locale Release Binary & `.deb` Delta
+1. **Wave-1 11-Locale Localization (`cf39170` / `176def4`):** Added 10 complete LTR Fluent catalogs (`de`, `es`, `fr`, `pt-BR`, `ru`, `zh-Hans`, `pl`, `it`, `ja`, `ko`; historical milestone of `14,036` total embedded keys / `1,276` per locale), localized `.desktop` metadata, and live 440 px visual-audit refinements.
+2. **Cross-Device `DeviceCapabilities` Hardening & 11-Locale AppStream Metainfo (`5505ec6`..`1e0aec7`):** Added zero-syscall `DeviceCapabilities` modeling, visibility-aware top-bar budgeting (`fit_top_bar_to_budget_with_visibility`), Zswap/dual-battery/DRM/ARM64 collector hardening, `Sensors` tab rename, `Power Saver` & `Software Display` adaptive states, 11-locale `metainfo.xml`, and `+23` net Fluent keys per locale (**`14,289` total validated keys; `1,299` per locale**).
 
-| Metric | 1-Locale Baseline (`86c0533`) | 11-Locale Release | Delta |
-| :--- | :---: | :---: | :---: |
-| **Stripped Binary (`target/release/cosmic-ext-applet-pulse`)** | `21,491,552` B (`20.50 MiB`) | **`22,297,312` B (`21.26 MiB`)** | **`+805,760` B (`+786.88 KiB`, `+3.75%`)** |
-| **ELF `text` (`size`, incl. `.rodata`)** | `20,931,097` B | **`21,735,449` B** | `+804,352` B (`+3.84%`) |
-| **ELF `readelf -S` `.text` / `.rodata`** | — | **`.text = 15,948,121` B (`0xf35959`) / `.rodata = 3,843,532` B (`0x3aa5cc`)** | Embedded FTL catalogs live in `.rodata` |
-| **ELF `data` / `bss` (`size`)** | `556,472` B / `11,476` B | **`557,800` B / `8,596` B** | `+1,328` B / `-2,880` B |
-| **Native `.deb` (`cosmic-ext-applet-pulse_0.1.0-1_amd64.deb`)** | `6,370,004` B (`6.07 MiB`) | **`6,489,756` B (`6.19 MiB`)** | **`+119,752` B (`+116.95 KiB`, `+1.88%`)** |
-| **Dynamic shared libraries (`ldd`)** | `libxkbcommon.so.0`, `libgcc_s.so.1`, `libm.so.6`, `libc.so.6` | **Identical** (`0` new deps) | Zero new deps |
+### Release Binary & `.deb` Footprint Progression
+
+| Metric | 1-Locale Baseline (`86c0533`) | Wave-1 11-Locale (`1,276` keys/locale) | Final v0.1.0 (`1,299` keys/locale, `1e0aec7`) | Delta vs. 1-Locale Baseline |
+| :--- | :---: | :---: | :---: | :---: |
+| **Stripped Binary (`target/release/cosmic-ext-applet-pulse`)** | `21,491,552` B (`20.50 MiB`) | `22,297,312` B (`21.26 MiB`) | **`22,417,632` B (`21.38 MiB`)** | **`+926,080` B (`+904.38 KiB`, `+4.31%`)** |
+| **ELF `text` (`size`, incl. `.rodata`)** | `20,931,097` B | `21,735,449` B | **`21,855,313` B** | `+924,216` B (`+4.42%`) |
+| **ELF `readelf -SW` `.text` / `.rodata`** | — | `.text = 15,948,121` B / `.rodata = 3,843,532` B | **`.text = 16,048,841` B (`0xf4e2c9`) / `.rodata = 3,856,540` B (`0x3ad89c`)** | Embedded FTL catalogs live in `.rodata` |
+| **ELF `data` / `bss` (`size`)** | `556,472` B / `11,476` B | `557,800` B / `8,596` B | **`558,216` B / `11,188` B** | `+1,744` B / `-288` B |
+| **Binary SHA-256** | `2a90f97f...b7a6ecc3` | — | `cdcfe9491770194c32a13a5fd18f5b7779144844e8f7592f33057faafae1439a` | Verified (`just build-release`) |
+| **Native `.deb` (`cosmic-ext-applet-pulse_0.1.0-1_amd64.deb`)** | `6,370,004` B (`6.07 MiB`) | `6,489,756` B (`6.19 MiB`) | **`6,537,296` B (`6.23 MiB`)** | **`+167,292` B (`+163.37 KiB`, `+2.63%`)** |
+| **Dynamic shared libraries (`ldd`)** | `libxkbcommon.so.0`, `libgcc_s.so.1`, `libm.so.6`, `libc.so.6` | Identical | **Identical (`Depends: libc6 (>= 2.43), libxkbcommon0 (>= 0.5.0)`)** | Zero new deps |
+
+> **Post-`DeviceCapabilities` incremental cost:** Compared against the Wave-1 11-locale build (`22,297,312` B binary / `6,489,756` B `.deb`), the cross-device `DeviceCapabilities` engine, hardened collectors, adaptive UI states, `+253` Fluent keys across 11 locales (`14,036 → 14,289`), and 11-locale AppStream `metainfo.xml` added just **`+120,320` B (`+117.50 KiB`, `+0.54%`)** to the stripped release binary and **`+47,540` B (`+46.43 KiB`, `+0.73%`)** to the compressed `.deb` package.
 
 ### Live Non-English Closed-Idle Spot-Check (`de_DE.UTF-8`, Cold Start, 25 s Strictly Closed)
 
