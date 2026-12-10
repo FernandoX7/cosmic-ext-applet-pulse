@@ -4,7 +4,6 @@
 ### Application & Shared
 app-name = Pulse
 
-common-na = N/A
 common-unknown = Unknown
 common-none = None
 common-enabled = Enabled
@@ -12,8 +11,6 @@ common-disabled = Disabled
 common-active = Active
 common-paused = Paused
 common-pause = Pause
-common-resume = Resume
-common-close = Close
 common-reset = Reset
 common-apply = Apply
 common-cancel = Cancel

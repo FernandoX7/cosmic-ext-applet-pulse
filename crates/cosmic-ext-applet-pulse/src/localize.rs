@@ -63,7 +63,6 @@ pub fn localize() {
 }
 
 /// Localized display label for a WCAG [`ContrastRating`].
-#[allow(dead_code)]
 pub fn contrast_rating_label(rating: ContrastRating) -> String {
     match rating {
         ContrastRating::AAA => fl!("contrast-aaa"),
@@ -74,7 +73,6 @@ pub fn contrast_rating_label(rating: ContrastRating) -> String {
 }
 
 /// Localized display name for a curated [`PaletteId`].
-#[allow(dead_code)]
 pub fn palette_display_name(palette: PaletteId) -> String {
     match palette {
         PaletteId::SystemNative => fl!("palette-system-native"),
@@ -94,7 +92,6 @@ pub fn palette_display_name(palette: PaletteId) -> String {
 }
 
 /// Localized category display name for a [`TopBarItem`].
-#[allow(dead_code)]
 pub fn top_bar_item_display_name(item: &TopBarItem) -> String {
     match item {
         TopBarItem::Cpu(_) => fl!("item-category-cpu"),
@@ -109,7 +106,6 @@ pub fn top_bar_item_display_name(item: &TopBarItem) -> String {
 }
 
 /// Localized display name for a top-bar [`LayoutPreset`].
-#[allow(dead_code)]
 pub fn layout_preset_display_name(preset: LayoutPreset) -> String {
     match preset {
         LayoutPreset::Minimalist => fl!("preset-minimalist"),
@@ -124,38 +120,84 @@ pub fn layout_preset_display_name(preset: LayoutPreset) -> String {
 mod tests {
     use std::collections::BTreeSet;
 
+    use pulse_config::{
+        BatteryPillConfig, CpuPillConfig, FanSensorPillConfig, GpuPillConfig, MemoryPillConfig,
+        NetworkPillConfig, SeparatorStyle, StoragePillConfig,
+    };
+
     use super::*;
 
+    fn assert_clean_rendered_message(key: &str, value: &str) {
+        assert_ne!(value, "", "message `{key}` rendered empty");
+        assert!(
+            !value.contains("No localization for id"),
+            "message `{key}` hit missing-localization fallback: {value:?}"
+        );
+        assert!(
+            !value.contains('\u{2068}') && !value.contains('\u{2069}'),
+            "message `{key}` contains unexpected bidi isolation marks: {value:?}"
+        );
+    }
+
     #[test]
-    fn english_ftl_asset_is_embedded_and_parses_cleanly() {
+    fn english_ftl_asset_is_embedded_and_parses_with_zero_errors() {
         let asset = Localizations::get("en/cosmic_ext_applet_pulse.ftl")
             .expect("en/cosmic_ext_applet_pulse.ftl must be embedded");
         let raw = std::str::from_utf8(asset.data.as_ref()).expect("FTL file must be valid UTF-8");
 
         let mut declared_keys = BTreeSet::new();
+        let mut zero_arg_keys = Vec::new();
+        let mut current_key: Option<String> = None;
+        let mut current_has_placeable = false;
+
+        let flush_key =
+            |key: &mut Option<String>, has_placeable: &mut bool, zero_args: &mut Vec<String>| {
+                if let Some(k) = key.take()
+                    && !*has_placeable
+                {
+                    zero_args.push(k);
+                }
+                *has_placeable = false;
+            };
+
         for line in raw.lines() {
             let trimmed = line.trim_start();
-            if trimmed.is_empty()
-                || trimmed.starts_with('#')
-                || line.starts_with(' ')
-                || line.starts_with('\t')
-            {
+            if trimmed.is_empty() || trimmed.starts_with('#') {
                 continue;
             }
-            if let Some((key, _)) = line.split_once('=') {
+            if line.starts_with(' ') || line.starts_with('\t') {
+                if line.contains("{ $") || line.contains("{$") {
+                    current_has_placeable = true;
+                }
+                continue;
+            }
+            if let Some((key, rhs)) = line.split_once('=') {
                 let key = key.trim();
                 if !key.is_empty() && !key.starts_with('-') && !key.starts_with('.') {
+                    flush_key(
+                        &mut current_key,
+                        &mut current_has_placeable,
+                        &mut zero_arg_keys,
+                    );
                     assert!(
                         declared_keys.insert(key.to_owned()),
                         "duplicate Fluent message key `{key}` in cosmic_ext_applet_pulse.ftl"
                     );
+                    current_key = Some(key.to_owned());
+                    current_has_placeable = rhs.contains("{ $") || rhs.contains("{$");
                 }
             }
         }
+        flush_key(
+            &mut current_key,
+            &mut current_has_placeable,
+            &mut zero_arg_keys,
+        );
 
         assert!(
-            !declared_keys.is_empty(),
-            "English FTL catalog must define message keys"
+            declared_keys.len() >= 1_000,
+            "expected comprehensive English FTL catalog, found {} keys",
+            declared_keys.len()
         );
 
         let fallback = LANGUAGE_LOADER.fallback_language();
@@ -167,24 +209,179 @@ mod tests {
             parsed_keys, declared_keys,
             "every declared FTL key must parse cleanly without syntax errors"
         );
+
+        // Verify every zero-argument message formats cleanly with zero Fluent runtime errors.
+        assert!(
+            !zero_arg_keys.is_empty(),
+            "catalog must contain zero-argument messages"
+        );
+        for key in &zero_arg_keys {
+            let rendered = LANGUAGE_LOADER
+                .with_fluent_message_and_bundle(key, |msg, bundle| {
+                    let pattern = msg.value().expect("zero-arg message must have a value");
+                    let mut errors = Vec::new();
+                    let out = bundle.format_pattern(pattern, None, &mut errors);
+                    assert!(
+                        errors.is_empty(),
+                        "Fluent formatting errors for `{key}`: {errors:?}"
+                    );
+                    out.into_owned()
+                })
+                .unwrap_or_else(|| panic!("missing parsed Fluent message `{key}`"));
+            assert_clean_rendered_message(key, &rendered);
+        }
     }
 
     #[test]
-    fn core_messages_and_enum_helpers_render_without_missing_placeholders() {
-        let app_name = fl!("app-name");
-        assert_eq!(app_name, "Pulse");
-        assert!(!app_name.contains("No localization for id"));
+    #[allow(clippy::too_many_lines)]
+    fn parameterized_messages_across_all_views_render_without_fallback_placeholders() {
+        let cases = [
+            ("app-name", fl!("app-name"), "Pulse"),
+            (
+                "header-tab-desc-selected",
+                fl!("header-tab-desc-selected", label = "CPU"),
+                "CPU tab, selected",
+            ),
+            (
+                "panel-a11y-telemetry",
+                fl!("panel-a11y-telemetry", prefix = "GPU"),
+                "GPU telemetry",
+            ),
+            (
+                "applet-copied-hex",
+                fl!("applet-copied-hex", hex = "#00C8B4"),
+                "Copied #00C8B4 to clipboard",
+            ),
+            (
+                "alerts-cpu-usage-warn-body",
+                fl!("alerts-cpu-usage-warn-body", usage = "88", threshold = "85"),
+                "CPU utilization reached 88% (warning ≥ 85%)",
+            ),
+            (
+                "alerts-disk-usage-critical-body",
+                fl!(
+                    "alerts-disk-usage-critical-body",
+                    mount = "/home",
+                    usage = "96",
+                    threshold = "95",
+                ),
+                "Filesystem /home is 96% full (critical ≥ 95%)",
+            ),
+            (
+                "overview-cpu-cores-online-compact",
+                fl!("overview-cpu-cores-online-compact", online = 24, total = 24),
+                "24/24c",
+            ),
+            (
+                "overview-gpu-drm-title-driver",
+                fl!(
+                    "overview-gpu-drm-title-driver",
+                    vendor = "Intel",
+                    driver = "xe"
+                ),
+                "Intel GPU · xe",
+            ),
+            (
+                "tab-cpu-cores-online",
+                fl!("tab-cpu-cores-online", online = 16, total = 16),
+                "16/16 online",
+            ),
+            (
+                "tab-gpu-pill-with-state",
+                fl!(
+                    "tab-gpu-pill-with-state",
+                    name = "RTX 5090",
+                    state = "D3cold"
+                ),
+                "RTX 5090 · D3cold",
+            ),
+            (
+                "tab-memory-slab-with-recl",
+                fl!(
+                    "tab-memory-slab-with-recl",
+                    total = "1.2 GiB",
+                    recl = "900 MiB"
+                ),
+                "1.2 GiB (900 MiB recl.)",
+            ),
+            (
+                "tab-net-empty-filtered-both",
+                fl!(
+                    "tab-net-empty-filtered-both",
+                    virtual_count = 3,
+                    vpn_count = 1,
+                ),
+                "3 virtual and 1 VPN interfaces are hidden. Use the filter buttons above to display them.",
+            ),
+            (
+                "tab-power-battery-numbered",
+                fl!("tab-power-battery-numbered", index = 1),
+                "Battery 1",
+            ),
+            (
+                "tab-sensors-empty-all-hidden-subtitle (one)",
+                fl!("tab-sensors-empty-all-hidden-subtitle", count = 1),
+                "The 1 detected hwmon sensor is currently hidden in your configuration.",
+            ),
+            (
+                "tab-sensors-empty-all-hidden-subtitle (other)",
+                fl!("tab-sensors-empty-all-hidden-subtitle", count = 5),
+                "All 5 detected hwmon sensors are currently hidden in your configuration.",
+            ),
+            (
+                "tab-storage-smart-warning",
+                fl!("tab-storage-smart-warning", details = "wear 92%"),
+                "Warning: wear 92%",
+            ),
+            (
+                "settings-tab-selected-desc",
+                fl!("settings-tab-selected-desc", section = "Colors"),
+                "Colors settings section, selected",
+            ),
+            (
+                "color-studio-target-global",
+                fl!("color-studio-target-global", element = "Accent"),
+                "Global · Accent",
+            ),
+        ];
+
+        for (key, rendered, expected) in cases {
+            assert_clean_rendered_message(key, &rendered);
+            assert!(
+                !rendered.contains('{') && !rendered.contains('}'),
+                "message `{key}` leaked unresolved placeholder braces: {rendered:?}"
+            );
+            assert_eq!(rendered, expected, "unexpected rendering for `{key}`");
+        }
+    }
+
+    #[test]
+    fn enum_display_helpers_and_localizer_select_english_cleanly() {
+        // Test desktop language selection against an isolated loader instance so parallel
+        // test threads never observe an intermediate `use_isolating = true` swap on the global static.
+        let isolated_loader: FluentLanguageLoader = fluent_language_loader!();
+        let isolated_localizer = DefaultLocalizer::new(&isolated_loader, &Localizations);
+        let selected = isolated_localizer
+            .select(&[isolated_loader.fallback_language().clone()])
+            .expect("English fallback language must select cleanly");
+        assert!(
+            !selected.is_empty(),
+            "localizer must load at least the fallback English bundle"
+        );
+        isolated_loader.set_use_isolating(false);
+        assert_eq!(isolated_loader.get("app-name"), "Pulse");
+
+        // Also ensure `localizer()` factory constructs cleanly without mutating global state.
+        let _factory_localizer = localizer();
 
         for palette in PaletteId::ALL {
             let label = palette_display_name(palette);
-            assert_ne!(label, "");
-            assert!(!label.contains("No localization for id"));
+            assert_clean_rendered_message("palette", &label);
         }
 
         for preset in LayoutPreset::ALL {
             let label = layout_preset_display_name(preset);
-            assert_ne!(label, "");
-            assert!(!label.contains("No localization for id"));
+            assert_clean_rendered_message("preset", &label);
         }
 
         for rating in [
@@ -194,8 +391,22 @@ mod tests {
             ContrastRating::Low,
         ] {
             let label = contrast_rating_label(rating);
-            assert_ne!(label, "");
-            assert!(!label.contains("No localization for id"));
+            assert_clean_rendered_message("contrast", &label);
+        }
+
+        let all_items = [
+            TopBarItem::Cpu(CpuPillConfig::default()),
+            TopBarItem::Gpu(GpuPillConfig::default()),
+            TopBarItem::Memory(MemoryPillConfig::default()),
+            TopBarItem::FanSensor(FanSensorPillConfig::default()),
+            TopBarItem::Storage(StoragePillConfig::default()),
+            TopBarItem::Network(NetworkPillConfig::default()),
+            TopBarItem::Battery(BatteryPillConfig::default()),
+            TopBarItem::Separator(SeparatorStyle::Gap),
+        ];
+        for item in &all_items {
+            let label = top_bar_item_display_name(item);
+            assert_clean_rendered_message("top-bar-item", &label);
         }
     }
 }
