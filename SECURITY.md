@@ -1,5 +1,19 @@
 # Security Policy
 
+<p align="center">
+  <strong>English</strong> |
+  <a href="docs/i18n/de/SECURITY.md">Deutsch</a> |
+  <a href="docs/i18n/es/SECURITY.md">Español</a> |
+  <a href="docs/i18n/fr/SECURITY.md">Français</a> |
+  <a href="docs/i18n/it/SECURITY.md">Italiano</a> |
+  <a href="docs/i18n/ja/SECURITY.md">日本語</a> |
+  <a href="docs/i18n/ko/SECURITY.md">한국어</a> |
+  <a href="docs/i18n/pl/SECURITY.md">Polski</a> |
+  <a href="docs/i18n/pt-BR/SECURITY.md">Português (Brasil)</a> |
+  <a href="docs/i18n/ru/SECURITY.md">Русский</a> |
+  <a href="docs/i18n/zh-Hans/SECURITY.md">简体中文</a>
+</p>
+
 ## Supported Versions
 
 | Version | Supported |
@@ -31,11 +45,29 @@ Pulse is designed from the ground up as a **least-privilege, strictly read-only*
 4. **Least-Privilege Desktop Entry (Zero `X-HostWaylandDisplay`):**
    - `data/io.github.fernandox7.CosmicExtAppletPulse.desktop` omits `X-HostWaylandDisplay` completely, preventing privileged Wayland compositor display escape.
 
-5. **Minimal Flatpak Sandbox Permissions:**
-   - The Flatpak manifest (`packaging/flatpak/io.github.fernandox7.CosmicExtAppletPulse.json`) requests only `--share=ipc`, `--share=network`, `--socket=wayland`, and `--device=dri` — **never** `--device=all` and **never** `--filesystem=/sys/*` or `--filesystem=host`.
-   - COSMIC configuration access is strictly scoped: `--filesystem=xdg-config/cosmic:ro` for reading desktop theme/panel config and `--filesystem=xdg-config/cosmic/io.github.fernandox7.CosmicExtAppletPulse:create` for persisting Pulse's own settings.
-   - Desktop alert notifications use the zero-permission XDG Portal interface (`org.freedesktop.portal.Notification`) first (no `--talk-name=org.freedesktop.Notifications` hole in Flatpak), falling back to `org.freedesktop.Notifications` on native installs without a portal.
-   - Session D-Bus access is limited to `com.system76.CosmicSettingsDaemon`, `com.system76.CosmicSettingsDaemon.*`, and `org.freedesktop.Flatpak` (for user-clicked `flatpak-spawn --host` System Monitor launch). Read-only system D-Bus access is restricted to `org.freedesktop.UDisks2`, `com.system76.PowerDaemon`, `org.freedesktop.UPower.PowerProfiles`, `net.hadess.PowerProfiles`, and `org.freedesktop.NetworkManager` (zero unused `org.freedesktop.UPower`).
+5. **Minimal Flatpak Sandbox Permissions (CI-Enforced):**
+   - The Flatpak manifest (`packaging/flatpak/io.github.fernandox7.CosmicExtAppletPulse.json`) builds strictly offline (`CARGO_NET_OFFLINE=true`, `cargo --offline fetch/build --locked`), installs license notices into `/app/share/licenses/io.github.fernandox7.CosmicExtAppletPulse/`, and is audited on every commit by `scripts/check-flatpak-sources.py` (`just check-flatpak-sources`).
+   - Pulse explicitly forbids `--device=all`, `--filesystem=host`, `--filesystem=home`, `--filesystem=/sys/*`, `--socket=x11`, `--socket=fallback-x11`, `--talk-name=org.freedesktop.Notifications`, and unused `--system-talk-name=org.freedesktop.UPower`.
+   - Desktop alert notifications use the zero-permission XDG Portal interface (`org.freedesktop.portal.Notification`) first, falling back to `org.freedesktop.Notifications` only on native installs without a portal.
+
+   **Complete Flatpak `finish-args` Inventory (100% Parity with Manifest):**
+
+   | Flag | Scope | Strictly Read-Only Justification |
+   | :--- | :--- | :--- |
+   | `--share=ipc` | Sandbox IPC | Wayland shared-memory (`softbuffer` / SHM) surface transport with the compositor. |
+   | `--share=network` | Host Net Namespace | Required strictly for Linux host network namespace visibility so `/proc/net/dev` exposes host physical, virtual, and VPN NIC byte/packet counters (without it, bubblewrap isolates the process to a loopback-only namespace). **Pulse opens zero outbound sockets and performs zero network requests, analytics, or update checks.** |
+   | `--socket=wayland` | Display | Native COSMIC Wayland panel and Frosted-Glass popover rendering (zero X11 fallback). |
+   | `--device=dri` | GPU Node | Read-only DRM sysfs/GPU telemetry and Wayland buffer access (never `--device=all`). |
+   | `--filesystem=xdg-config/cosmic:ro` | COSMIC Config | Read-only tracking of COSMIC desktop light/dark/high-contrast theme, accent, and panel layout. |
+   | `--filesystem=xdg-config/cosmic/io.github.fernandox7.CosmicExtAppletPulse:create` | Pulse Config | Scoped persistence strictly for Pulse's own `cosmic-config` v1 RON settings. |
+   | `--talk-name=com.system76.CosmicSettingsDaemon` | Session D-Bus | Live COSMIC desktop settings and theme integration. |
+   | `--talk-name=com.system76.CosmicSettingsDaemon.*` | Session D-Bus | Live COSMIC settings daemon sub-services. |
+   | `--talk-name=org.freedesktop.Flatpak` | Session D-Bus | User-clicked `flatpak-spawn --host` launch of COSMIC System Monitor (`cosmic-monitor`). |
+   | `--system-talk-name=org.freedesktop.UDisks2` | System D-Bus | Read-only NVMe/ATA SMART health and drive capacity fallback (60 s TTL cache). |
+   | `--system-talk-name=com.system76.PowerDaemon` | System D-Bus | Read-only Pop!_OS active power profile, switchable graphics mode, and charge thresholds. |
+   | `--system-talk-name=org.freedesktop.UPower.PowerProfiles` | System D-Bus | Read-only standard power profile queries and `ActiveProfile` signal updates. |
+   | `--system-talk-name=net.hadess.PowerProfiles` | System D-Bus | Read-only fallback for systems running legacy `power-profiles-daemon`. |
+   | `--system-talk-name=org.freedesktop.NetworkManager` | System D-Bus | Read-only active Wi-Fi SSID, signal strength, and negotiated bitrate metadata. |
 
 6. **Untrusted Input Hardening:**
    - Imported RON/JSON theme bundles enforce a strict `64 KiB` size cap (`MAX_THEME_BUNDLE_BYTES`), explicit schema version validation, and pure safe parsing with zero code execution.
