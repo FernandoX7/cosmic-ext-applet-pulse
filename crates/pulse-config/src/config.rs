@@ -12,6 +12,7 @@ use cosmic_config::{Config, CosmicConfigEntry};
 use pulse_telemetry::{PollMask, SensorId};
 use serde::{Deserialize, Serialize};
 
+use crate::budget::TopBarFitPlan;
 use crate::palettes::ThemeConfig;
 use crate::top_bar::{MAX_DECIMAL_PLACES, PollPlan, TabId, TopBarConfig};
 
@@ -523,6 +524,41 @@ impl PulseConfig {
     /// Returns `effective_smart_cache_secs` as a [`Duration`].
     pub fn effective_smart_cache_duration(&self) -> Duration {
         Duration::from_secs(self.effective_smart_cache_secs())
+    }
+
+    /// Computes the minimal [`PollPlan`] (`PollMask` + `CoretempMode`) for only the
+    /// space-fitted visible items in `fit`, popover state, opt-in GPU `fdinfo`, and enabled
+    /// desktop alert rules.
+    pub fn required_poll_mask_for_fit(
+        &self,
+        fit: &TopBarFitPlan,
+        popover_open: bool,
+        active_tab: Option<TabId>,
+    ) -> PollPlan {
+        let mut plan = self
+            .top_bar
+            .required_poll_mask_for_fit(fit, popover_open, active_tab);
+
+        if self.enable_gpu_fdinfo && popover_open && matches!(active_tab, None | Some(TabId::Gpu)) {
+            plan.mask |= PollMask::GPU_DRM_FDINFO;
+        }
+
+        plan.mask |= self.alerts.notification_poll_mask();
+        plan
+    }
+
+    /// Computes the minimal [`PollPlan`] (`PollMask` + `CoretempMode`) for only the
+    /// space-fitted visible items in `fit`, popover state, opt-in GPU `fdinfo`, and enabled
+    /// desktop alert rules.
+    ///
+    /// Delegates to [`Self::required_poll_mask_for_fit`].
+    pub fn required_poll_plan_for_fit(
+        &self,
+        fit: &TopBarFitPlan,
+        popover_open: bool,
+        active_tab: Option<TabId>,
+    ) -> PollPlan {
+        self.required_poll_mask_for_fit(fit, popover_open, active_tab)
     }
 
     /// Computes the minimal [`PollPlan`] (`PollMask` + `CoretempMode`) needed for the active

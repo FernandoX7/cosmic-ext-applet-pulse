@@ -7,11 +7,17 @@
 //! This crate intentionally has zero GUI / `libcosmic` dependencies, depending
 //! strictly on `cosmic-config`, `serde`, `ron`, and `pulse-telemetry` mask/ID types.
 
+pub mod budget;
 pub mod color;
 pub mod config;
 mod json_codec;
 pub mod palettes;
 pub mod top_bar;
+
+pub use budget::{
+    DEFAULT_VERTICAL_CROSS_AXIS_PX, OUTER_CONTAINER_CHROME_PX, PILL_BORDER_ALLOWANCE_PX,
+    PanelOrientation, TopBarFitPlan, fit_top_bar_to_budget, fit_top_bar_to_budget_with_cross,
+};
 
 pub use color::{
     ColorResolver, ColorSpec, ContrastRating, HexColorError, MetricThresholdInput, PresetSwatch,

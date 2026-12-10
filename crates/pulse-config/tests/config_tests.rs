@@ -22,12 +22,14 @@ use pulse_config::{
     GpuSelector, HexColorError, LayoutPreset, MAX_ALERT_COOLDOWN_SECS, MAX_POLL_MS,
     MAX_RECENT_HEX_COLORS, MAX_SMART_CACHE_SECS, MAX_THEME_BUNDLE_BYTES, MIN_ALERT_COOLDOWN_SECS,
     MIN_POLL_MS, MIN_SMART_CACHE_SECS, MemoryDisplayMode, MemoryPillConfig, MetricThresholdInput,
-    ModuleColorOverride, ModuleId, NetUnit, NetworkPillConfig, PaletteId, PillContainerStyle,
-    PillVisual, PollMask, PresetSwatch, PulseConfig, Rgba8, SensorId, SeparatorStyle, SizeStandard,
+    ModuleColorOverride, ModuleId, NetUnit, NetworkPillConfig, OUTER_CONTAINER_CHROME_PX,
+    PILL_BORDER_ALLOWANCE_PX, PaletteId, PanelOrientation, PillContainerStyle, PillVisual,
+    PollMask, PresetSwatch, PulseConfig, Rgba8, SensorId, SeparatorStyle, SizeStandard,
     StoragePillConfig, THEME_BUNDLE_SCHEMA_VERSION, TabId, TempUnit, ThemeBundle, ThemeBundleError,
-    ThemeBundleFormat, ThemeConfig, ThemeContext, ThresholdMode, TopBarConfig, TopBarItem,
-    UnitsConfig, WCAG_AA, WCAG_AAA, WCAG_LARGE_AA, auto_adjust_contrast, contrast_rating,
-    contrast_ratio, estimate_slot_width_px, export_theme_bundle, import_theme_bundle,
+    ThemeBundleFormat, ThemeConfig, ThemeContext, ThresholdMode, TopBarConfig, TopBarFitPlan,
+    TopBarItem, UnitsConfig, WCAG_AA, WCAG_AAA, WCAG_LARGE_AA, auto_adjust_contrast,
+    contrast_rating, contrast_ratio, estimate_slot_width_px, export_theme_bundle,
+    fit_top_bar_to_budget, fit_top_bar_to_budget_with_cross, import_theme_bundle,
     import_theme_bundle_auto, relative_luminance,
 };
 use pulse_telemetry::SensorKind;
@@ -1126,6 +1128,7 @@ fn five_layout_presets_and_recent_hex_mru_behavior() {
         LayoutPreset::PerformancePro.items()
     );
 
+    let units = UnitsConfig::default();
     let mut preset_names = BTreeSet::new();
     for preset in LayoutPreset::ALL {
         assert!(preset_names.insert(preset.display_name()));
@@ -1133,6 +1136,17 @@ fn five_layout_presets_and_recent_hex_mru_behavior() {
         bar.apply_preset(preset);
         assert_ne!(bar.items.len(), 0);
         assert_eq!(bar.container_style, preset.container_style());
+        assert_eq!(bar.font_scale, preset.font_scale());
+
+        // Ergonomic wing-budget guarantee: all 5 curated presets fit comfortably inside a
+        // 520 px horizontal right-wing budget (1920 logical px 4K@200% with 7 sibling applets).
+        let fit = bar.fit_to_budget(&units, 520.0, PanelOrientation::Horizontal);
+        assert!(
+            fit.fits_completely(),
+            "preset {preset:?} requested {} px which exceeds ergonomic 520 px wing budget",
+            fit.requested_px
+        );
+        assert!(fit.used_px <= 520.0);
     }
 
     // MRU recent hex colors: deduplicated, capped at 8, newest at index 0.
@@ -2358,4 +2372,322 @@ fn estimate_bar_width_collapses_orphaned_separators_and_disabled_presets() {
             < 1e-6,
         "consecutive separators bridging enabled pills through disabled pills must collapse to one separator"
     );
+}
+
+// ============================================================================
+// 7. Layout Space-Budget Fitting Engine & Fit-Aware PollMask Pruning
+// ============================================================================
+
+#[test]
+fn fit_top_bar_horizontal_tight_widths_and_priority_shedding() {
+    let units = UnitsConfig::default();
+
+    for preset in [
+        LayoutPreset::PerformancePro,
+        LayoutPreset::PowerBar,
+        LayoutPreset::ThermalWatcher,
+    ] {
+        for style in [
+            PillContainerStyle::Unified,
+            PillContainerStyle::Individual,
+            PillContainerStyle::Borderless,
+        ] {
+            for font_scale in [FontScale::Compact, FontScale::Default, FontScale::Large] {
+                let mut bar = TopBarConfig::default();
+                bar.apply_preset(preset);
+                bar.container_style = style;
+                bar.font_scale = font_scale;
+
+                let enabled_pills: Vec<usize> = bar
+                    .items
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, item)| {
+                        (!matches!(item, TopBarItem::Separator(_)) && item.is_enabled())
+                            .then_some(i)
+                    })
+                    .collect();
+
+                // Generous budget fits every enabled pill cleanly.
+                let full =
+                    fit_top_bar_to_budget(&bar, &units, 1200.0, PanelOrientation::Horizontal);
+                assert!(full.fits_completely());
+                assert!(!full.uses_icon_fallback);
+                assert_eq!(full.shed_count(), 0);
+                assert!((full.used_px - full.requested_px).abs() < 1e-6);
+                assert!(full.used_px > PILL_BORDER_ALLOWANCE_PX + OUTER_CONTAINER_CHROME_PX);
+
+                // Sweep across tight and moderate budgets: used_px MUST never exceed budget_px,
+                // and visible pills MUST always be a strict priority prefix of enabled pills.
+                for budget in [0.0, 20.0, 80.0, 140.0, 220.0, 320.0, 440.0, 540.0] {
+                    let plan =
+                        fit_top_bar_to_budget(&bar, &units, budget, PanelOrientation::Horizontal);
+                    assert_eq!(plan.orientation, PanelOrientation::Horizontal);
+                    assert!(
+                        plan.used_px <= plan.budget_px + 1e-6,
+                        "used {}px > budget {}px ({preset:?}, {style:?}, {font_scale:?})",
+                        plan.used_px,
+                        plan.budget_px
+                    );
+                    assert!((plan.requested_px - full.requested_px).abs() < 1e-6);
+
+                    let visible_pills: Vec<usize> = plan
+                        .visible_indices
+                        .iter()
+                        .copied()
+                        .filter(|&i| !matches!(bar.items[i], TopBarItem::Separator(_)))
+                        .collect();
+                    let mut combined = visible_pills.clone();
+                    combined.extend_from_slice(&plan.shed_for_space_indices);
+                    assert_eq!(
+                        combined, enabled_pills,
+                        "visible pills + shed pills must preserve exact enabled priority order"
+                    );
+                    for &idx in &plan.visible_indices {
+                        assert!(plan.is_visible(idx));
+                        assert!(!plan.is_shed(idx));
+                    }
+                    for &idx in &plan.shed_for_space_indices {
+                        assert!(plan.is_shed(idx));
+                        assert!(!plan.is_visible(idx));
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn fit_top_bar_vertical_panel_height_limits_and_cross_axis() {
+    let units = UnitsConfig::default();
+    let mut bar = TopBarConfig::default();
+    bar.apply_preset(LayoutPreset::PowerBar);
+
+    for cross_w in [24.0_f32, 32.0, 40.0, 56.0] {
+        let full = fit_top_bar_to_budget_with_cross(
+            &bar,
+            &units,
+            1200.0,
+            PanelOrientation::Vertical,
+            cross_w,
+        );
+        assert!(full.fits_completely());
+        assert_eq!(full.orientation, PanelOrientation::Vertical);
+        assert!(full.requested_px > 180.0);
+
+        // Tight vertical height (e.g. 200 px) sheds bottom pills and never exceeds budget.
+        let tight = fit_top_bar_to_budget_with_cross(
+            &bar,
+            &units,
+            200.0,
+            PanelOrientation::Vertical,
+            cross_w,
+        );
+        assert_eq!(tight.orientation, PanelOrientation::Vertical);
+        assert!(tight.used_px <= 200.0);
+        assert!(tight.shed_count() > 0);
+        assert!(!tight.fits_completely());
+        assert!(!tight.uses_icon_fallback);
+        assert_ne!(tight.visible_indices, [] as [usize; 0]);
+
+        // Ultra-tight height (< single pill height) activates compact clickable icon fallback.
+        let tiny = fit_top_bar_to_budget_with_cross(
+            &bar,
+            &units,
+            20.0,
+            PanelOrientation::Vertical,
+            cross_w,
+        );
+        assert!(tiny.uses_icon_fallback);
+        assert_eq!(tiny.visible_indices, [] as [usize; 0]);
+        assert_eq!(tiny.shed_count(), 6);
+        assert!((tiny.used_px - 0.0).abs() < 1e-6);
+    }
+
+    // Non-finite or non-positive cross_axis_px falls back safely without panicking.
+    let safe_nan =
+        fit_top_bar_to_budget_with_cross(&bar, &units, 240.0, PanelOrientation::Vertical, f32::NAN);
+    assert!(safe_nan.used_px.is_finite() && safe_nan.used_px <= 240.0);
+}
+
+#[test]
+fn fit_top_bar_prunes_orphaned_separators_excludes_disabled_and_handles_degenerate_budgets() {
+    let units = UnitsConfig::default();
+    let bar = TopBarConfig {
+        items: vec![
+            TopBarItem::Separator(SeparatorStyle::Pipe), // 0: leading -> prune
+            TopBarItem::Gpu(GpuPillConfig {
+                enabled: false, // 1: disabled -> never visible or shed
+                ..GpuPillConfig::default()
+            }),
+            TopBarItem::Separator(SeparatorStyle::Dot), // 2: still leading -> prune
+            TopBarItem::Cpu(CpuPillConfig::default()),  // 3: enabled pill #1
+            TopBarItem::Separator(SeparatorStyle::Pipe), // 4: bridging sep
+            TopBarItem::Separator(SeparatorStyle::Gap), // 5: duplicate sep -> prune
+            TopBarItem::Battery(BatteryPillConfig {
+                enabled: false, // 6: disabled -> never visible or shed
+                ..BatteryPillConfig::default()
+            }),
+            TopBarItem::Separator(SeparatorStyle::Dot), // 7: duplicate sep -> prune
+            TopBarItem::Memory(MemoryPillConfig::default()), // 8: enabled pill #2
+            TopBarItem::Separator(SeparatorStyle::Pipe), // 9: trailing -> prune
+        ],
+        container_style: PillContainerStyle::Individual,
+        ..TopBarConfig::default()
+    };
+
+    // 1. Full budget: only [3, 4, 8] visible; disabled pills [1, 6] never shed or visible.
+    let full = bar.fit_to_budget(&units, 800.0, PanelOrientation::Horizontal);
+    assert_eq!(full.visible_indices, vec![3, 4, 8]);
+    assert_eq!(full.shed_for_space_indices, Vec::<usize>::new());
+    assert!(full.fits_completely());
+    assert!(!full.is_shed(1) && !full.is_shed(6));
+
+    // 2. Tight budget fitting pill #1 (3) but NOT pill #2 (8): bridging sep (4) MUST be pruned!
+    let cpu_only_budget = full.requested_px - 20.0;
+    let one_pill = bar.fit_to_budget(&units, cpu_only_budget, PanelOrientation::Horizontal);
+    assert_eq!(one_pill.visible_indices, vec![3]);
+    assert_eq!(one_pill.shed_for_space_indices, vec![8]);
+    assert!(!one_pill.is_visible(4), "trailing separator must be pruned");
+    assert!(
+        !one_pill.is_shed(4),
+        "separators must never appear in shed_for_space_indices"
+    );
+    assert!(
+        !one_pill.is_shed(1) && !one_pill.is_shed(6),
+        "disabled pills must never appear in shed_for_space_indices"
+    );
+    assert!(!one_pill.uses_icon_fallback);
+    assert!(!one_pill.fits_completely());
+
+    // 3. Guaranteed clickable floor + non-finite / <= 0.0 budgets:
+    for bad_budget in [
+        10.0_f32,
+        0.0,
+        -50.0,
+        f32::NAN,
+        f32::NEG_INFINITY,
+        f32::INFINITY,
+    ] {
+        let fallback = bar.fit_to_budget(&units, bad_budget, PanelOrientation::Horizontal);
+        assert!(fallback.budget_px.is_finite() && fallback.budget_px >= 0.0);
+        assert_eq!(fallback.visible_indices, [] as [usize; 0]);
+        assert_eq!(fallback.shed_for_space_indices, vec![3, 8]);
+        assert!((fallback.used_px - 0.0).abs() < 1e-6);
+        assert!(fallback.uses_icon_fallback);
+        assert!(!fallback.fits_completely());
+    }
+
+    // 4. Empty / all-disabled / separator-only bar returns empty fit plan with no fallback flag.
+    let sep_only = TopBarConfig {
+        items: vec![
+            TopBarItem::Separator(SeparatorStyle::Pipe),
+            TopBarItem::Cpu(CpuPillConfig {
+                enabled: false,
+                ..CpuPillConfig::default()
+            }),
+        ],
+        ..TopBarConfig::default()
+    };
+    let empty_fit = sep_only.fit_to_budget(&units, 300.0, PanelOrientation::Horizontal);
+    assert_eq!(
+        empty_fit,
+        TopBarFitPlan::empty(300.0, PanelOrientation::Horizontal)
+    );
+    assert!(empty_fit.fits_completely());
+    assert!(!empty_fit.uses_icon_fallback);
+    assert_eq!(
+        TopBarFitPlan::empty(f32::NAN, PanelOrientation::Vertical).budget_px,
+        0.0
+    );
+}
+
+#[test]
+fn required_poll_mask_for_fit_prunes_space_shed_gpu_hwmon_and_maxcore() {
+    let units = UnitsConfig::default();
+    let cfg = PulseConfig {
+        enable_gpu_fdinfo: true,
+        top_bar: TopBarConfig {
+            items: vec![
+                TopBarItem::Cpu(CpuPillConfig {
+                    temp_mode: CpuTempDisplay::Package,
+                    show_freq: false,
+                    ..CpuPillConfig::default()
+                }), // 0: stays visible
+                TopBarItem::Separator(SeparatorStyle::Pipe),
+                TopBarItem::Gpu(GpuPillConfig::default()), // 2: shed on tight budget
+                TopBarItem::Separator(SeparatorStyle::Pipe),
+                TopBarItem::FanSensor(FanSensorPillConfig::default()), // 4: shed on tight budget
+                TopBarItem::Separator(SeparatorStyle::Pipe),
+                TopBarItem::Cpu(CpuPillConfig {
+                    temp_mode: CpuTempDisplay::MaxCore,
+                    show_freq: true,
+                    ..CpuPillConfig::default()
+                }), // 6: shed on tight budget
+            ],
+            ..TopBarConfig::default()
+        },
+        ..PulseConfig::default()
+    };
+
+    // Full budget keeps all items -> closed plan includes GPU, HWMON_SLOW, CPU_FREQ, AllCores.
+    let full_fit = cfg
+        .top_bar
+        .fit_to_budget(&units, 900.0, PanelOrientation::Horizontal);
+    assert!(full_fit.fits_completely());
+    let full_plan = cfg.required_poll_plan_for_fit(&full_fit, false, None);
+    assert!(full_plan.mask.contains(
+        PollMask::CPU
+            | PollMask::CPU_FREQ
+            | PollMask::GPU_NVML
+            | PollMask::GPU_DRM
+            | PollMask::HWMON_SLOW
+    ));
+    assert_eq!(full_plan.coretemp_mode, CoretempMode::AllCores);
+
+    // Tight budget fitting ONLY item 0 (CPU Package): shed GPU, FanSensor, and MaxCore CPU
+    // MUST NOT request GPU_NVML, GPU_DRM, HWMON_SLOW, CPU_FREQ, or CoretempMode::AllCores!
+    let cpu_only_fit = cfg
+        .top_bar
+        .fit_to_budget(&units, 180.0, PanelOrientation::Horizontal);
+    assert_eq!(cpu_only_fit.visible_indices, vec![0]);
+    assert_eq!(cpu_only_fit.shed_for_space_indices, vec![2, 4, 6]);
+    let pruned_closed = cfg.required_poll_plan_for_fit(&cpu_only_fit, false, None);
+    assert_eq!(pruned_closed.mask, PollMask::CPU);
+    assert_eq!(pruned_closed.coretemp_mode, CoretempMode::PackageOnly);
+    assert!(!pruned_closed.mask.contains(PollMask::GPU_NVML));
+    assert!(!pruned_closed.mask.contains(PollMask::GPU_DRM));
+    assert!(!pruned_closed.mask.contains(PollMask::HWMON_SLOW));
+    assert!(!pruned_closed.mask.contains(PollMask::CPU_FREQ));
+
+    // When popover opens on TabId::Gpu, tab-required GPU domains still activate cleanly.
+    let open_gpu = cfg.required_poll_plan_for_fit(&cpu_only_fit, true, Some(TabId::Gpu));
+    assert!(open_gpu.mask.contains(
+        PollMask::CPU
+            | PollMask::GPU_NVML
+            | PollMask::GPU_NVML_PCIE
+            | PollMask::GPU_DRM
+            | PollMask::GPU_DRM_FDINFO
+            | PollMask::POWER_PROFILES
+    ));
+    assert!(!open_gpu.mask.contains(PollMask::HWMON_SLOW));
+
+    // Icon-fallback fit prunes all bar polling when closed, while preserving opt-in alert rules.
+    let icon_fit = cfg
+        .top_bar
+        .fit_to_budget(&units, 12.0, PanelOrientation::Horizontal);
+    assert!(icon_fit.uses_icon_fallback);
+    assert_eq!(
+        cfg.required_poll_plan_for_fit(&icon_fit, false, None),
+        pulse_config::PollPlan::EMPTY
+    );
+
+    let mut alert_cfg = cfg;
+    alert_cfg.alerts.desktop_notifications = true;
+    alert_cfg.alerts.cpu_temp_c.notify = false;
+    alert_cfg.alerts.gpu_temp_c.notify = false;
+    alert_cfg.alerts.battery_low.notify = true;
+    let alert_fallback = alert_cfg.required_poll_plan_for_fit(&icon_fit, false, None);
+    assert_eq!(alert_fallback.mask, PollMask::POWER_BATTERY);
+    assert!(!alert_fallback.mask.contains(PollMask::GPU_NVML));
 }

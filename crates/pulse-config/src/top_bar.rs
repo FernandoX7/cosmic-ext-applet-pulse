@@ -7,6 +7,9 @@
 use pulse_telemetry::{CoretempMode, PollMask, SensorId};
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::budget::{
+    PanelOrientation, TopBarFitPlan, fit_top_bar_to_budget, fit_top_bar_to_budget_with_cross,
+};
 use crate::color::Rgba8;
 use crate::config::{NetUnit, SizeStandard, TempUnit, UnitsConfig};
 use crate::palettes::ModuleId;
@@ -714,6 +717,17 @@ impl LayoutPreset {
         }
     }
 
+    /// Recommended [`FontScale`] paired with this preset.
+    pub const fn font_scale(self) -> FontScale {
+        match self {
+            Self::PowerBar => FontScale::Compact,
+            Self::Minimalist
+            | Self::PerformancePro
+            | Self::ThermalWatcher
+            | Self::MicroRingsOnly => FontScale::Default,
+        }
+    }
+
     /// Builds the declarative `Vec<TopBarItem>` for this layout preset.
     pub fn items(self) -> Vec<TopBarItem> {
         match self {
@@ -725,11 +739,12 @@ impl LayoutPreset {
         }
     }
 
-    /// Applies this preset's items and container style onto `top_bar` while preserving
-    /// font scale, radius, padding, and recent hex color history.
+    /// Applies this preset's items, container style, and recommended font scale onto `top_bar`
+    /// while preserving pill radius, padding, and recent hex color history.
     pub fn apply(self, top_bar: &mut TopBarConfig) {
         top_bar.items = self.items();
         top_bar.container_style = self.container_style();
+        top_bar.font_scale = self.font_scale();
     }
 }
 
@@ -779,6 +794,7 @@ fn preset_thermal_watcher() -> Vec<TopBarItem> {
         TopBarItem::Cpu(CpuPillConfig {
             label: Some(String::from("CPU")),
             visual: PillVisual::None,
+            stacked_two_line: true,
             ..CpuPillConfig::default()
         }),
         TopBarItem::Separator(SeparatorStyle::Gap),
@@ -786,6 +802,7 @@ fn preset_thermal_watcher() -> Vec<TopBarItem> {
             label: Some(String::from("GPU")),
             show_usage: false,
             show_power: true,
+            stacked_two_line: true,
             ..GpuPillConfig::default()
         }),
         TopBarItem::Separator(SeparatorStyle::Gap),
@@ -793,6 +810,7 @@ fn preset_thermal_watcher() -> Vec<TopBarItem> {
         TopBarItem::Separator(SeparatorStyle::Gap),
         TopBarItem::Storage(StoragePillConfig {
             stacked_two_line: true,
+            decimal_places: 0,
             ..StoragePillConfig::default()
         }),
     ]
@@ -801,31 +819,34 @@ fn preset_thermal_watcher() -> Vec<TopBarItem> {
 fn preset_power_bar() -> Vec<TopBarItem> {
     vec![
         TopBarItem::Cpu(CpuPillConfig {
-            show_freq: true,
+            stacked_two_line: true,
             ..CpuPillConfig::default()
         }),
         TopBarItem::Separator(SeparatorStyle::Pipe),
         TopBarItem::Gpu(GpuPillConfig {
             d3_sleep_mode: D3SleepMode::ShowIgpu,
-            show_power: true,
-            visual: PillVisual::SparklineLine,
+            stacked_two_line: true,
             ..GpuPillConfig::default()
         }),
         TopBarItem::Separator(SeparatorStyle::Pipe),
-        TopBarItem::Memory(MemoryPillConfig {
-            display_mode: MemoryDisplayMode::UsedOfTotal,
-            decimal_places: 1,
-            ..MemoryPillConfig::default()
-        }),
+        TopBarItem::Memory(MemoryPillConfig::default()),
         TopBarItem::Separator(SeparatorStyle::Pipe),
         TopBarItem::Storage(StoragePillConfig {
             stacked_two_line: true,
+            decimal_places: 0,
             ..StoragePillConfig::default()
         }),
         TopBarItem::Separator(SeparatorStyle::Pipe),
-        TopBarItem::Network(NetworkPillConfig::default()),
+        TopBarItem::Network(NetworkPillConfig {
+            stacked_two_line: true,
+            decimal_places: 0,
+            ..NetworkPillConfig::default()
+        }),
         TopBarItem::Separator(SeparatorStyle::Pipe),
-        TopBarItem::Battery(BatteryPillConfig::default()),
+        TopBarItem::Battery(BatteryPillConfig {
+            stacked_two_line: true,
+            ..BatteryPillConfig::default()
+        }),
     ]
 }
 
@@ -947,6 +968,58 @@ impl TopBarConfig {
     /// Applies one of the 5 curated [`LayoutPreset`]s onto this configuration.
     pub fn apply_preset(&mut self, preset: LayoutPreset) {
         preset.apply(self);
+    }
+
+    /// Fits this top-bar configuration into `budget_px` logical pixels along `orientation`
+    /// using the default vertical cross-axis width.
+    pub fn fit_to_budget(
+        &self,
+        units: &UnitsConfig,
+        budget_px: f32,
+        orientation: PanelOrientation,
+    ) -> TopBarFitPlan {
+        fit_top_bar_to_budget(self, units, budget_px, orientation)
+    }
+
+    /// Fits this top-bar configuration into `budget_px` logical pixels along `orientation`
+    /// using an explicit `cross_axis_px` for vertical side-panel height modeling.
+    pub fn fit_to_budget_with_cross(
+        &self,
+        units: &UnitsConfig,
+        budget_px: f32,
+        orientation: PanelOrientation,
+        cross_axis_px: f32,
+    ) -> TopBarFitPlan {
+        fit_top_bar_to_budget_with_cross(self, units, budget_px, orientation, cross_axis_px)
+    }
+
+    /// Computes the minimal [`PollPlan`] (`PollMask` + `CoretempMode`) required for only the
+    /// space-fitted visible items in `fit` and the active popover state.
+    ///
+    /// When `popover_open == false`, ONLY items referenced by `fit.visible_indices` contribute
+    /// to the resulting [`PollPlan`] — any space-shed pill (such as a shed GPU or slow `hwmon`
+    /// sensor pill) is strictly excluded from background polling.
+    pub fn required_poll_mask_for_fit(
+        &self,
+        fit: &TopBarFitPlan,
+        popover_open: bool,
+        active_tab: Option<TabId>,
+    ) -> PollPlan {
+        let mut plan = PollPlan::EMPTY;
+
+        if !fit.uses_icon_fallback {
+            for &idx in &fit.visible_indices {
+                if let Some(item) = self.items.get(idx) {
+                    accumulate_item_poll_plan(&mut plan, item);
+                }
+            }
+        }
+
+        if popover_open {
+            accumulate_tab_poll_plan(&mut plan, active_tab);
+        }
+
+        plan
     }
 
     /// Computes the minimal [`PollPlan`] (`PollMask` + `CoretempMode`) required for this
