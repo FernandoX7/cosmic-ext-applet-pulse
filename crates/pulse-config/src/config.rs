@@ -52,14 +52,20 @@ pub const MIN_ALERT_COOLDOWN_SECS: u64 = 5;
 /// Maximum allowed alert notification cooldown (seconds).
 pub const MAX_ALERT_COOLDOWN_SECS: u64 = 86_400;
 
-/// Behavior when left-clicking the Pulse panel applet button.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// Behavior when left-clicking a Pulse top-bar pill or fallback panel button.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ClickBehavior {
-    /// Opens the popover on the Overview summary dashboard.
-    #[default]
+    /// Opens the popover on the Overview summary dashboard and treats the bar as one toggle.
     OpenOverview,
-    /// Opens the popover directly on a chosen telemetry tab.
+    /// Opens the clicked pill's dedicated telemetry tab (switching tabs in-place when clicking
+    /// a different pill while open), falling back to the carried [`TabId`] for the icon fallback.
     JumpToTab(TabId),
+}
+
+impl Default for ClickBehavior {
+    fn default() -> Self {
+        Self::JumpToTab(TabId::Overview)
+    }
 }
 
 /// Display unit for temperature readings.
@@ -397,26 +403,45 @@ impl AlertsConfig {
 
     /// Additional [`PollMask`] bits required solely to evaluate enabled desktop notification rules.
     pub(crate) fn notification_poll_mask(&self) -> PollMask {
+        self.notification_poll_mask_for_caps(None)
+    }
+
+    /// Capability-aware variant of [`Self::notification_poll_mask`] that skips background
+    /// notification polling for hardware subsystems confirmed absent on this host.
+    pub(crate) fn notification_poll_mask_for_caps(
+        &self,
+        caps: Option<&crate::capabilities::DeviceCapabilities>,
+    ) -> PollMask {
         if !self.desktop_notifications {
             return PollMask::EMPTY;
         }
         let mut mask = PollMask::EMPTY;
-        if self.cpu_usage.notify || self.cpu_temp_c.notify {
+        if self.cpu_usage.notify || (self.cpu_temp_c.notify && caps.is_none_or(|c| c.has_cpu_temp))
+        {
             mask |= PollMask::CPU;
         }
-        if self.gpu_usage.notify || self.gpu_temp_c.notify {
-            mask |= PollMask::GPU_NVML | PollMask::GPU_DRM;
+        if (self.gpu_usage.notify || self.gpu_temp_c.notify)
+            && caps.is_none_or(|c| c.has_any_gpu_metrics)
+        {
+            if caps.is_none_or(|c| c.has_nvidia_gpu) {
+                mask |= PollMask::GPU_NVML;
+            }
+            if caps.is_none_or(|c| c.has_hardware_drm_gpu) {
+                mask |= PollMask::GPU_DRM;
+            }
         }
-        if self.memory_usage.notify || self.swap_usage.notify {
+        if self.memory_usage.notify || (self.swap_usage.notify && caps.is_none_or(|c| c.has_swap)) {
             mask |= PollMask::MEMORY;
         }
         if self.disk_usage.notify {
             mask |= PollMask::STORAGE_MOUNTS;
         }
-        if self.battery_low.notify {
+        if self.battery_low.notify && caps.is_none_or(|c| c.has_battery) {
             mask |= PollMask::POWER_BATTERY;
         }
-        if self.sensor_overrides.values().any(|rule| rule.notify) {
+        if self.sensor_overrides.values().any(|rule| rule.notify)
+            && caps.is_none_or(|c| c.has_hwmon_sensors)
+        {
             mask |= PollMask::HWMON_SLOW;
         }
         mask
@@ -434,7 +459,7 @@ const fn default_true() -> bool {
 #[version = 1]
 #[serde(default)]
 pub struct PulseConfig {
-    /// Left-click behavior on the COSMIC panel button (`OpenOverview | JumpToTab`).
+    /// Left-click behavior on the COSMIC panel bar (`JumpToTab` default, or `OpenOverview`).
     pub click_behavior: ClickBehavior,
     /// Optional external system monitor command override (default `"cosmic-monitor"`).
     #[serde(default)]
@@ -475,7 +500,7 @@ pub struct PulseConfig {
 impl Default for PulseConfig {
     fn default() -> Self {
         Self {
-            click_behavior: ClickBehavior::OpenOverview,
+            click_behavior: ClickBehavior::default(),
             system_monitor_command: None,
             closed_poll_ms: DEFAULT_CLOSED_POLL_MS,
             open_poll_ms: DEFAULT_OPEN_POLL_MS,
@@ -559,6 +584,36 @@ impl PulseConfig {
         active_tab: Option<TabId>,
     ) -> PollPlan {
         self.required_poll_mask_for_fit(fit, popover_open, active_tab)
+    }
+
+    /// Capability-aware [`PollPlan`] for `fit`, preserving lightweight background polling for
+    /// transiently hidden pills (`transient_hidden_indices`, e.g. `D3SleepMode::HidePill` or idle
+    /// auto-hidden Network) while omitting permanently unsupported hardware and space-shed pills.
+    pub fn required_poll_plan_for_fit_with_context(
+        &self,
+        fit: &TopBarFitPlan,
+        transient_hidden_indices: &[usize],
+        caps: Option<&crate::capabilities::DeviceCapabilities>,
+        popover_open: bool,
+        active_tab: Option<TabId>,
+    ) -> PollPlan {
+        let mut plan = self.top_bar.required_poll_mask_for_fit_with_transient(
+            fit,
+            transient_hidden_indices,
+            popover_open,
+            active_tab,
+        );
+
+        if self.enable_gpu_fdinfo
+            && popover_open
+            && matches!(active_tab, None | Some(TabId::Gpu))
+            && caps.is_none_or(|c| c.has_hardware_drm_gpu)
+        {
+            plan.mask |= PollMask::GPU_DRM_FDINFO;
+        }
+
+        plan.mask |= self.alerts.notification_poll_mask_for_caps(caps);
+        plan
     }
 
     /// Computes the minimal [`PollPlan`] (`PollMask` + `CoretempMode`) needed for the active

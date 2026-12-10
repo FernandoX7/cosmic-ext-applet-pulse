@@ -136,6 +136,28 @@ pub fn fit_top_bar_to_budget_with_cross(
     orientation: PanelOrientation,
     cross_axis_px: f32,
 ) -> TopBarFitPlan {
+    fit_top_bar_to_budget_with_visibility(
+        top_bar,
+        units,
+        budget_px,
+        orientation,
+        cross_axis_px,
+        &[],
+    )
+}
+
+/// Fits `top_bar` into `budget_px` logical pixels along `orientation`, excluding items marked
+/// `true` in `runtime_hidden` (e.g., auto-hidden Battery on desktops, `D3SleepMode::HidePill`,
+/// idle auto-hidden Network, or unsupported VM GPU pills) so invisible pills take `0 px` and
+/// never shed real visible pills placed after them.
+pub fn fit_top_bar_to_budget_with_visibility(
+    top_bar: &TopBarConfig,
+    units: &UnitsConfig,
+    budget_px: f32,
+    orientation: PanelOrientation,
+    cross_axis_px: f32,
+    runtime_hidden: &[bool],
+) -> TopBarFitPlan {
     let safe_budget = sanitize_budget_px(budget_px);
     let safe_cross = if cross_axis_px.is_finite() && cross_axis_px > 0.0 {
         cross_axis_px
@@ -159,6 +181,7 @@ pub fn fit_top_bar_to_budget_with_cross(
     let mut used_px = 0.0_f32;
 
     for (idx, item) in top_bar.items.iter().enumerate() {
+        let is_runtime_hidden = runtime_hidden.get(idx).copied().unwrap_or(false);
         match item {
             TopBarItem::Separator(sep_style) => {
                 let sep_extent = layout.separator_extent_px(item, *sep_style, *units);
@@ -169,7 +192,7 @@ pub fn fit_top_bar_to_budget_with_cross(
                     vis_pending_sep = Some((idx, sep_extent));
                 }
             }
-            pill if pill.is_enabled() => {
+            pill if pill.is_enabled() && !is_runtime_hidden => {
                 let pill_extent = layout.pill_extent_px(pill, *units);
 
                 // Accumulate exact unshed requested extent (with collapsed bridging separators).

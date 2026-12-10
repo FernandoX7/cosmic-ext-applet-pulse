@@ -9,6 +9,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::budget::{
     PanelOrientation, TopBarFitPlan, fit_top_bar_to_budget, fit_top_bar_to_budget_with_cross,
+    fit_top_bar_to_budget_with_visibility,
 };
 use crate::color::Rgba8;
 use crate::config::{NetUnit, SizeStandard, TempUnit, UnitsConfig};
@@ -993,6 +994,26 @@ impl TopBarConfig {
         fit_top_bar_to_budget_with_cross(self, units, budget_px, orientation, cross_axis_px)
     }
 
+    /// Fits this top-bar configuration into `budget_px` logical pixels along `orientation`,
+    /// ignoring pills currently hidden at runtime (`runtime_hidden[idx] == true`).
+    pub fn fit_to_budget_with_visibility(
+        &self,
+        units: &UnitsConfig,
+        budget_px: f32,
+        orientation: PanelOrientation,
+        cross_axis_px: f32,
+        runtime_hidden: &[bool],
+    ) -> TopBarFitPlan {
+        fit_top_bar_to_budget_with_visibility(
+            self,
+            units,
+            budget_px,
+            orientation,
+            cross_axis_px,
+            runtime_hidden,
+        )
+    }
+
     /// Computes the minimal [`PollPlan`] (`PollMask` + `CoretempMode`) required for only the
     /// space-fitted visible items in `fit` and the active popover state.
     ///
@@ -1005,11 +1026,32 @@ impl TopBarConfig {
         popover_open: bool,
         active_tab: Option<TabId>,
     ) -> PollPlan {
+        self.required_poll_mask_for_fit_with_transient(fit, &[], popover_open, active_tab)
+    }
+
+    /// Like [`Self::required_poll_mask_for_fit`], additionally preserving lightweight background
+    /// polling for enabled pills in `transient_hidden_indices` (e.g., `D3SleepMode::HidePill`,
+    /// `auto_hide_below_kbs` idle Network, or `hide_when_zero` on an existing fan) so they wake
+    /// back up automatically when activity resumes, without waking space-shed pills.
+    pub fn required_poll_mask_for_fit_with_transient(
+        &self,
+        fit: &TopBarFitPlan,
+        transient_hidden_indices: &[usize],
+        popover_open: bool,
+        active_tab: Option<TabId>,
+    ) -> PollPlan {
         let mut plan = PollPlan::EMPTY;
 
         if !fit.uses_icon_fallback {
             for &idx in &fit.visible_indices {
                 if let Some(item) = self.items.get(idx) {
+                    accumulate_item_poll_plan(&mut plan, item);
+                }
+            }
+            for &idx in transient_hidden_indices {
+                if !fit.is_shed(idx)
+                    && let Some(item) = self.items.get(idx)
+                {
                     accumulate_item_poll_plan(&mut plan, item);
                 }
             }
@@ -1204,7 +1246,11 @@ fn accumulate_tab_poll_plan(plan: &mut PollPlan, active_tab: Option<TabId>) {
             plan.mask |= PollMask::NETWORK_IO | PollMask::NETWORK_WIFI | PollMask::POWER_PROFILES;
         }
         Some(TabId::Power) => {
-            plan.mask |= PollMask::POWER_BATTERY | PollMask::POWER_PROFILES;
+            plan.mask |= PollMask::POWER_BATTERY
+                | PollMask::POWER_PROFILES
+                | PollMask::CPU_FREQ
+                | PollMask::GPU_NVML
+                | PollMask::GPU_DRM;
         }
         Some(TabId::Settings) => {
             // Editing settings only refreshes what is actively pinned on the panel bar.

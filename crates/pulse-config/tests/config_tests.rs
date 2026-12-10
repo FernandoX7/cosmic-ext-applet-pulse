@@ -18,8 +18,8 @@ use pulse_config::{
     APP_ID, AlertSeverity, AlertThreshold, AlertsConfig, BatteryPillConfig, CONFIG_VERSION,
     ClickBehavior, ColorResolver, ColorSpec, ContrastRating, CoretempMode, CpuPillConfig,
     CpuTempDisplay, D3SleepMode, DEFAULT_CLOSED_POLL_MS, DEFAULT_OPEN_POLL_MS,
-    DEFAULT_SMART_CACHE_SECS, FanSensorPillConfig, FanSensorTarget, FontScale, GpuPillConfig,
-    GpuSelector, HexColorError, LayoutPreset, MAX_ALERT_COOLDOWN_SECS, MAX_POLL_MS,
+    DEFAULT_SMART_CACHE_SECS, DeviceCapabilities, FanSensorPillConfig, FanSensorTarget, FontScale,
+    GpuPillConfig, GpuSelector, HexColorError, LayoutPreset, MAX_ALERT_COOLDOWN_SECS, MAX_POLL_MS,
     MAX_RECENT_HEX_COLORS, MAX_SMART_CACHE_SECS, MAX_THEME_BUNDLE_BYTES, MIN_ALERT_COOLDOWN_SECS,
     MIN_POLL_MS, MIN_SMART_CACHE_SECS, MemoryDisplayMode, MemoryPillConfig, MetricThresholdInput,
     ModuleColorOverride, ModuleId, NetUnit, NetworkPillConfig, OUTER_CONTAINER_CHROME_PX,
@@ -29,10 +29,15 @@ use pulse_config::{
     ThemeBundleFormat, ThemeConfig, ThemeContext, ThresholdMode, TopBarConfig, TopBarFitPlan,
     TopBarItem, UnitsConfig, WCAG_AA, WCAG_AAA, WCAG_LARGE_AA, auto_adjust_contrast,
     contrast_rating, contrast_ratio, estimate_slot_width_px, export_theme_bundle,
-    fit_top_bar_to_budget, fit_top_bar_to_budget_with_cross, import_theme_bundle,
-    import_theme_bundle_auto, relative_luminance,
+    fit_top_bar_to_budget, fit_top_bar_to_budget_with_cross, fit_top_bar_to_budget_with_visibility,
+    import_theme_bundle, import_theme_bundle_auto, relative_luminance,
 };
-use pulse_telemetry::SensorKind;
+use pulse_telemetry::{
+    BatterySnapshot, CoreSnapshot, CoreTempReading, DiskIoSnapshot, DiskKind, DrmGpuSnapshot,
+    FanReading, GpuPowerState, GraphicsMode, HwmonChip, HwmonSensor, InterfaceKind,
+    NetworkInterfaceSnapshot, NvidiaGpuSnapshot, PowerProfile, SensorKind, SmartHealthSnapshot,
+    SystemSnapshot, ZramSnapshot,
+};
 
 // ============================================================================
 // 1. cosmic-config v1 Persistence, RON Round-Trip & Forward-Compatibility
@@ -48,7 +53,14 @@ fn app_id_and_config_version_match_contract() {
 #[test]
 fn pulse_config_defaults_and_clamping_bounds() {
     let def = PulseConfig::default();
-    assert_eq!(def.click_behavior, ClickBehavior::OpenOverview);
+    assert_eq!(
+        def.click_behavior,
+        ClickBehavior::JumpToTab(TabId::Overview)
+    );
+    assert_eq!(
+        ClickBehavior::default(),
+        ClickBehavior::JumpToTab(TabId::Overview)
+    );
     assert_eq!(def.closed_poll_ms, DEFAULT_CLOSED_POLL_MS);
     assert_eq!(def.open_poll_ms, DEFAULT_OPEN_POLL_MS);
     assert_eq!(def.smart_cache_secs, DEFAULT_SMART_CACHE_SECS);
@@ -309,6 +321,10 @@ fn cosmic_config_individual_field_ron_round_trip() {
     assert_eq!(
         ron::from_str::<ClickBehavior>(&ron::to_string(&cfg.click_behavior).unwrap()).unwrap(),
         cfg.click_behavior
+    );
+    assert_eq!(
+        ron::from_str::<ClickBehavior>("OpenOverview").unwrap(),
+        ClickBehavior::OpenOverview
     );
     assert_eq!(
         ron::from_str::<UnitsConfig>(&ron::to_string(&cfg.units).unwrap()).unwrap(),
@@ -1597,7 +1613,11 @@ fn required_poll_mask_overview_and_header_power_profile_on_all_open_tabs() {
     let power_tab = empty_bar.required_poll_mask(true, Some(TabId::Power));
     assert_eq!(
         power_tab.mask,
-        PollMask::POWER_BATTERY | PollMask::POWER_PROFILES
+        PollMask::POWER_BATTERY
+            | PollMask::POWER_PROFILES
+            | PollMask::CPU_FREQ
+            | PollMask::GPU_NVML
+            | PollMask::GPU_DRM
     );
 }
 
@@ -2690,4 +2710,463 @@ fn required_poll_mask_for_fit_prunes_space_shed_gpu_hwmon_and_maxcore() {
     let alert_fallback = alert_cfg.required_poll_plan_for_fit(&icon_fit, false, None);
     assert_eq!(alert_fallback.mask, PollMask::POWER_BATTERY);
     assert!(!alert_fallback.mask.contains(PollMask::GPU_NVML));
+}
+
+#[test]
+fn device_capabilities_from_snapshot_vm_software_display() {
+    // Bare VM with only a software display (`simpledrm`), virtual disk, and zero sensors.
+    let mut vm_snap = SystemSnapshot::default();
+    vm_snap.cpu.cores.push(CoreSnapshot::default());
+    vm_snap.drm_gpus.push(DrmGpuSnapshot {
+        driver: String::from("simpledrm"),
+        is_software_or_virtual: true,
+        act_freq_mhz: Some(0),
+        ..DrmGpuSnapshot::default()
+    });
+    vm_snap.storage.disks.push(DiskIoSnapshot {
+        name: String::from("dm-0"),
+        kind: DiskKind::Virtual,
+        ..DiskIoSnapshot::default()
+    });
+    vm_snap.power.batteries.push(BatterySnapshot {
+        name: String::from("BAT0"),
+        present: false,
+        ..BatterySnapshot::default()
+    });
+
+    let vm_caps = DeviceCapabilities::from_snapshot(&vm_snap);
+    assert_eq!(vm_caps.core_count, 1);
+    assert!(!vm_caps.has_cpu_temp);
+    assert!(!vm_caps.has_per_core_temps);
+    assert!(!vm_caps.has_cpufreq);
+    assert!(!vm_caps.has_nvidia_gpu);
+    assert!(!vm_caps.has_rtd3_nvidia_gpu);
+    assert!(!vm_caps.has_hardware_drm_gpu);
+    assert!(!vm_caps.has_integrated_drm_gpu);
+    assert!(!vm_caps.has_discrete_gpu);
+    assert!(!vm_caps.has_any_gpu_metrics);
+    assert!(!vm_caps.has_gpu_util_or_temp);
+    assert!(!vm_caps.has_fans);
+    assert!(!vm_caps.has_thermals);
+    assert!(!vm_caps.has_hwmon_sensors);
+    assert!(!vm_caps.has_battery);
+    assert_eq!(vm_caps.battery_count, 0);
+    assert!(!vm_caps.has_power_profile);
+    assert!(!vm_caps.has_graphics_mode);
+    assert!(!vm_caps.has_swap);
+    assert!(!vm_caps.has_zram);
+    assert!(!vm_caps.has_zswap);
+    assert!(!vm_caps.has_physical_storage);
+    assert!(!vm_caps.has_smart);
+    assert!(!vm_caps.has_active_network);
+    assert!(!vm_caps.has_wifi);
+}
+
+fn build_hybrid_laptop_snapshot() -> SystemSnapshot {
+    let mut laptop = SystemSnapshot::default();
+    laptop.cpu.cores = vec![CoreSnapshot::default(); 4];
+    laptop.cpu.avg_freq_mhz = Some(2800.0);
+    laptop.cpu.coretemp.package_celsius = Some(54.0);
+    laptop.cpu.coretemp.core_temps.push(CoreTempReading {
+        index: 2,
+        label: String::from("Core 0"),
+        celsius: 52.0,
+        max_celsius: Some(100.0),
+        crit_celsius: Some(105.0),
+    });
+    laptop.nvidia_gpus.push(NvidiaGpuSnapshot {
+        power_state: GpuPowerState::SuspendedD3,
+        ..NvidiaGpuSnapshot::default()
+    });
+    laptop.drm_gpus.push(DrmGpuSnapshot {
+        driver: String::from("i915"),
+        pci_bus_id: String::from("0000:00:02.0"),
+        is_integrated: Some(true),
+        act_freq_mhz: Some(450),
+        ..DrmGpuSnapshot::default()
+    });
+    let temp_id = SensorId {
+        chip_name: String::from("nvme"),
+        device_id: String::from("nvme0"),
+        kind: SensorKind::Temperature,
+        channel: 1,
+    };
+    let fan_id = SensorId {
+        chip_name: String::from("acpi_fan"),
+        device_id: String::from("INTC1063:00"),
+        kind: SensorKind::Fan,
+        channel: 1,
+    };
+    laptop.hwmon.chips.push(HwmonChip {
+        chip_name: String::from("nvme"),
+        device_id: String::from("nvme0"),
+        sensors: vec![HwmonSensor {
+            id: temp_id,
+            label: String::from("Composite"),
+            value: 41.0,
+            min: None,
+            max: Some(80.0),
+            crit: Some(85.0),
+            fault: false,
+        }],
+        ..HwmonChip::default()
+    });
+    laptop.hwmon.fans.push(FanReading {
+        id: fan_id,
+        chip_name: String::from("acpi_fan"),
+        device_id: String::from("INTC1063:00"),
+        label: String::from("Fan 1"),
+        rpm: 1800,
+        min_rpm: Some(0),
+        max_rpm: Some(5000),
+        target_rpm: Some(1900),
+        pwm_percent: Some(36.0),
+        fault: false,
+    });
+    laptop.power.batteries.push(BatterySnapshot {
+        name: String::from("BAT0"),
+        present: true,
+        ..BatterySnapshot::default()
+    });
+    laptop.power.batteries.push(BatterySnapshot {
+        name: String::from("BAT1"),
+        present: true,
+        ..BatterySnapshot::default()
+    });
+    laptop.power.active_profile = Some(PowerProfile::Balanced);
+    laptop.power.graphics_mode = Some(GraphicsMode::Hybrid);
+    laptop.memory.swap_total_kib = 8 * 1024 * 1024;
+    laptop.memory.zram_devices.push(ZramSnapshot::default());
+    laptop.memory.zswap_kib = 64 * 1024;
+    laptop.storage.disks.push(DiskIoSnapshot {
+        name: String::from("nvme0n1"),
+        kind: DiskKind::Nvme,
+        ..DiskIoSnapshot::default()
+    });
+    laptop.storage.smart.push(SmartHealthSnapshot::default());
+    laptop.network.primary_interface = Some(String::from("wlan0"));
+    laptop.network.interfaces.push(NetworkInterfaceSnapshot {
+        name: String::from("wlan0"),
+        kind: InterfaceKind::Wifi,
+        ..NetworkInterfaceSnapshot::default()
+    });
+    laptop
+}
+
+#[test]
+fn device_capabilities_from_snapshot_hybrid_laptop() {
+    let laptop = build_hybrid_laptop_snapshot();
+    let caps = DeviceCapabilities::from_snapshot(&laptop);
+    assert_eq!(caps.core_count, 4);
+    assert!(caps.has_cpu_temp);
+    assert!(caps.has_per_core_temps);
+    assert!(caps.has_cpufreq);
+    assert!(caps.has_nvidia_gpu);
+    assert!(caps.has_rtd3_nvidia_gpu);
+    assert!(caps.has_hardware_drm_gpu);
+    assert!(caps.has_integrated_drm_gpu);
+    assert!(caps.has_discrete_gpu);
+    assert!(caps.has_any_gpu_metrics);
+    assert!(caps.has_gpu_util_or_temp);
+    assert!(caps.has_fans);
+    assert!(caps.has_thermals);
+    assert!(caps.has_hwmon_sensors);
+    assert!(caps.has_battery);
+    assert_eq!(caps.battery_count, 2);
+    assert!(caps.has_power_profile);
+    assert!(caps.has_graphics_mode);
+    assert!(caps.has_swap);
+    assert!(caps.has_zram);
+    assert!(caps.has_zswap);
+    assert!(caps.has_physical_storage);
+    assert!(caps.has_smart);
+    assert!(caps.has_active_network);
+    assert!(caps.has_wifi);
+}
+
+#[test]
+fn device_capabilities_top_bar_item_support_rules() {
+    // Desktop without battery or fans (but with hwmon sensors) and single discrete AMD DRM GPU.
+    let desktop_caps = DeviceCapabilities {
+        has_hardware_drm_gpu: true,
+        has_discrete_gpu: true,
+        has_any_gpu_metrics: true,
+        has_hwmon_sensors: true,
+        has_fans: false,
+        has_battery: false,
+        ..DeviceCapabilities::default()
+    };
+
+    assert!(
+        desktop_caps
+            .is_top_bar_item_unsupported(&TopBarItem::Battery(BatteryPillConfig::default()))
+    );
+    assert!(
+        !desktop_caps.is_top_bar_item_unsupported(&TopBarItem::Gpu(GpuPillConfig {
+            selector: GpuSelector::Dgpu,
+            ..GpuPillConfig::default()
+        }))
+    );
+    assert!(
+        !desktop_caps.is_top_bar_item_unsupported(&TopBarItem::Gpu(GpuPillConfig {
+            selector: GpuSelector::Igpu,
+            ..GpuPillConfig::default()
+        }))
+    );
+    assert!(
+        !desktop_caps.is_top_bar_item_unsupported(&TopBarItem::Gpu(GpuPillConfig {
+            selector: GpuSelector::Auto,
+            ..GpuPillConfig::default()
+        }))
+    );
+    assert!(
+        desktop_caps.is_top_bar_item_unsupported(&TopBarItem::FanSensor(FanSensorPillConfig {
+            target: FanSensorTarget::MaxFan,
+            ..FanSensorPillConfig::default()
+        }))
+    );
+    assert!(
+        desktop_caps.is_top_bar_item_unsupported(&TopBarItem::FanSensor(FanSensorPillConfig {
+            target: FanSensorTarget::AllFans,
+            ..FanSensorPillConfig::default()
+        }))
+    );
+    assert!(
+        !desktop_caps.is_top_bar_item_unsupported(&TopBarItem::FanSensor(FanSensorPillConfig {
+            target: FanSensorTarget::SpecificSensor(
+                SensorId {
+                    chip_name: String::from("nvme"),
+                    device_id: String::from("nvme0"),
+                    kind: SensorKind::Temperature,
+                    channel: 1,
+                }
+                .canonical_key(),
+            ),
+            ..FanSensorPillConfig::default()
+        }))
+    );
+    assert!(!desktop_caps.is_top_bar_item_unsupported(&TopBarItem::Cpu(CpuPillConfig::default())));
+    assert!(
+        !desktop_caps.is_top_bar_item_unsupported(&TopBarItem::Memory(MemoryPillConfig::default()))
+    );
+    assert!(
+        !desktop_caps
+            .is_top_bar_item_unsupported(&TopBarItem::Storage(StoragePillConfig::default()))
+    );
+    assert!(
+        !desktop_caps
+            .is_top_bar_item_unsupported(&TopBarItem::Network(NetworkPillConfig::default()))
+    );
+    assert!(
+        !desktop_caps.is_top_bar_item_unsupported(&TopBarItem::Separator(SeparatorStyle::Pipe))
+    );
+
+    // VM with zero GPUs and zero hwmon sensors: GPU pills unsupported, fan pills not prematurely flagged.
+    let vm_caps = DeviceCapabilities::default();
+    for selector in [
+        GpuSelector::Dgpu,
+        GpuSelector::Igpu,
+        GpuSelector::Auto,
+        GpuSelector::Both,
+    ] {
+        assert!(
+            vm_caps.is_top_bar_item_unsupported(&TopBarItem::Gpu(GpuPillConfig {
+                selector,
+                ..GpuPillConfig::default()
+            }))
+        );
+    }
+    assert!(
+        !vm_caps
+            .is_top_bar_item_unsupported(&TopBarItem::FanSensor(FanSensorPillConfig::default()))
+    );
+}
+
+#[test]
+fn fit_top_bar_with_visibility_skips_runtime_hidden_and_collapses_separators() {
+    let units = UnitsConfig::default();
+    let bar = TopBarConfig {
+        items: vec![
+            TopBarItem::Cpu(CpuPillConfig::default()),         // 0
+            TopBarItem::Separator(SeparatorStyle::Pipe),       // 1
+            TopBarItem::Battery(BatteryPillConfig::default()), // 2 (runtime hidden on desktop)
+            TopBarItem::Separator(SeparatorStyle::Pipe),       // 3 (should collapse with sep 1)
+            TopBarItem::Memory(MemoryPillConfig::default()),   // 4
+        ],
+        ..TopBarConfig::default()
+    };
+
+    // Fit CPU + Sep + Memory exactly; without runtime hiding, Battery would push Memory into shed.
+    let no_bat_bar = TopBarConfig {
+        items: vec![
+            TopBarItem::Cpu(CpuPillConfig::default()),
+            TopBarItem::Separator(SeparatorStyle::Pipe),
+            TopBarItem::Memory(MemoryPillConfig::default()),
+        ],
+        ..TopBarConfig::default()
+    };
+    let tight_budget = no_bat_bar
+        .fit_to_budget(&units, 900.0, PanelOrientation::Horizontal)
+        .used_px;
+
+    let without_hiding = bar.fit_to_budget(&units, tight_budget, PanelOrientation::Horizontal);
+    assert!(!without_hiding.fits_completely());
+    assert!(without_hiding.is_shed(4));
+
+    let with_hiding = fit_top_bar_to_budget_with_visibility(
+        &bar,
+        &units,
+        tight_budget,
+        PanelOrientation::Horizontal,
+        36.0,
+        &[false, false, true, false, false],
+    );
+    assert!(with_hiding.fits_completely());
+    assert_eq!(with_hiding.visible_indices, vec![0, 1, 4]);
+    assert_eq!(with_hiding.shed_for_space_indices, Vec::<usize>::new());
+    assert!((with_hiding.used_px - tight_budget).abs() < 1e-3);
+
+    // When every enabled pill is runtime-hidden, return an empty fit WITHOUT icon fallback
+    // so transiently hidden pills can still keep lightweight wake-up polling.
+    let all_hidden = bar.fit_to_budget_with_visibility(
+        &units,
+        tight_budget,
+        PanelOrientation::Horizontal,
+        36.0,
+        &[true, false, true, false, true],
+    );
+    assert_eq!(all_hidden.visible_indices, Vec::<usize>::new());
+    assert_eq!(all_hidden.shed_for_space_indices, Vec::<usize>::new());
+    assert!(!all_hidden.uses_icon_fallback);
+    assert_eq!(all_hidden.used_px, 0.0);
+}
+
+#[test]
+fn required_poll_plan_with_context_preserves_transient_hidden_and_gates_capabilities() {
+    let units = UnitsConfig::default();
+    let mut cfg = PulseConfig {
+        enable_gpu_fdinfo: true,
+        top_bar: TopBarConfig {
+            items: vec![
+                TopBarItem::Cpu(CpuPillConfig::default()), // 0: visible
+                TopBarItem::Gpu(GpuPillConfig {
+                    d3_sleep_mode: D3SleepMode::HidePill,
+                    ..GpuPillConfig::default()
+                }), // 1: transiently hidden (D3 HidePill)
+                TopBarItem::Network(NetworkPillConfig::default()), // 2: space-shed
+            ],
+            ..TopBarConfig::default()
+        },
+        ..PulseConfig::default()
+    };
+    cfg.alerts.desktop_notifications = true;
+    cfg.alerts.cpu_usage.notify = false;
+    cfg.alerts.cpu_temp_c.notify = true;
+    cfg.alerts.gpu_usage.notify = true;
+    cfg.alerts.gpu_temp_c.notify = true;
+    cfg.alerts.memory_usage.notify = false;
+    cfg.alerts.swap_usage.notify = true;
+    cfg.alerts.disk_usage.notify = false;
+    cfg.alerts.battery_low.notify = true;
+    cfg.alerts.sensor_overrides.insert(
+        SensorId {
+            chip_name: String::from("nvme"),
+            device_id: String::from("nvme0"),
+            kind: SensorKind::Temperature,
+            channel: 1,
+        }
+        .canonical_key(),
+        AlertThreshold {
+            warn: 70.0,
+            critical: 80.0,
+            notify: true,
+        },
+    );
+
+    let cpu_only_budget = TopBarConfig {
+        items: vec![TopBarItem::Cpu(CpuPillConfig::default())],
+        ..TopBarConfig::default()
+    }
+    .fit_to_budget(&units, 900.0, PanelOrientation::Horizontal)
+    .used_px;
+
+    let fit = cfg.top_bar.fit_to_budget_with_visibility(
+        &units,
+        cpu_only_budget,
+        PanelOrientation::Horizontal,
+        36.0,
+        &[false, true, false],
+    );
+    assert_eq!(fit.visible_indices, vec![0]);
+    assert_eq!(fit.shed_for_space_indices, vec![2]);
+
+    let vm_caps = DeviceCapabilities::default();
+    let closed_vm =
+        cfg.required_poll_plan_for_fit_with_context(&fit, &[1, 2], Some(&vm_caps), false, None);
+    assert!(
+        closed_vm
+            .mask
+            .contains(PollMask::CPU | PollMask::GPU_NVML | PollMask::GPU_DRM)
+    );
+    assert!(!closed_vm.mask.contains(PollMask::NETWORK_IO));
+    assert!(!closed_vm.mask.contains(PollMask::POWER_BATTERY));
+    assert!(!closed_vm.mask.contains(PollMask::MEMORY));
+    assert!(!closed_vm.mask.contains(PollMask::HWMON_SLOW));
+
+    let closed_unknown = cfg.required_poll_plan_for_fit_with_context(&fit, &[1], None, false, None);
+    assert!(closed_unknown.mask.contains(
+        PollMask::CPU
+            | PollMask::GPU_NVML
+            | PollMask::GPU_DRM
+            | PollMask::MEMORY
+            | PollMask::POWER_BATTERY
+            | PollMask::HWMON_SLOW
+    ));
+
+    let open_vm_gpu = cfg.required_poll_plan_for_fit_with_context(
+        &fit,
+        &[1],
+        Some(&vm_caps),
+        true,
+        Some(TabId::Gpu),
+    );
+    assert!(!open_vm_gpu.mask.contains(PollMask::GPU_DRM_FDINFO));
+
+    let drm_caps = DeviceCapabilities {
+        has_hardware_drm_gpu: true,
+        has_any_gpu_metrics: true,
+        ..DeviceCapabilities::default()
+    };
+    let open_drm_gpu = cfg.required_poll_plan_for_fit_with_context(
+        &fit,
+        &[1],
+        Some(&drm_caps),
+        true,
+        Some(TabId::Gpu),
+    );
+    assert!(open_drm_gpu.mask.contains(PollMask::GPU_DRM_FDINFO));
+    assert!(!open_drm_gpu.mask.contains(PollMask::POWER_BATTERY));
+}
+
+#[test]
+fn required_poll_plan_with_context_keeps_single_transient_hidden_pill_awake() {
+    let units = UnitsConfig::default();
+    let net_only = PulseConfig {
+        top_bar: TopBarConfig {
+            items: vec![TopBarItem::Network(NetworkPillConfig::default())],
+            ..TopBarConfig::default()
+        },
+        ..PulseConfig::default()
+    };
+    let net_hidden_fit = net_only.top_bar.fit_to_budget_with_visibility(
+        &units,
+        500.0,
+        PanelOrientation::Horizontal,
+        36.0,
+        &[true],
+    );
+    assert!(!net_hidden_fit.uses_icon_fallback);
+    let net_plan =
+        net_only.required_poll_plan_for_fit_with_context(&net_hidden_fit, &[0], None, false, None);
+    assert_eq!(net_plan.mask, PollMask::NETWORK_IO);
 }

@@ -8,6 +8,7 @@
 //! strictly on `cosmic-config`, `serde`, `ron`, and `pulse-telemetry` mask/ID types.
 
 pub mod budget;
+pub mod capabilities;
 pub mod color;
 pub mod config;
 mod json_codec;
@@ -17,7 +18,9 @@ pub mod top_bar;
 pub use budget::{
     DEFAULT_VERTICAL_CROSS_AXIS_PX, OUTER_CONTAINER_CHROME_PX, PILL_BORDER_ALLOWANCE_PX,
     PanelOrientation, TopBarFitPlan, fit_top_bar_to_budget, fit_top_bar_to_budget_with_cross,
+    fit_top_bar_to_budget_with_visibility,
 };
+pub use capabilities::DeviceCapabilities;
 
 pub use color::{
     ColorResolver, ColorSpec, ContrastRating, HexColorError, MetricThresholdInput, PresetSwatch,
