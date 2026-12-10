@@ -50,7 +50,7 @@ Pulse is a strictly read-only hardware telemetry & sensor monitor applet for the
 ├── Cargo.toml                  # Workspace (resolver="3", edition="2024", fat LTO release)
 ├── .cargo/config.toml          # Portable Cargo config (justfile auto-enables clang+mold)
 ├── deny.toml                   # cargo-deny SPDX license & source policy
-├── justfile                    # Dev, packaging & CI runner (prefix/PREFIX)
+├── justfile                    # Dev, packaging & CI runner (rootdir/DESTDIR/prefix)
 ├── NOTICE / LICENSE-{GPL-3.0,MPL-2.0}
 ├── opencode.jsonc              # Generated OpenCode config (DeepSeek V4 Pro / Flash)
 ├── i18n/                       # 11 Fluent locales (14,289 keys; 1,299/locale)
@@ -63,10 +63,10 @@ Pulse is a strictly read-only hardware telemetry & sensor monitor applet for the
 ├── docs/                       # PERFORMANCE.md, PUBLISHING.md
 ├── .agents/                    # Canonical source: skills/ (5), agents/ (4), hooks/
 ├── .{claude,codex,opencode}/   # Generated harness adapters
-└── scripts/                    # check-i18n.py, sync-agents.sh, test-guard.py
+└── scripts/                    # check-{i18n,flatpak-sources}.py, vendor-offline.py, sync-agents.sh, test-guard.py
 ```
 
-> **Grok hook rule:** Never create `.grok/hooks/`; Grok loads `.claude/settings.json` natively, so duplicating hooks causes double execution.
+> **Grok hook rule:** Never create `.grok/hooks/`; Grok loads `.claude/settings.json` natively (avoid double hooks).
 
 ---
 
@@ -74,19 +74,17 @@ Pulse is a strictly read-only hardware telemetry & sensor monitor applet for the
 
 | Command | Purpose |
 | :--- | :--- |
-| `just check` | `cargo check --workspace --all-targets` |
-| `just test` | Workspace tests, `pulse-telemetry --all-features`, `guard.py` tests & `check-i18n` |
-| `just check-i18n` | Strict 11-locale Fluent audit (`scripts/check-i18n.py --require-all`) |
-| `just lint` | `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo deny check` |
-| `just build` | Debug workspace binary |
-| `just build-release` | Fat-LTO stripped release binary |
-| `just install` | Install binary, `.desktop`, both SVGs, & `metainfo.xml` (`prefix`/`PREFIX`) |
-| `just uninstall` | Remove installed binary, `.desktop`, both SVGs, & `metainfo.xml` |
-| `just deb` | Build native `.deb` package via `cargo-deb` |
-| `just check-metainfo` | Run `desktop-file-validate` & `appstreamcli validate --pedantic --no-net` |
+| `just` / `just build-release` | Fat-LTO stripped release binary (default); `just help`/`list` lists recipes |
+| `just check` / `just build` | `cargo check --workspace --all-targets` / debug workspace build |
+| `just test` / `just check-i18n` | Workspace + `pulse-telemetry --all-features` tests, `guard.py` & 11-locale Fluent audit |
+| `just lint` | `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo deny check` |
+| `just vendor` / `build-vendored` | Offline distro `vendor.tar` (`vendor/config.toml`) & `--frozen --offline` release build |
+| `just install` / `uninstall` | Stage/remove binary, `.desktop`, both SVGs & `metainfo.xml` (`rootdir`/`DESTDIR`/`prefix`) |
+| `just deb` | Build native `.deb` via `cargo-deb` |
+| `just check-metainfo` | `desktop-file-validate` & `appstreamcli validate --pedantic --no-net` |
 | `just flatpak-sources` | Regenerate `packaging/flatpak/cargo-sources.json` from `Cargo.lock` |
-| `just sync-agents` | Regenerate `.claude/`, `.codex/`, `.opencode/`, `opencode.jsonc` from `.agents/` |
-| `just verify-agents` | Verify zero drift (`scripts/sync-agents.sh --check`), forbid `CLAUDE.md` / `.grok/hooks/` |
+| `just check-flatpak-sources` | Verify `Cargo.lock`↔Flatpak parity, manifest hardening & COSMIC Orbit JSON schema |
+| `just sync-agents` / `verify-agents` | Sync `.claude`/`.codex`/`.opencode`/`opencode.jsonc` & verify zero drift |
 
 ---
 
