@@ -1,0 +1,178 @@
+# Publishing Pulse (`cosmic-ext-applet-pulse`)
+
+This guide is the canonical launch checklist for publishing **Pulse** (`v0.1.0` and future releases) while preserving its permanent identity across GitHub, COSMIC Store / `pop-os/cosmic-flatpak`, and COSMIC Orbit.
+
+## Canonical Identity (Do Not Change)
+
+| Field | Permanent Value |
+| :--- | :--- |
+| **Display Name** | `Pulse` (never `COSMIC Pulse`) |
+| **Summary** | `Hardware telemetry and sensor monitor for the COSMIC™ desktop` |
+| **Package & Binary** | `cosmic-ext-applet-pulse` |
+| **App ID** | `io.github.fernandox7.CosmicExtAppletPulse` |
+| **Canonical Repository** | `https://github.com/FernandoX7/cosmic-ext-applet-pulse` |
+| **Licenses** | `GPL-3.0-only` (`crates/cosmic-ext-applet-pulse`), `MPL-2.0` (`crates/pulse-telemetry`, `crates/pulse-config`) |
+
+> [!IMPORTANT]
+> **App ID Permanence:** Even if the GitHub repository is ever transferred to another user or organization in the future, `APP_ID` **MUST remain** `io.github.fernandox7.CosmicExtAppletPulse`. Renaming the App ID would break existing users' `cosmic-config` state (`~/.config/cosmic/io.github.fernandox7.CosmicExtAppletPulse/`), Flatpak upgrade paths, AppStream history, and COSMIC Panel applet entries.
+
+---
+
+## Pre-Release Verification
+
+Before starting Step 1, confirm `main` is clean and every automated gate passes locally:
+
+```bash
+just verify-agents
+just lint
+just test
+just check-metainfo
+desktop-file-validate data/io.github.fernandox7.CosmicExtAppletPulse.desktop
+! grep -qi "X-HostWaylandDisplay" data/io.github.fernandox7.CosmicExtAppletPulse.desktop
+just deb
+dpkg-deb -c target/debian/cosmic-ext-applet-pulse_*.deb
+```
+
+Ensure `packaging/flatpak/cargo-sources.json` was regenerated from the final release `Cargo.lock`:
+
+```bash
+just flatpak-sources
+```
+
+Confirm `CHANGELOG.md` and `data/io.github.fernandox7.CosmicExtAppletPulse.metainfo.xml` have matching version (`0.1.0`) and release date.
+
+---
+
+## Step 1: Tag `v0.1.0` and Publish GitHub Release + `.deb` Artifact
+
+1. Ensure your local `main` branch contains all merged release commits and has a clean working tree:
+
+   ```bash
+   git checkout main
+   git status
+   ```
+
+2. Create an annotated (or GPG/SSH-signed) release tag for `v0.1.0` and push `main` plus the tag to `https://github.com/FernandoX7/cosmic-ext-applet-pulse`:
+
+   ```bash
+   git tag -a v0.1.0 -m "Release Pulse v0.1.0"
+   git push origin main v0.1.0
+   ```
+
+3. Build the release `.deb` package and generate `SHA256SUMS`:
+
+   ```bash
+   just deb
+   mkdir -p dist
+   cp target/debian/cosmic-ext-applet-pulse_0.1.0*_amd64.deb dist/
+   (cd dist && sha256sum cosmic-ext-applet-pulse_*.deb > SHA256SUMS)
+   ```
+
+4. Publish the `v0.1.0` GitHub Release on `FernandoX7/cosmic-ext-applet-pulse`:
+   - Title: `Pulse v0.1.0`
+   - Notes: Copy the `0.1.0` section from [`CHANGELOG.md`](../CHANGELOG.md) and include the quick install commands for `.deb` and Flatpak.
+   - Attach both files from `dist/`:
+     - `cosmic-ext-applet-pulse_0.1.0*_amd64.deb`
+     - `SHA256SUMS`
+
+   Or via GitHub CLI:
+
+   ```bash
+   gh release create v0.1.0 \
+     dist/cosmic-ext-applet-pulse_*.deb \
+     dist/SHA256SUMS \
+     --title "Pulse v0.1.0" \
+     --notes-file /tmp/pulse-v0.1.0-notes.md
+   ```
+
+5. Record the exact `v0.1.0` git commit hash for Step 2:
+
+   ```bash
+   git rev-parse v0.1.0^{commit}
+   ```
+
+---
+
+## Step 2: Submit Flatpak Manifest PR to `pop-os/cosmic-flatpak` (`master`)
+
+COSMIC Store distributes community COSMIC applets via the `pop-os/cosmic-flatpak` repository.
+
+> [!CAUTION]
+> **Manual PR Policy (`pop-os/cosmic-flatpak`):**
+> Per `pop-os/cosmic-flatpak`'s strict pull request policy, **Fernando MUST write the PR description, complete the PR template checklist, and author the DCO-signed (`git commit -s`) commits manually** — do **not** use LLM/AI-generated text for the PR description, comments, or commit messages. `pop-os/cosmic-flatpak` requires certifying:
+> 1. Compliance with the **Developer Certificate of Origin (DCO)** (`Signed-off-by:` trailer via `git commit -s`).
+> 2. Compliance with the **System76 COSMIC™ Trademark Policy** (display name `Pulse`, community `cosmic-ext-` binary name, proper attribution).
+> 3. Completion of every checkbox in `.github/PULL_REQUEST_TEMPLATE.md` (incomplete checklists are closed automatically).
+> 4. Zero LLM/AI-generated content in the PR description/comments outside the app's own source and manifest.
+
+1. Fork `https://github.com/pop-os/cosmic-flatpak` and branch off `master`:
+
+   ```bash
+   git clone https://github.com/<your-fork>/cosmic-flatpak.git
+   cd cosmic-flatpak
+   git checkout -b add-pulse-applet master
+   ```
+
+2. Copy Pulse's Flatpak manifest and offline Cargo sources into the `app/<app-id>/` directory layout expected by `pop-os/cosmic-flatpak`:
+
+   ```bash
+   mkdir -p app/io.github.fernandox7.CosmicExtAppletPulse
+   cp /path/to/cosmic-ext-applet-pulse/packaging/flatpak/io.github.fernandox7.CosmicExtAppletPulse.json \
+      app/io.github.fernandox7.CosmicExtAppletPulse/
+   cp /path/to/cosmic-ext-applet-pulse/packaging/flatpak/cargo-sources.json \
+      app/io.github.fernandox7.CosmicExtAppletPulse/
+   ```
+
+3. Verify the git source entry in `app/io.github.fernandox7.CosmicExtAppletPulse/io.github.fernandox7.CosmicExtAppletPulse.json` references `"tag": "v0.1.0"` (and optionally add `"commit"` with the Step 1 SHA if reviewers request commit pinning), and double-check the least-privilege `finish-args` (`--device=dri` only, `--filesystem=xdg-config/cosmic:ro` + Pulse `:create`, zero `--filesystem=/sys/*`, zero `org.freedesktop.Notifications`, zero unused `org.freedesktop.UPower`).
+
+4. Commit with DCO sign-off (`-s`) and push your fork branch:
+
+   ```bash
+   git add app/io.github.fernandox7.CosmicExtAppletPulse/
+   git commit -s -m "Add io.github.fernandox7.CosmicExtAppletPulse (Pulse 0.1.0)"
+   git push -u origin add-pulse-applet
+   ```
+
+5. Open a Pull Request against `pop-os/cosmic-flatpak`'s **`master`** branch, fill in every checkbox in `.github/PULL_REQUEST_TEMPLATE.md` in your own words, and monitor CI build checks (`flatpak-builder` on `x86_64` and `aarch64`).
+
+---
+
+## Step 3: Submit Catalog Entry to COSMIC Orbit (`orbit.system76.com/contribute/`)
+
+1. First confirm that `main` has been pushed to GitHub (Step 1) and that the raw full-color icon URL resolves with HTTP `200`:
+
+   ```bash
+   curl -fsSI \
+     https://raw.githubusercontent.com/FernandoX7/cosmic-ext-applet-pulse/HEAD/data/icons/hicolor/scalable/apps/io.github.fernandox7.CosmicExtAppletPulse.svg
+   ```
+
+2. Review the latest contribution instructions at [https://orbit.system76.com/contribute/](https://orbit.system76.com/contribute/).
+
+3. Fork `https://github.com/cosmic-ext-orbit/cosmic-ext-orbit.github.io`, add Pulse's catalog entry from `packaging/cosmic-orbit/applet-github-fernandox7-cosmic-ext-applet-pulse.json` under `data/submissions/`:
+
+   ```bash
+   git clone https://github.com/<your-fork>/cosmic-ext-orbit.github.io.git
+   cd cosmic-ext-orbit.github.io
+   git checkout -b add-pulse-applet
+   cp /path/to/cosmic-ext-applet-pulse/packaging/cosmic-orbit/applet-github-fernandox7-cosmic-ext-applet-pulse.json \
+      data/submissions/applet-github-fernandox7-cosmic-ext-applet-pulse.json
+   git add data/submissions/applet-github-fernandox7-cosmic-ext-applet-pulse.json
+   git commit -s -m "Add Pulse hardware telemetry applet"
+   git push -u origin add-pulse-applet
+   ```
+
+4. Open a Pull Request on `cosmic-ext-orbit/cosmic-ext-orbit.github.io` linking to the `v0.1.0` GitHub release and the `pop-os/cosmic-flatpak` PR from Step 2.
+
+---
+
+## Step 4: Join the `cosmic-ext-orbit` Community Organization
+
+1. Introduce **Pulse** in the Pop!_OS Mattermost `#cosmic-utils` channel:
+   - Channel: [https://chat.pop-os.org/pop-os/channels/cosmic-utils](https://chat.pop-os.org/pop-os/channels/cosmic-utils)
+   - Share a short overview of Pulse (native `libcosmic` 26.04+ hardware telemetry & sensor monitor, strictly read-only, RTD3-safe NVML, measured closed-idle budget), screenshots, the GitHub repository URL (`https://github.com/FernandoX7/cosmic-ext-applet-pulse`), and links to the `pop-os/cosmic-flatpak` and COSMIC Orbit PRs.
+
+2. Reach out to **Eduardo Flores** ([https://edfloreshz.dev/](https://edfloreshz.dev/)) to express interest in joining the `cosmic-ext-orbit` community GitHub organization as a contributor/maintainer.
+
+3. **Keep canonical hosting under `FernandoX7`:**
+   - Continue hosting Pulse canonically at `https://github.com/FernandoX7/cosmic-ext-applet-pulse`.
+   - If the repository is ever transferred to `cosmic-ext-orbit` or another GitHub organization in the future, **`APP_ID` MUST remain `io.github.fernandox7.CosmicExtAppletPulse`** across `pulse-config`, `.desktop`, `metainfo.xml`, icons, and Flatpak manifests so existing users' `cosmic-config` settings, COSMIC Panel applets, and Flatpak updates never break.
