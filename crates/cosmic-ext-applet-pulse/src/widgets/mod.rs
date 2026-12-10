@@ -150,6 +150,7 @@ pub(crate) fn bento_card_with_accent<'a, Message: 'a>(
 ///
 /// Uses a real `widget::button::custom` with screen-reader `name`/`description` metadata
 /// and keyboard focus rings rather than raw mouse-area containers.
+#[allow(dead_code)]
 pub(crate) fn bento_card_button<'a, Message: Clone + 'a>(
     content: impl Into<Element<'a, Message>>,
     a11y_name: impl Into<String>,
@@ -220,7 +221,6 @@ pub(crate) fn bento_card_header<'a, Message: 'a>(
 }
 
 /// Renders a compact translucent status pill badge (e.g. `D3cold`, `Healthy`, `Balanced`, `Paused`).
-#[allow(dead_code)]
 pub(crate) fn status_badge<'a, Message: 'a>(
     label: impl Into<String>,
     color: Rgba8,
@@ -252,7 +252,6 @@ pub(crate) fn status_badge<'a, Message: 'a>(
 }
 
 /// Renders secondary muted caption text colored via `ColorResolver`'s `secondary_text`.
-#[allow(dead_code)]
 pub(crate) fn muted_caption<'a, Message: 'a>(
     text: impl Into<String>,
     color: Rgba8,

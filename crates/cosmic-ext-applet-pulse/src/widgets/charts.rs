@@ -183,7 +183,6 @@ impl SparklineSeries {
     }
 
     /// Returns `true` if no samples are stored.
-    #[allow(dead_code)]
     pub(crate) const fn is_empty(&self) -> bool {
         self.len == 0
     }
@@ -469,7 +468,6 @@ pub(crate) struct SemicircleGaugeConfig {
 }
 
 /// Renders a cached `tiny-skia` 180° semicircle RPM/load gauge widget.
-#[allow(dead_code)]
 pub(crate) fn semicircle_gauge<'a, Message: 'a>(
     config: SemicircleGaugeConfig,
     cache: &'a canvas::Cache,
@@ -648,7 +646,7 @@ pub(crate) struct DonutRingConfig {
 
 impl DonutRingConfig {
     /// Convenience constructor for the standard Memory (`Active` / `Cache` / `Free`) donut.
-    #[allow(dead_code, clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn memory_active_cache_free(
         active_fraction: f32,
         cache_fraction: f32,
@@ -699,7 +697,6 @@ pub(crate) fn normalize_donut_fractions(segments: &[DonutSegment]) -> [f32; DONU
 }
 
 /// Renders a cached `tiny-skia` segmented donut ring widget with square `diameter_px × diameter_px` bounds.
-#[allow(dead_code)]
 pub(crate) fn segmented_donut<'a, Message: 'a>(
     config: DonutRingConfig,
     cache: &'a canvas::Cache,
@@ -907,7 +904,6 @@ impl PerCoreValues {
     }
 
     /// Returns `true` if no core values are present.
-    #[allow(dead_code)]
     pub(crate) const fn is_empty(&self) -> bool {
         self.len == 0
     }
@@ -1101,7 +1097,6 @@ pub(crate) struct ThinProgressBarConfig {
 
 impl ThinProgressBarConfig {
     /// Convenience constructor for a single-segment progress bar.
-    #[allow(dead_code)]
     pub(crate) const fn simple(ratio: f32, fill: Rgba8, track: Rgba8) -> Self {
         Self {
             ratio,
@@ -1114,7 +1109,6 @@ impl ThinProgressBarConfig {
 }
 
 /// Renders a cached `tiny-skia` thin rounded progress bar.
-#[allow(dead_code)]
 pub(crate) fn thin_progress_bar<'a, Message: 'a>(
     config: ThinProgressBarConfig,
     cache: &'a canvas::Cache,
@@ -1258,9 +1252,10 @@ impl OverviewInvalidation {
     }
 }
 
-/// Quantized fan tachometer fingerprint `(rpm, max_rpm, pwm_tenths)`.
+/// Quantized fan tachometer fingerprint `(id_hash, rpm, max_rpm, pwm_tenths)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct FanFingerprint {
+    id_hash: u64,
     rpm: u32,
     max_rpm: Option<u32>,
     pwm_tenths: Option<u16>,
@@ -1273,13 +1268,13 @@ struct OverviewSeriesFingerprint {
     cpu_spark_hash: u64,
     cpu_cores_hash: u64,
     gpu_spark_hash: u64,
-    gpu_vram_key: (u8, u64, u64),
+    gpu_vram_hash: u64,
     fan_keys: [Option<FanFingerprint>; MAX_OVERVIEW_FAN_GAUGES],
     thermal_keys: [Option<(u64, i32)>; MAX_OVERVIEW_THERMAL_BARS],
-    memory_donut_key: (u64, u64, u64),
-    memory_swap_key: (u64, u64),
+    memory_donut_hash: u64,
+    memory_swap_hash: u64,
     storage_io_hash: u64,
-    storage_mount_keys: [Option<(u64, u16)>; MAX_OVERVIEW_MOUNT_BARS],
+    storage_mount_keys: [Option<(u64, u16, bool)>; MAX_OVERVIEW_MOUNT_BARS],
 }
 
 impl OverviewSeriesFingerprint {
@@ -1288,25 +1283,21 @@ impl OverviewSeriesFingerprint {
         history_60s: &[HistoryPoint],
         generation: u64,
     ) -> Self {
-        let (gpu_spark_hash, gpu_vram_key) = fingerprint_gpu(snap, history_60s);
+        let (gpu_spark_hash, gpu_vram_hash) = fingerprint_gpu(snap, history_60s);
 
         let mut fan_keys = [None; MAX_OVERVIEW_FAN_GAUGES];
         for (slot, fan) in fan_keys.iter_mut().zip(snap.hwmon.fans.iter()) {
+            let mut id_hash = FNV_OFFSET;
+            fnv_str(&mut id_hash, &fan.id.chip_name);
+            fnv_str(&mut id_hash, &fan.id.device_id);
+            fnv_u64(&mut id_hash, u64::from(fan.id.channel));
             *slot = Some(FanFingerprint {
+                id_hash,
                 rpm: fan.rpm,
                 max_rpm: fan.max_rpm,
                 pwm_tenths: fan.pwm_percent.map(quantize_tenths_u16),
             });
         }
-
-        let mem = &snap.memory;
-        let cache_kib = mem.cached_kib.saturating_add(mem.buffers_kib);
-        let memory_donut_key = (
-            mem.used_kib / 16_384,
-            cache_kib / 16_384,
-            mem.total_kib / 16_384,
-        );
-        let memory_swap_key = (mem.swap_used_kib / 16_384, mem.swap_total_kib / 16_384);
 
         let mut storage_mount_keys = [None; MAX_OVERVIEW_MOUNT_BARS];
         for (slot, mount) in storage_mount_keys
@@ -1315,7 +1306,11 @@ impl OverviewSeriesFingerprint {
         {
             let mut mp_hash = FNV_OFFSET;
             fnv_str(&mut mp_hash, &mount.mount_point);
-            *slot = Some((mp_hash, quantize_tenths_u16(mount.usage_percent)));
+            *slot = Some((
+                mp_hash,
+                quantize_tenths_u16(mount.usage_percent),
+                mount.read_only,
+            ));
         }
 
         Self {
@@ -1323,12 +1318,12 @@ impl OverviewSeriesFingerprint {
             cpu_spark_hash: fingerprint_cpu_spark(snap, history_60s),
             cpu_cores_hash: fingerprint_cpu_cores(snap),
             gpu_spark_hash,
-            gpu_vram_key,
+            gpu_vram_hash,
             fan_keys,
             thermal_keys: fingerprint_thermals(snap),
-            memory_donut_key,
-            memory_swap_key,
-            storage_io_hash: fingerprint_storage_io(history_60s),
+            memory_donut_hash: fingerprint_memory_donut(snap),
+            memory_swap_hash: fingerprint_memory_swap(snap),
+            storage_io_hash: fingerprint_storage_io(snap, history_60s),
             storage_mount_keys,
         }
     }
@@ -1344,10 +1339,16 @@ fn fingerprint_cpu_spark(snap: &SystemSnapshot, history_60s: &[HistoryPoint]) ->
         &mut hash,
         u64::from(quantize_tenths_opt(snap.cpu.usage_percent)),
     );
-    fnv_u64(
-        &mut hash,
-        u64::from(quantize_tenths_opt(snap.cpu.coretemp.package_celsius)),
-    );
+    let effective_temp = snap.cpu.coretemp.package_celsius.or_else(|| {
+        snap.cpu
+            .coretemp
+            .core_temps
+            .iter()
+            .filter(|t| t.celsius.is_finite())
+            .map(|t| t.celsius)
+            .reduce(f32::max)
+    });
+    fnv_u64(&mut hash, u64::from(quantize_tenths_opt(effective_temp)));
     hash
 }
 
@@ -1356,49 +1357,128 @@ fn fingerprint_cpu_cores(snap: &SystemSnapshot) -> u64 {
     fnv_u64(&mut hash, snap.cpu.cores.len() as u64);
     for core in &snap.cpu.cores {
         fnv_u64(&mut hash, u64::from(core.core_id));
+        fnv_u64(&mut hash, u64::from(core.online));
         fnv_u64(&mut hash, u64::from(quantize_half_opt(core.usage_percent)));
     }
     hash
 }
 
-fn fingerprint_gpu(snap: &SystemSnapshot, history_60s: &[HistoryPoint]) -> (u64, (u8, u64, u64)) {
-    let mut hash = FNV_OFFSET;
-    fnv_u64(&mut hash, history_60s.len() as u64);
+fn fingerprint_gpu(snap: &SystemSnapshot, history_60s: &[HistoryPoint]) -> (u64, u64) {
+    let mut spark_hash = FNV_OFFSET;
+    let mut vram_hash = FNV_OFFSET;
+
+    fnv_u64(&mut spark_hash, history_60s.len() as u64);
     for pt in history_60s {
-        fnv_u64(&mut hash, u64::from(quantize_tenths_opt(pt.gpu_percent)));
-    }
-    let vram_key = if let Some(nv) = snap.nvidia_gpus.first() {
-        let state_code = gpu_power_state_code(nv.power_state);
-        fnv_u64(&mut hash, u64::from(state_code));
         fnv_u64(
-            &mut hash,
+            &mut spark_hash,
+            u64::from(quantize_tenths_opt(pt.gpu_percent)),
+        );
+    }
+
+    // Hash all NVIDIA dGPUs (supports multi-GPU & D3cold promotion transitions cleanly).
+    fnv_u64(&mut spark_hash, snap.nvidia_gpus.len() as u64);
+    fnv_u64(&mut vram_hash, snap.nvidia_gpus.len() as u64);
+    for nv in &snap.nvidia_gpus {
+        let state_code = gpu_power_state_code(nv.power_state);
+        fnv_u64(&mut spark_hash, u64::from(state_code));
+        fnv_u64(
+            &mut spark_hash,
             u64::from(nv.gpu_util_percent.unwrap_or(u32::MAX)),
         );
         fnv_u64(
-            &mut hash,
+            &mut spark_hash,
             u64::from(quantize_tenths_opt(nv.temperature_celsius)),
         );
-        (
-            state_code,
-            nv.vram_used_bytes.unwrap_or(0) / (1024 * 1024),
-            nv.vram_total_bytes.unwrap_or(0) / (1024 * 1024),
-        )
-    } else if let Some(drm) = snap.drm_gpus.first() {
-        let state_code = gpu_power_state_code(drm.power_state);
-        fnv_u64(&mut hash, u64::from(state_code));
+
+        fnv_u64(&mut vram_hash, u64::from(state_code));
         fnv_u64(
-            &mut hash,
+            &mut vram_hash,
+            nv.vram_used_bytes.unwrap_or(0) / (1024 * 1024),
+        );
+        fnv_u64(
+            &mut vram_hash,
+            nv.vram_total_bytes.unwrap_or(0) / (1024 * 1024),
+        );
+    }
+
+    // Hash all Intel/AMD DRM GPUs (including hybrid companion iGPU busy/temp & AMD GTT).
+    fnv_u64(&mut spark_hash, snap.drm_gpus.len() as u64);
+    fnv_u64(&mut vram_hash, snap.drm_gpus.len() as u64);
+    for drm in &snap.drm_gpus {
+        let state_code = gpu_power_state_code(drm.power_state);
+        fnv_u64(&mut spark_hash, u64::from(state_code));
+        fnv_u64(
+            &mut spark_hash,
             u64::from(quantize_tenths_opt(drm.gpu_busy_percent)),
         );
-        (
-            state_code,
+        fnv_u64(
+            &mut spark_hash,
+            u64::from(quantize_tenths_opt(drm.temperature_celsius)),
+        );
+
+        fnv_u64(&mut vram_hash, u64::from(state_code));
+        fnv_u64(
+            &mut vram_hash,
             drm.vram_used_bytes.unwrap_or(0) / (1024 * 1024),
+        );
+        fnv_u64(
+            &mut vram_hash,
             drm.vram_total_bytes.unwrap_or(0) / (1024 * 1024),
-        )
-    } else {
-        (0, 0, 0)
-    };
-    (hash, vram_key)
+        );
+        fnv_u64(
+            &mut vram_hash,
+            drm.gtt_used_bytes.unwrap_or(0) / (1024 * 1024),
+        );
+        fnv_u64(
+            &mut vram_hash,
+            drm.gtt_total_bytes.unwrap_or(0) / (1024 * 1024),
+        );
+    }
+
+    (spark_hash, vram_hash)
+}
+
+fn fingerprint_memory_donut(snap: &SystemSnapshot) -> u64 {
+    let mem = &snap.memory;
+    let mut hash = FNV_OFFSET;
+    // Quantize KiB fields to 4 MiB buckets alongside 0.1% usage so Active/Cache/Free arcs
+    // (including shmem & slab_reclaimable) and the centered `%` text never lag behind.
+    fnv_u64(&mut hash, mem.total_kib / 4_096);
+    fnv_u64(&mut hash, mem.used_kib / 4_096);
+    fnv_u64(&mut hash, mem.free_kib / 4_096);
+    fnv_u64(&mut hash, mem.cached_kib / 4_096);
+    fnv_u64(&mut hash, mem.buffers_kib / 4_096);
+    fnv_u64(&mut hash, mem.shmem_kib / 4_096);
+    fnv_u64(&mut hash, mem.slab_reclaimable_kib / 4_096);
+    fnv_u64(&mut hash, u64::from(quantize_tenths_u16(mem.usage_percent)));
+    hash
+}
+
+fn fingerprint_memory_swap(snap: &SystemSnapshot) -> u64 {
+    let mem = &snap.memory;
+    let mut hash = FNV_OFFSET;
+    fnv_u64(&mut hash, mem.swap_used_kib / 4_096);
+    fnv_u64(&mut hash, mem.swap_total_kib / 4_096);
+    fnv_u64(&mut hash, mem.swap_devices.len() as u64);
+    for dev in &mem.swap_devices {
+        let kind_code: u64 = match dev.kind {
+            pulse_telemetry::SwapDeviceKind::Partition => 1,
+            pulse_telemetry::SwapDeviceKind::File => 2,
+            pulse_telemetry::SwapDeviceKind::Zram => 3,
+            pulse_telemetry::SwapDeviceKind::Other => 4,
+        };
+        fnv_u64(&mut hash, kind_code);
+        fnv_u64(&mut hash, dev.used_kib / 4_096);
+        fnv_u64(&mut hash, dev.size_kib / 4_096);
+    }
+    fnv_u64(&mut hash, mem.zram_devices.len() as u64);
+    for zram in &mem.zram_devices {
+        fnv_u64(&mut hash, zram.disksize_bytes / (1024 * 1024));
+        fnv_u64(&mut hash, zram.orig_data_size_bytes / (1024 * 1024));
+        fnv_u64(&mut hash, zram.compr_data_size_bytes / (1024 * 1024));
+        fnv_u64(&mut hash, zram.mem_used_total_bytes / (1024 * 1024));
+    }
+    hash
 }
 
 fn fingerprint_thermals(snap: &SystemSnapshot) -> [Option<(u64, i32)>; MAX_OVERVIEW_THERMAL_BARS] {
@@ -1422,12 +1502,29 @@ fn fingerprint_thermals(snap: &SystemSnapshot) -> [Option<(u64, i32)>; MAX_OVERV
     thermal_keys
 }
 
-fn fingerprint_storage_io(history_60s: &[HistoryPoint]) -> u64 {
+fn fingerprint_storage_io(snap: &SystemSnapshot, history_60s: &[HistoryPoint]) -> u64 {
     let mut hash = FNV_OFFSET;
     fnv_u64(&mut hash, history_60s.len() as u64);
     for pt in history_60s {
         fnv_u64(&mut hash, quantize_rate_kib(pt.disk_read_bytes_per_sec));
         fnv_u64(&mut hash, quantize_rate_kib(pt.disk_write_bytes_per_sec));
+    }
+    // Include SMART health/warning & drive temperature state because storage_card may tint the
+    // sparkline stroke when SMART alerts or drive thermal thresholds trip.
+    fnv_u64(&mut hash, snap.storage.smart.len() as u64);
+    for s in &snap.storage.smart {
+        let healthy_code: u64 = match s.healthy {
+            Some(true) => 1,
+            Some(false) => 2,
+            None => 0,
+        };
+        fnv_u64(&mut hash, healthy_code);
+        fnv_u64(&mut hash, u64::from(s.percentage_used.unwrap_or(0)));
+        fnv_u64(&mut hash, s.critical_warnings.len() as u64);
+        fnv_u64(
+            &mut hash,
+            u64::from(quantize_tenths_opt(s.temperature_celsius)),
+        );
     }
     hash
 }
@@ -1542,7 +1639,7 @@ impl OverviewChartCaches {
             self.gpu_sparkline.clear();
             inv.gpu_sparkline = true;
         }
-        if prev.gpu_vram_key != next.gpu_vram_key {
+        if prev.gpu_vram_hash != next.gpu_vram_hash {
             self.gpu_vram_bar.clear();
             inv.gpu_vram_bar = true;
         }
@@ -1558,11 +1655,11 @@ impl OverviewChartCaches {
                 inv.thermal_bars[i] = true;
             }
         }
-        if prev.memory_donut_key != next.memory_donut_key {
+        if prev.memory_donut_hash != next.memory_donut_hash {
             self.memory_donut.clear();
             inv.memory_donut = true;
         }
-        if prev.memory_swap_key != next.memory_swap_key {
+        if prev.memory_swap_hash != next.memory_swap_hash {
             self.memory_swap_bar.clear();
             inv.memory_swap_bar = true;
         }
@@ -1671,7 +1768,8 @@ const fn gpu_power_state_code(state: GpuPowerState) -> u8 {
 #[cfg(test)]
 mod tests {
     use pulse_telemetry::{
-        CoreSnapshot, FanReading, MountSnapshot, NvidiaGpuSnapshot, SensorId, SensorKind,
+        CoreSnapshot, DrmGpuSnapshot, FanReading, MountSnapshot, NvidiaGpuSnapshot, SensorId,
+        SensorKind, SmartHealthSnapshot, ZramSnapshot,
     };
 
     use super::*;
@@ -1836,5 +1934,79 @@ mod tests {
         caches.clear_all();
         let after_reopen = caches.invalidate_for_update(&snap, &hist, 1);
         assert!(after_reopen.cpu_sparkline && after_reopen.storage_mount_bars[5]);
+    }
+
+    #[test]
+    fn overview_chart_caches_track_hybrid_gpu_zram_shmem_and_smart_mutations() {
+        let mut caches = OverviewChartCaches::new();
+        let mut snap = SystemSnapshot::default();
+        snap.nvidia_gpus.push(NvidiaGpuSnapshot {
+            power_state: GpuPowerState::SuspendedD3,
+            ..Default::default()
+        });
+        snap.drm_gpus.push(DrmGpuSnapshot {
+            card_name: String::from("card1"),
+            power_state: GpuPowerState::Active,
+            gpu_busy_percent: Some(15.0),
+            gtt_used_bytes: Some(512 * 1024 * 1024),
+            gtt_total_bytes: Some(8 * 1024 * 1024 * 1024),
+            ..Default::default()
+        });
+        snap.memory.total_kib = 32 * 1024 * 1024;
+        snap.memory.used_kib = 12 * 1024 * 1024;
+        snap.memory.cached_kib = 4 * 1024 * 1024;
+        snap.memory.shmem_kib = 512 * 1024;
+        snap.memory.slab_reclaimable_kib = 256 * 1024;
+        snap.memory.zram_devices.push(ZramSnapshot {
+            name: String::from("zram0"),
+            disksize_bytes: 16 * 1024 * 1024 * 1024,
+            orig_data_size_bytes: 2 * 1024 * 1024 * 1024,
+            compr_data_size_bytes: 700 * 1024 * 1024,
+            mem_used_total_bytes: 750 * 1024 * 1024,
+            ..Default::default()
+        });
+        snap.storage.smart.push(SmartHealthSnapshot {
+            device_name: String::from("nvme0n1"),
+            healthy: Some(true),
+            temperature_celsius: Some(38.0),
+            ..Default::default()
+        });
+        let hist = vec![HistoryPoint::from_snapshot(&snap)];
+
+        let _ = caches.invalidate_for_update(&snap, &hist, 0);
+        assert!(!caches.invalidate_for_update(&snap, &hist, 0).any());
+
+        // 1. Companion DRM GPU busy % changes while NVIDIA stays SuspendedD3 -> gpu_sparkline clears.
+        snap.drm_gpus[0].gpu_busy_percent = Some(48.0);
+        let drm_busy = caches.invalidate_for_update(&snap, &hist, 0);
+        assert!(drm_busy.gpu_sparkline);
+        assert!(!drm_busy.gpu_vram_bar);
+        assert!(!drm_busy.memory_donut);
+
+        // 2. DRM GTT usage changes -> gpu_vram_bar clears cleanly.
+        snap.drm_gpus[0].gtt_used_bytes = Some(2 * 1024 * 1024 * 1024);
+        let drm_gtt = caches.invalidate_for_update(&snap, &hist, 0);
+        assert!(drm_gtt.gpu_vram_bar);
+        assert!(!drm_gtt.gpu_sparkline);
+
+        // 3. Memory shmem_kib / slab_reclaimable_kib changes -> ONLY memory_donut clears.
+        snap.memory.shmem_kib = 1024 * 1024;
+        let mem_shmem = caches.invalidate_for_update(&snap, &hist, 0);
+        assert!(mem_shmem.memory_donut);
+        assert!(!mem_shmem.memory_swap_bar);
+        assert!(!mem_shmem.cpu_sparkline);
+
+        // 4. ZRAM mem_used_total_bytes changes -> ONLY memory_swap_bar clears.
+        snap.memory.zram_devices[0].mem_used_total_bytes = 1_500 * 1024 * 1024;
+        let zram_change = caches.invalidate_for_update(&snap, &hist, 0);
+        assert!(zram_change.memory_swap_bar);
+        assert!(!zram_change.memory_donut);
+
+        // 5. SMART health transitions to warning -> ONLY storage_io_sparkline clears.
+        snap.storage.smart[0].healthy = Some(false);
+        let smart_warn = caches.invalidate_for_update(&snap, &hist, 0);
+        assert!(smart_warn.storage_io_sparkline);
+        assert!(!smart_warn.memory_swap_bar);
+        assert!(!smart_warn.gpu_vram_bar);
     }
 }

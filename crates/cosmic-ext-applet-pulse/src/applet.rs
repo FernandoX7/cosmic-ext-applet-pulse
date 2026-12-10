@@ -43,10 +43,8 @@ pub enum Message {
     },
     /// The fallback Pulse icon button was clicked (when all pills are hidden).
     FallbackClicked,
-    /// User selected a navigation tab inside the popover window.
+    /// User selected a navigation tab inside the popover window (tab bar or Bento card click).
     SelectTab(TabId),
-    /// User clicked an Overview Bento card or quick action to jump directly to `TabId`.
-    JumpToTab(TabId),
     /// User toggled live telemetry pause/resume in the popover header.
     TogglePause,
     /// User clicked the Settings shortcut in the popover header.
@@ -643,7 +641,7 @@ impl Application for PulseApplet {
                 let action = self.nav.on_fallback_clicked(self.config.click_behavior);
                 self.execute_nav_action(action)
             }
-            Message::SelectTab(tab) | Message::JumpToTab(tab) => {
+            Message::SelectTab(tab) => {
                 if tab != TabId::Settings {
                     self.settings_focus_top_bar = false;
                 }

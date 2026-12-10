@@ -127,11 +127,11 @@ pub(crate) fn view<'a>(ctx: &OverviewContext<'a>) -> Element<'a, Message> {
         .as_ref()
         .map(|badge| status_badge(badge.label.clone(), badge.color));
 
-    // Balance total card height cleanly with `cpu_card` across both compact and hybrid layouts.
-    let sparkline_height = if model.memory_bar.is_some() && model.footer_row.is_some() {
-        28.0
-    } else {
-        34.0
+    // Balance total card height cleanly with `cpu_card` across hybrid, single-GPU, and D3cold states.
+    let sparkline_height = match (model.memory_bar.is_some(), model.footer_row.is_some()) {
+        (true, true) => 28.0,
+        (true, false) | (false, true) => 36.0,
+        (false, false) => 56.0,
     };
 
     let mut content = widget::column::with_capacity(6)
@@ -208,6 +208,7 @@ fn render_hero_row<'a>(model: &GpuCardModel) -> Element<'a, Message> {
         .width(Length::Fill)
         .push(
             widget::text::title4(model.hero_value.clone())
+                .size(22.0)
                 .font(font::mono())
                 .wrapping(Wrapping::None)
                 .class(theme::Text::Color(rgba8_to_color(model.hero_color))),
