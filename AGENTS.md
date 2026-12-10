@@ -91,9 +91,9 @@ Pulse is a strictly read-only hardware telemetry & sensor monitor applet for the
 
 ## Verified Live Budget (Pop!_OS 26.04 `cosmic-panel`, `docs/PERFORMANCE.md`)
 
-Measured live on Bonobo WS (`5e87307`, `M_ARENA_MAX=2` + `malloc_trim(0)`, `TOKIO_WORKER_THREADS=1`):
+Measured live on Bonobo WS (`5e87307`/`86c0533`, `M_ARENA_MAX=2` + `malloc_trim(0)`, `TOKIO_WORKER_THREADS=1`):
 - **Closed Idle (120s):** Non-GPU/RTD3 `8` thr / `29.16 MiB` RSS (`24.91 MiB` PSS) / `0.083%` core; Active-D0 RTX 5090 `9` thr (`+1` `cuda*`) / `49.24 MiB` RSS / `0.108%` core; Space-Shed GPU `0 kB` NVML / `8` thr; `0` telemetry `execve`, `0` `timerfd_settime`, `2` NVML `ioctl`s/30s.
-- **20× Leak Proof, P0 Torture & Open Popover (200% HiDPI):** `20/20` cycles hit `0` leaks (`9↔10` thr, `464↔10,976 kB` SHM, `83↔114` FDs, `~12.2 MiB` trim); P0 overflow/orientation torture PASS (`0` panel errors); Overview `1 Hz` `2.53%` (Paused `1.00%`), tabs `0.58–3.00%`, Settings `0.60%`.
+- **20× Leak Proof, P0 Torture & Open Popover (200% HiDPI):** `20/20` cycles hit `0` leaks (`9↔10` thr, `464↔10,976 kB` SHM, instant `114→83` FDs `<= 0.3 s` on `86c0533`, `~12.2 MiB` trim); P0 overflow/orientation torture PASS (`0` panel errors); Overview `1 Hz` `2.53%` (Paused `1.00%`), tabs `0.58–3.00%`, Settings `0.60%`.
 
 ---
 

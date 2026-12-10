@@ -49,7 +49,7 @@ Built with workspace `[profile.release]`: `opt-level = 3`, `lto = "fat"`, `codeg
 | **Closed Idle Threads (non-GPU / RTD3)** | `<= 8` threads (`TOKIO_WORKER_THREADS=1`) | **`8` threads** (`8` min / `8` max over 120 s) | PASS |
 | **Closed Idle Threads (active-D0 NVML)** | Document exact active-D0 delta | **`9` threads** (`+1` `cuda0000b00002d` NVIDIA driver thread) | PASS |
 | **Closed Idle RSS (non-GPU / RTD3)** | `< 30 MiB` (`< 30.7 MB`) | **`29.16 MiB`** (`29,856 kB` VmRSS; **`24.91 MiB` PSS**; `6.06 MiB` Anon; `360 kB` Shmem; `55` FDs) | PASS |
-| **Closed Idle RSS (active-D0 NVML)** | Document exact active-D0 delta | **`49.24 MiB`** (`50,424 kB` VmRSS; `44.78 MiB` PSS; `+20.08 MiB` NVIDIA driver delta; `464 kB` Shmem; `74` FDs) | PASS |
+| **Closed Idle RSS (active-D0 NVML)** | Document exact active-D0 delta | **`49.24 MiB`** (`50,424 kB` VmRSS; `44.78 MiB` PSS; `+20.09 MiB` NVIDIA driver delta; `464 kB` Shmem; `74` FDs) | PASS |
 | **Space-Shed GPU Zero-NVML Proof** | Enabled shed GPU pill loads `0 kB` NVML | **`0` NVIDIA/CUDA `.so` mappings (`0 kB`)**, **`8` threads**, `28.44 MiB` RSS (`24.12 MiB` PSS), `42` FDs | PASS |
 | **Closed Idle CPU (120 s, non-GPU)** | `< 0.5%` of 1 core | **`0.0833%`** of 1 core (`10` ticks over `120.001 s` — **`-23.1%`** vs. `0.1083%` baseline) | PASS |
 | **Closed Idle CPU (120 s, active-D0 NVML)** | `< 0.5%` of 1 core | **`0.1083%`** of 1 core (`13` ticks over `120.001 s` — **`-13.4%`** vs. `0.1250%` baseline) | PASS |
@@ -127,7 +127,7 @@ Direct inspection of `Cargo.lock` confirms Pulse's own D-Bus stack has **zero** 
 
 ### Persistent Hot-Tier `OwnedFd` Verification (Case A, `55` FDs)
 
-Inspecting `/proc/3454982/fd` during Case A confirms **zero** persistent FDs on slow `hwmon` buses (`spd5118`, `nvme`, `acpi_fan`, `iwlwifi`):
+Inspecting `/proc/3885161/fd` during Case A confirms **zero** persistent FDs on slow `hwmon` buses (`spd5118`, `nvme`, `acpi_fan`, `iwlwifi`):
 - Hot-Tier `/proc` & `/sys` persistent `OwnedFd`s: `/proc/stat`, `/proc/meminfo`, `/proc/loadavg`, `/proc/swaps`, `/proc/<pid>/net/dev`, `/sys/devices/platform/coretemp.0/hwmon/hwmon13/temp1_input` (`CoretempMode::PackageOnly` — single package sensor only), `/sys/devices/virtual/block/zram0/{mm_stat,disksize,comp_algorithm}`, and per-NIC `{operstate,carrier}` nodes.
 - Runtime FDs: `10` `eventfd`, `8` `eventpoll`, `4` `socket`, `4` `timerfd` (all disarmed), `3` `pipe`, `5` SHM/memfd.
 
@@ -173,16 +173,14 @@ Because Pop!_OS ships with `kernel.yama.ptrace_scope = 1`, `strace -f -ttt -T` w
 
 ### Methodology
 
-Driven live on a fresh default-config Pulse instance (`PID 3549546`, active-D0 RTX 5090 enabled) using `/dev/uinput` (`python3-evdev` virtual absolute pointer under standard seat ACL, zero root/`sudo`) sending genuine Wayland pointer clicks through `cosmic-comp` → `cosmic-panel`:
-1. Move cursor to neutral coordinate `(2500, 120)` → click Pulse's CPU pill at `(2550, 32)` to open the `440 px` Frosted-Glass Bento popover.
-2. Machine-verify open state (`RssShmem > 4,000 kB` and `Threads >= 10`), wait `0.5 s` for first rendered frame + `activation_token_subscription` init, and record `/proc/<pid>/{status,smaps_rollup,fd}`.
-3. Click the popover header Close (`×`) button at `(3265, 130)` to close.
-4. Machine-verify closed state (`RssShmem < 1,000 kB` and `Threads == 9`), wait `0.3 s` for `malloc_trim(0)` and Wayland thread teardown, and record `/proc/<pid>/{status,smaps_rollup,fd}`.
-5. Repeat for **20 consecutive cycles** (`20/20` opens verified, `20/20` closes verified), then settle `5.0 s` closed.
+Driven live on a fresh default-config `5e87307` Pulse instance (`PID 3886162`, active-D0 RTX 5090 enabled) using `/dev/uinput` (`python3-evdev` virtual absolute pointer under standard seat ACL, zero root/`sudo`) sending genuine Wayland pointer clicks through `cosmic-comp` → `cosmic-panel`, followed by a 5-cycle instant-FD spot-check on final `86c0533` (`PID 3917621`):
+1. Move cursor to a neutral coordinate and click Pulse's CPU pill on the top panel to open the `440 px` Frosted-Glass Bento popover.
+2. Machine-verify open state (`RssShmem > 4,000 kB` and `Threads >= 10`), sample Open (`+1.5 s`), and record `/proc/<pid>/{status,smaps_rollup,fd}`.
+3. Click the popover header Close (`×`) button to close.
+4. Machine-verify closed state (`RssShmem < 1,000 kB` and `Threads == 9`), sample immediately after Close (`+0.3 s` for `malloc_trim(0)`, Wayland thread teardown, and FD drop) and settled after Close (`+1.5 s`), recording `/proc/<pid>/{status,smaps_rollup,fd}`.
+5. Repeat for **20 consecutive cycles** (`20/20` opens verified, `20/20` closes verified), then settle `+5.0 s` closed.
 
 ### Leak Proof Table (`PID 3886162`, Post-Hardening `5e87307`)
-
-Driven live on the fresh default-config `5e87307` Pulse instance (`PID 3886162`, active-D0 RTX 5090 enabled) using `/dev/uinput` (`python3-evdev` virtual absolute pointer under seat ACL, zero `sudo`), sampling each cycle while Open (`+1.5 s`), immediately after Close (`+0.3 s`), and settled after Close (`+1.5 s`), plus a final `+5.0 s` settle:
 
 | Checkpoint | VmRSS | RssAnon | RssShmem | PSS | Threads | Open FDs (+0.3 s → +1.5 s) | Notes |
 | :--- | ---: | ---: | ---: | ---: | :---: | :---: | :--- |
@@ -277,7 +275,7 @@ file target/release/cosmic-ext-applet-pulse
 ldd target/release/cosmic-ext-applet-pulse
 
 # 2. Verify live PID, memory breakdown, thread roster, and open FDs in cosmic-panel
-PID=$(pgrep -n -x cosmic-ext-applet-pulse)
+PID=$(pidof -s cosmic-ext-applet-pulse)
 grep -E 'VmRSS|RssAnon|RssFile|RssShmem|Threads' /proc/$PID/status
 grep -E '^(Rss|Pss):' /proc/$PID/smaps_rollup
 for t in /proc/$PID/task/*; do echo "$(basename "$t") $(cat "$t/comm") $(cat "$t/wchan")"; done
