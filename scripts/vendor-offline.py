@@ -180,6 +180,8 @@ def main() -> int:
                     if not rel or rel.startswith("/") or ".." in Path(rel).parts:
                         continue
                     member.name = rel
+                    if member.islnk() and member.linkname.startswith(prefix):
+                        member.linkname = member.linkname[len(prefix) :]
                     tf.extract(member, dst, filter="data")
             (dst / ".cargo-checksum.json").write_text(
                 json.dumps({"files": {}, "package": checksum}) + "\n", encoding="utf-8"
@@ -194,12 +196,25 @@ def main() -> int:
             'replace-with = "vendored-sources"',
         ]
 
+        used_slugs: set[str] = set()
+        used_sections: set[str] = set()
+
         for (repo_url, qs_key, commit), pkgs in sorted(git_groups.items()):
             qs = dict(qs_key)
             is_primary = (qs_key, commit) == primary_variants[repo_url]
+            collides_with_primary = any(
+                (vendor_dir / f"{pname}-{pver}").exists() for pname, pver in pkgs
+            )
             repo_name = repo_url.rsplit("/", 1)[-1]
-            slug = f"{repo_name}-{commit[:7]}"
-            if is_primary:
+            base_slug = f"{repo_name}-{commit[:7]}"
+            slug = base_slug
+            suffix = 2
+            while slug in used_slugs:
+                slug = f"{base_slug}-{suffix}"
+                suffix += 1
+            used_slugs.add(slug)
+
+            if is_primary and not collides_with_primary and repo_url not in used_sections:
                 target_dir = vendor_dir
                 source_target = "vendored-sources"
                 section_name = repo_url
@@ -207,7 +222,12 @@ def main() -> int:
                 target_dir = vendor_dir / f"_git-{slug}"
                 target_dir.mkdir(parents=True, exist_ok=True)
                 source_target = f"vendored-sources-{slug}"
-                section_name = f"{repo_url}#{commit[:7]}"
+                base_section = f"{repo_url}#{commit[:7]}"
+                section_name = base_section
+                sec_suffix = 2
+                while section_name in used_sections:
+                    section_name = f"{base_section}-{sec_suffix}"
+                    sec_suffix += 1
                 config_blocks.extend(
                     [
                         "",
@@ -215,6 +235,7 @@ def main() -> int:
                         f'directory = "vendor/_git-{slug}"',
                     ]
                 )
+            used_sections.add(section_name)
 
             wanted = set(pkgs)
             copied: dict[tuple[str, str], Path] = {}
@@ -293,6 +314,7 @@ def main() -> int:
         tmp_tar = tmp / "vendor.tar"
         with tarfile.open(tmp_tar, "w") as out_tf:
             out_tf.add(vendor_dir, arcname="vendor")
+        out_tar.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(tmp_tar), str(out_tar))
 
     print(

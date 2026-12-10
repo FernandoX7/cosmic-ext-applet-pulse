@@ -11,13 +11,20 @@ PREFIX := env_var_or_default("PREFIX", "")
 prefix := if PREFIX != "" { PREFIX } else { default_prefix }
 DESTDIR := env_var_or_default("DESTDIR", "")
 destdir := DESTDIR
-rootdir := env_var_or_default("ROOTDIR", "")
-stage_root := if rootdir != "" { rootdir } else { destdir }
+ROOTDIR := env_var_or_default("ROOTDIR", "")
+rootdir := ROOTDIR
+stage_root := trim_end_match(if rootdir != "" { rootdir } else { destdir }, "/")
+norm_prefix := trim_end_match(trim_start_match(prefix, "/"), "/")
+install_prefix := if stage_root != "" {
+    if norm_prefix != "" { stage_root + "/" + norm_prefix } else { stage_root }
+} else {
+    trim_end_match(prefix, "/")
+}
 
-bin_dir := stage_root + prefix + "/bin"
-apps_dir := stage_root + prefix + "/share/applications"
-icons_dir := stage_root + prefix + "/share/icons/hicolor/scalable/apps"
-metainfo_dir := stage_root + prefix + "/share/metainfo"
+bin_dir := install_prefix + "/bin"
+apps_dir := install_prefix + "/share/applications"
+icons_dir := install_prefix + "/share/icons/hicolor/scalable/apps"
+metainfo_dir := install_prefix + "/share/metainfo"
 
 # Auto-enable clang + mold on x86_64 when both are installed locally and caller
 # did not override target linker/rustflags. Keeps Flatpak/CI builds portable.
@@ -74,8 +81,13 @@ vendor:
 build-vendored:
     #!/usr/bin/env bash
     set -euo pipefail
-    if [ ! -d vendor ] && [ -f vendor.tar ]; then
-        tar -xf vendor.tar
+    if [ ! -d vendor ]; then
+        if [ -f vendor.tar ]; then
+            tar -xf vendor.tar
+        else
+            echo "ERROR: neither vendor/ nor vendor.tar found — run 'just vendor' first." >&2
+            exit 1
+        fi
     fi
     if [ -f vendor/config.toml ]; then
         {{cargo_link_env}} cargo build --release --frozen --offline --config vendor/config.toml -p {{bin_name}}
@@ -87,14 +99,16 @@ build-vendored:
 install:
     #!/usr/bin/env bash
     set -euo pipefail
-    if [ ! -x "target/release/{{bin_name}}" ]; then
+    target_dir="${CARGO_TARGET_DIR:-target}"
+    bin_path="${target_dir}/release/{{bin_name}}"
+    if [ ! -x "$bin_path" ]; then
         if [ -f vendor/config.toml ] || [ -f vendor.tar ]; then
             {{just_executable()}} build-vendored
         else
             {{just_executable()}} build-release
         fi
     fi
-    install -Dm755 "target/release/{{bin_name}}" "{{bin_dir}}/{{bin_name}}"
+    install -Dm755 "$bin_path" "{{bin_dir}}/{{bin_name}}"
     install -Dm644 "data/{{app_id}}.desktop" "{{apps_dir}}/{{app_id}}.desktop"
     install -Dm644 "data/icons/hicolor/scalable/apps/{{app_id}}.svg" "{{icons_dir}}/{{app_id}}.svg"
     install -Dm644 "data/icons/hicolor/scalable/apps/{{app_id}}-symbolic.svg" "{{icons_dir}}/{{app_id}}-symbolic.svg"
