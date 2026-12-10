@@ -9,6 +9,7 @@ mod format;
 mod icons;
 mod model;
 mod popup;
+mod sandbox;
 mod top_bar;
 mod views;
 mod visuals;

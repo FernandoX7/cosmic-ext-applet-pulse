@@ -44,6 +44,18 @@ pub(crate) const MAX_OVERVIEW_THERMAL_BARS: usize = 3;
 /// Maximum mount capacity bars with dedicated caches in [`OverviewChartCaches`].
 pub(crate) const MAX_OVERVIEW_MOUNT_BARS: usize = 6;
 
+/// Maximum per-disk sparklines with dedicated caches in [`TabChartCaches`].
+pub(crate) const MAX_TAB_STORAGE_SPARKLINES: usize = 8;
+
+/// Maximum mount capacity bars with dedicated caches in [`TabChartCaches`].
+pub(crate) const MAX_TAB_STORAGE_MOUNT_BARS: usize = 12;
+
+/// Maximum per-NIC sparklines with dedicated caches in [`TabChartCaches`].
+pub(crate) const MAX_TAB_NET_SPARKLINES: usize = 8;
+
+/// Maximum fan gauges with dedicated caches in [`TabChartCaches`].
+pub(crate) const MAX_TAB_SENSOR_FAN_GAUGES: usize = 8;
+
 // ============================================================================
 // 1. Area Sparkline
 // ============================================================================
@@ -159,6 +171,191 @@ impl SparklineSeries {
         }
         out.len = count;
         (out, peak)
+    }
+
+    /// Normalizes `values` by `max_value` into `[0.0, 1.0]`, cleanly downsampling slices
+    /// longer than [`SPARKLINE_MAX_SAMPLES`] (e.g. 300s 5-minute history) into 60 evenly
+    /// averaged points with zero heap allocation.
+    #[allow(dead_code)]
+    pub(crate) fn from_iter_downsampled(values: &[f32], max_value: f32) -> Self {
+        Self::from_slice_mapped_downsampled(values, max_value, |&v| v)
+    }
+
+    /// Extracts, normalizes, and downsamples an arbitrary slice (e.g. `&[HistoryPoint]`)
+    /// into at most [`SPARKLINE_MAX_SAMPLES`] points with zero heap allocation.
+    #[allow(dead_code)]
+    pub(crate) fn from_slice_mapped_downsampled<T>(
+        items: &[T],
+        max_value: f32,
+        mut extract: impl FnMut(&T) -> f32,
+    ) -> Self {
+        if items.is_empty() {
+            return Self::empty();
+        }
+        let denom = if max_value.is_finite() && max_value > 0.0 {
+            max_value
+        } else {
+            100.0
+        };
+        let mut out = Self::empty();
+        let n = items.len();
+        if n <= SPARKLINE_MAX_SAMPLES {
+            for item in items {
+                let raw = extract(item);
+                let norm = if raw.is_finite() && raw > 0.0 {
+                    (raw / denom).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                out.samples[out.len] = norm;
+                out.len += 1;
+            }
+            return out;
+        }
+
+        for (bin, slot) in out.samples.iter_mut().enumerate() {
+            let start = bin * n / SPARKLINE_MAX_SAMPLES;
+            let end = ((bin + 1) * n / SPARKLINE_MAX_SAMPLES)
+                .max(start + 1)
+                .min(n);
+            let mut sum = 0.0_f64;
+            let bucket_len = end - start;
+            for item in &items[start..end] {
+                let raw = extract(item);
+                if raw.is_finite() && raw > 0.0 {
+                    sum += f64::from((raw / denom).clamp(0.0, 1.0));
+                }
+            }
+            #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+            let avg = (sum / bucket_len as f64).clamp(0.0, 1.0) as f32;
+            *slot = avg;
+        }
+        out.len = SPARKLINE_MAX_SAMPLES;
+        out
+    }
+
+    /// Auto-scales an unbounded `f64` throughput slice against `max(peak, min_ceiling)` and
+    /// downsamples slices longer than [`SPARKLINE_MAX_SAMPLES`] into 60 averaged points with
+    /// zero heap allocation, returning `(normalized_series, effective_ceiling)`.
+    #[allow(dead_code)]
+    pub(crate) fn from_slice_auto_scale_downsampled(
+        values: &[f64],
+        min_ceiling: f64,
+    ) -> (Self, f64) {
+        let mut peak = if min_ceiling.is_finite() && min_ceiling > 0.0 {
+            min_ceiling
+        } else {
+            1.0
+        };
+        if values.is_empty() {
+            return (Self::empty(), peak);
+        }
+
+        let n = values.len();
+        if n <= SPARKLINE_MAX_SAMPLES {
+            for &raw in values {
+                if raw.is_finite() && raw > peak {
+                    peak = raw;
+                }
+            }
+            let mut out = Self::empty();
+            for &raw in values {
+                let safe = if raw.is_finite() && raw > 0.0 {
+                    raw
+                } else {
+                    0.0
+                };
+                #[allow(clippy::cast_possible_truncation)]
+                let norm = (safe / peak).clamp(0.0, 1.0) as f32;
+                out.samples[out.len] = norm;
+                out.len += 1;
+            }
+            return (out, peak);
+        }
+
+        let mut bucket_avgs = [0.0_f64; SPARKLINE_MAX_SAMPLES];
+        for (bin, slot) in bucket_avgs.iter_mut().enumerate() {
+            let start = bin * n / SPARKLINE_MAX_SAMPLES;
+            let end = ((bin + 1) * n / SPARKLINE_MAX_SAMPLES)
+                .max(start + 1)
+                .min(n);
+            let mut sum = 0.0_f64;
+            for &raw in &values[start..end] {
+                if raw.is_finite() && raw > 0.0 {
+                    sum += raw;
+                }
+            }
+            #[allow(clippy::cast_precision_loss)]
+            let avg = sum / (end - start) as f64;
+            *slot = avg;
+            if avg > peak {
+                peak = avg;
+            }
+        }
+
+        let mut out = Self::empty();
+        for (bin, &avg) in bucket_avgs.iter().enumerate() {
+            #[allow(clippy::cast_possible_truncation)]
+            let norm = (avg / peak).clamp(0.0, 1.0) as f32;
+            out.samples[bin] = norm;
+        }
+        out.len = SPARKLINE_MAX_SAMPLES;
+        (out, peak)
+    }
+
+    /// Auto-scales a pair of series sharing a common peak ceiling (e.g. Disk Read/Write or
+    /// Network RX/TX from a 60-sample `VecDeque<(f64, f64)>`) with zero heap allocation.
+    #[allow(dead_code)]
+    pub(crate) fn from_iter_pair_auto_scale(
+        iter: impl IntoIterator<Item = (f64, f64)>,
+        min_ceiling: f64,
+    ) -> (Self, Self, f64) {
+        let mut ring_a = [0.0_f64; SPARKLINE_MAX_SAMPLES];
+        let mut ring_b = [0.0_f64; SPARKLINE_MAX_SAMPLES];
+        let mut total = 0_usize;
+        for (a, b) in iter {
+            let sa = if a.is_finite() && a > 0.0 { a } else { 0.0 };
+            let sb = if b.is_finite() && b > 0.0 { b } else { 0.0 };
+            let idx = total % SPARKLINE_MAX_SAMPLES;
+            ring_a[idx] = sa;
+            ring_b[idx] = sb;
+            total = total.saturating_add(1);
+        }
+
+        let count = total.min(SPARKLINE_MAX_SAMPLES);
+        let start = if total > SPARKLINE_MAX_SAMPLES {
+            total % SPARKLINE_MAX_SAMPLES
+        } else {
+            0
+        };
+        let mut peak = if min_ceiling.is_finite() && min_ceiling > 0.0 {
+            min_ceiling
+        } else {
+            1.0
+        };
+        for i in 0..count {
+            let idx = (start + i) % SPARKLINE_MAX_SAMPLES;
+            if ring_a[idx] > peak {
+                peak = ring_a[idx];
+            }
+            if ring_b[idx] > peak {
+                peak = ring_b[idx];
+            }
+        }
+
+        let mut out_a = Self::empty();
+        let mut out_b = Self::empty();
+        for i in 0..count {
+            let idx = (start + i) % SPARKLINE_MAX_SAMPLES;
+            #[allow(clippy::cast_possible_truncation)]
+            {
+                out_a.samples[i] = (ring_a[idx] / peak).clamp(0.0, 1.0) as f32;
+                out_b.samples[i] = (ring_b[idx] / peak).clamp(0.0, 1.0) as f32;
+            }
+        }
+        out_a.len = count;
+        out_b.len = count;
+        (out_a, out_b, peak)
     }
 
     fn from_ring_raw(ring: [f32; SPARKLINE_MAX_SAMPLES], total: usize) -> Self {
@@ -1730,6 +1927,101 @@ impl OverviewChartCaches {
 }
 
 // ============================================================================
+// 7. TabChartCaches (Dedicated Canvas Caches for the 7 Detail Tabs)
+// ============================================================================
+
+/// Dedicated `iced::widget::canvas::Cache` bundle for the 7 detail tabs (`CPU`, `GPU`,
+/// `Sensors`, `Storage`, `Memory`, `Network`, `Power`).
+///
+/// Owned by [`crate::views::tabs::TabUiState`] and cleared on live updates, interactive
+/// toggle changes, theme/config reloads, and popup close (zero-leak RSS).
+#[derive(Debug)]
+pub(crate) struct TabChartCaches {
+    /// CPU tab aggregate utilization sparkline cache (60s or downsampled 5m).
+    pub(crate) cpu_sparkline: canvas::Cache,
+    /// CPU tab per-core utilization bar grid cache.
+    pub(crate) cpu_core_bars: canvas::Cache,
+    /// GPU tab utilization sparkline cache.
+    pub(crate) gpu_sparkline: canvas::Cache,
+    /// GPU tab board power draw vs power limit progress bar cache.
+    pub(crate) gpu_power_bar: canvas::Cache,
+    /// GPU tab VRAM / GTT utilization progress bar cache.
+    pub(crate) gpu_vram_bar: canvas::Cache,
+    /// Sensors tab fan RPM semicircle gauge caches (slots 0..8).
+    pub(crate) sensor_fan_gauges: [canvas::Cache; MAX_TAB_SENSOR_FAN_GAUGES],
+    /// Memory tab RAM utilization sparkline cache (60s or downsampled 5m).
+    pub(crate) memory_sparkline: canvas::Cache,
+    /// Memory tab Active/Cache/Free segmented donut cache.
+    pub(crate) memory_donut: canvas::Cache,
+    /// Memory tab swap/ZRAM utilization progress bar cache.
+    pub(crate) memory_swap_bar: canvas::Cache,
+    /// Storage tab per-disk dual-series R/W sparkline caches (slots 0..8).
+    pub(crate) storage_device_sparklines: [canvas::Cache; MAX_TAB_STORAGE_SPARKLINES],
+    /// Storage tab mounted filesystem capacity progress bar caches (slots 0..12).
+    pub(crate) storage_mount_bars: [canvas::Cache; MAX_TAB_STORAGE_MOUNT_BARS],
+    /// Network tab per-NIC dual-series RX/TX sparkline caches (slots 0..8).
+    pub(crate) net_nic_sparklines: [canvas::Cache; MAX_TAB_NET_SPARKLINES],
+    /// Power tab primary battery state-of-charge progress bar cache.
+    pub(crate) power_battery_bar: canvas::Cache,
+    /// Power tab battery health progress bar cache.
+    pub(crate) power_health_bar: canvas::Cache,
+}
+
+impl Default for TabChartCaches {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TabChartCaches {
+    /// Creates a fresh empty set of detail-tab chart caches.
+    pub(crate) fn new() -> Self {
+        Self {
+            cpu_sparkline: canvas::Cache::new(),
+            cpu_core_bars: canvas::Cache::new(),
+            gpu_sparkline: canvas::Cache::new(),
+            gpu_power_bar: canvas::Cache::new(),
+            gpu_vram_bar: canvas::Cache::new(),
+            sensor_fan_gauges: std::array::from_fn(|_| canvas::Cache::new()),
+            memory_sparkline: canvas::Cache::new(),
+            memory_donut: canvas::Cache::new(),
+            memory_swap_bar: canvas::Cache::new(),
+            storage_device_sparklines: std::array::from_fn(|_| canvas::Cache::new()),
+            storage_mount_bars: std::array::from_fn(|_| canvas::Cache::new()),
+            net_nic_sparklines: std::array::from_fn(|_| canvas::Cache::new()),
+            power_battery_bar: canvas::Cache::new(),
+            power_health_bar: canvas::Cache::new(),
+        }
+    }
+
+    /// Clears every detail-tab chart cache (call on live update, tab switch, theme reload, or popup close).
+    pub(crate) fn clear_all(&self) {
+        self.cpu_sparkline.clear();
+        self.cpu_core_bars.clear();
+        self.gpu_sparkline.clear();
+        self.gpu_power_bar.clear();
+        self.gpu_vram_bar.clear();
+        for c in &self.sensor_fan_gauges {
+            c.clear();
+        }
+        self.memory_sparkline.clear();
+        self.memory_donut.clear();
+        self.memory_swap_bar.clear();
+        for c in &self.storage_device_sparklines {
+            c.clear();
+        }
+        for c in &self.storage_mount_bars {
+            c.clear();
+        }
+        for c in &self.net_nic_sparklines {
+            c.clear();
+        }
+        self.power_battery_bar.clear();
+        self.power_health_bar.clear();
+    }
+}
+
+// ============================================================================
 // Internal Quantization & FNV-1a Helpers
 // ============================================================================
 
@@ -1840,6 +2132,63 @@ mod tests {
         assert!((scaled.as_slice()[1] - 0.25).abs() < 1e-4);
         assert!((scaled.as_slice()[2] - 0.0).abs() < 1e-4);
         assert!((scaled.as_slice()[3] - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn sparkline_downsampling_compresses_300s_history_into_60_points_zero_heap() {
+        assert!(SparklineSeries::from_iter_downsampled(&[], 100.0).is_empty());
+
+        // <= 60 samples preserve exact length without bucketing.
+        let short = [0.0_f32, 25.0, f32::NAN, 100.0];
+        let short_series = SparklineSeries::from_iter_downsampled(&short, 100.0);
+        assert_eq!(short_series.len(), 4);
+        assert!((short_series.as_slice()[1] - 0.25).abs() < 1e-5);
+        assert!((short_series.as_slice()[2] - 0.0).abs() < 1e-5);
+        assert!((short_series.as_slice()[3] - 1.0).abs() < 1e-5);
+
+        // 300 samples (5m @ 1 Hz) downsample cleanly into 60 averaged 5-sample buckets.
+        let mut five_min = [0.0_f32; 300];
+        for (i, slot) in five_min.iter_mut().enumerate() {
+            #[allow(clippy::cast_precision_loss)]
+            {
+                *slot = if i < 5 {
+                    20.0
+                } else if i >= 295 {
+                    80.0
+                } else {
+                    50.0
+                };
+            }
+        }
+        let ds = SparklineSeries::from_iter_downsampled(&five_min, 100.0);
+        assert_eq!(ds.len(), SPARKLINE_MAX_SAMPLES);
+        assert!((ds.as_slice()[0] - 0.20).abs() < 1e-5);
+        assert!((ds.as_slice()[30] - 0.50).abs() < 1e-5);
+        assert!((ds.as_slice()[59] - 0.80).abs() < 1e-5);
+
+        // f64 auto-scale downsampling over 300 points.
+        let mut rates = [0.0_f64; 300];
+        for slot in &mut rates[295..300] {
+            *slot = 4096.0;
+        }
+        let (rate_series, peak) = SparklineSeries::from_slice_auto_scale_downsampled(&rates, 512.0);
+        assert_eq!(rate_series.len(), SPARKLINE_MAX_SAMPLES);
+        assert!((peak - 4096.0).abs() < 1e-6);
+        assert!((rate_series.as_slice()[0] - 0.0).abs() < 1e-5);
+        assert!((rate_series.as_slice()[59] - 1.0).abs() < 1e-5);
+
+        // Dual-series shared ceiling auto-scaling.
+        let (rx, tx, pair_peak) =
+            SparklineSeries::from_iter_pair_auto_scale([(1000.0, 500.0), (2000.0, 4000.0)], 1024.0);
+        assert!((pair_peak - 4000.0).abs() < 1e-6);
+        assert_eq!(rx.len(), 2);
+        assert_eq!(tx.len(), 2);
+        assert!((rx.as_slice()[1] - 0.5).abs() < 1e-5);
+        assert!((tx.as_slice()[1] - 1.0).abs() < 1e-5);
+
+        // TabChartCaches constructs and clears cleanly.
+        let tab_caches = TabChartCaches::new();
+        tab_caches.clear_all();
     }
 
     #[test]

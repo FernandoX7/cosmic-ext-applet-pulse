@@ -6,8 +6,6 @@
 //! and a graceful Flatpak sandbox fallback displaying `UDisks2` drives.
 
 use std::collections::HashSet;
-use std::path::Path;
-use std::sync::LazyLock;
 
 use cosmic::iced::widget::text::Wrapping;
 use cosmic::iced::{Alignment, Length};
@@ -72,17 +70,6 @@ const FLATPAK_SANDBOX_NOTE: &str = "Host mount capacity hidden in Flatpak sandbo
 
 /// Concise 1-line note shown on non-Flatpak hosts when mounts are empty while drives exist.
 const MOUNTS_UNAVAILABLE_NOTE: &str = "Mounted filesystem capacities unavailable";
-
-/// Cached Flatpak sandbox detection so `view()` never performs filesystem stats per frame.
-static IN_FLATPAK: LazyLock<bool> = LazyLock::new(detect_flatpak_sandbox);
-
-fn detect_flatpak_sandbox() -> bool {
-    std::env::var_os("FLATPAK_ID").is_some() || Path::new("/.flatpak-info").exists()
-}
-
-fn is_flatpak_sandbox() -> bool {
-    *IN_FLATPAK
-}
 
 /// Unprivileged SMART health badge classification for a storage drive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -204,7 +191,7 @@ struct StorageCardModel {
 ///
 /// Clicking the card emits [`Message::SelectTab`] for [`TabId::Storage`].
 pub(crate) fn view<'a>(ctx: &OverviewContext<'a>) -> Element<'a, Message> {
-    let model = build_storage_card_model(ctx, is_flatpak_sandbox());
+    let model = build_storage_card_model(ctx, crate::sandbox::is_flatpak());
     render_storage_card(ctx, &model)
 }
 

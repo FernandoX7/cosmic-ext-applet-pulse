@@ -4,11 +4,9 @@
 //! Core `libcosmic` COSMIC panel applet controller for Pulse.
 
 use std::any::TypeId;
-use std::ffi::OsStr;
-use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use cosmic::app::Task;
 use cosmic::applet::cosmic_panel_config::CosmicPanelBackground;
@@ -29,6 +27,7 @@ use crate::popup::{PopupViewProps, popup_positioner_limits, view_popup};
 use crate::top_bar::{
     view_top_bar, visible_horizontal_bar_width_px, visible_vertical_bar_height_px,
 };
+use crate::views::tabs::{HistoryRange, TabUiState, toggle_pin_sensor_item};
 use crate::widgets::charts::OverviewChartCaches;
 
 /// Messages handled by [`PulseApplet`].
@@ -63,6 +62,35 @@ pub enum Message {
     Bridge(BridgeEvent),
     /// Live configuration update pushed from `cosmic-config` v1.
     ConfigChanged(Box<PulseConfig>),
+    /// User switched the CPU detail tab sparkline window (`60s` vs `5m`).
+    #[allow(dead_code)]
+    SetCpuHistoryRange(HistoryRange),
+    /// User switched the Memory detail tab sparkline window (`60s` vs `5m`).
+    #[allow(dead_code)]
+    SetMemoryHistoryRange(HistoryRange),
+    /// User selected a specific GPU (PCI BDF or DRM card name) on the GPU tab.
+    #[allow(dead_code)]
+    SelectGpu(String),
+    /// User toggled opt-in Tier-2 `/proc/<pid>/fdinfo` DRM engine profiling on the GPU tab.
+    #[allow(dead_code)]
+    ToggleGpuFdinfo(bool),
+    /// User toggled pinning a canonical `hwmon` sensor to the COSMIC top bar from the Sensors tab.
+    #[allow(dead_code)]
+    PinSensorToTopBar {
+        /// Canonical cross-reboot sensor key (`SensorId::canonical_key()`).
+        sensor_key: String,
+        /// Friendly display label for the pinned pill.
+        label: String,
+    },
+    /// User requested an immediate `UDisks2` SMART cache invalidation and refresh on the Storage tab.
+    #[allow(dead_code)]
+    RefreshSmart,
+    /// User toggled showing non-VPN virtual interfaces on the Network tab.
+    #[allow(dead_code)]
+    ToggleShowVirtualNics(bool),
+    /// User toggled showing VPN tunnel interfaces on the Network tab.
+    #[allow(dead_code)]
+    ToggleShowVpnNics(bool),
 }
 
 /// Action returned by [`PopoverNavState`] transitions for [`PulseApplet`] to execute.
@@ -257,6 +285,8 @@ pub(crate) struct PulseApplet {
     overview_caches: OverviewChartCaches,
     popup_snapshot: Option<Box<SystemSnapshot>>,
     popup_history: Vec<HistoryPoint>,
+    popup_history_300s: Vec<HistoryPoint>,
+    tab_ui: TabUiState,
     paused: bool,
     settings_focus_top_bar: bool,
     /// Channel sender for Wayland XDG activation tokens (strictly scoped to open popover).
@@ -274,7 +304,7 @@ impl PulseApplet {
         };
         let popover_open = self.nav.is_open();
         let active_tab = popover_open.then_some(self.nav.active_tab);
-        let poll_plan = self.config.required_poll_mask(popover_open, active_tab);
+        let poll_plan = self.config.required_poll_plan(popover_open, active_tab);
         let interval = Duration::from_millis(self.config.effective_poll_ms(popover_open));
         let smart_cache_ttl = self.config.effective_smart_cache_duration();
 
@@ -283,6 +313,7 @@ impl PulseApplet {
                 poll_plan,
                 interval,
                 popover_open,
+                active_tab,
                 smart_cache_ttl,
                 config: Arc::clone(&self.config),
                 theme_ctx: self.appearance.panel,
@@ -311,6 +342,7 @@ impl PulseApplet {
         } else {
             self.overview_caches.clear_all();
         }
+        self.tab_ui.caches.clear_all();
         self.sync_schedule(true);
 
         // Route popup creation through `Action::Surface(app_popup(...))` so `libcosmic`
@@ -355,10 +387,13 @@ impl PulseApplet {
         self.popup_snapshot = None;
         self.popup_history.clear();
         self.popup_history.shrink_to_fit();
+        self.popup_history_300s.clear();
+        self.popup_history_300s.shrink_to_fit();
         self.paused = false;
         self.settings_focus_top_bar = false;
         self.token_tx = None;
         self.overview_caches.clear_all();
+        self.tab_ui.clear_transient_on_close();
         self.sync_schedule(false);
         // Release transient popup layout/snapshot/canvas heap pages immediately back to the OS.
         crate::trim_heap();
@@ -403,7 +438,18 @@ impl PulseApplet {
                 dirty_visuals,
                 popup_snapshot,
                 popup_history,
+                popup_history_300s,
+                smart_updated,
+                smart_refresh_done,
             } => {
+                // Settle one-shot SMART refresh completion before generation filtering so a
+                // concurrent config/theme generation bump never wedges `smart_refreshing = true`.
+                if smart_updated {
+                    self.tab_ui.smart_last_refreshed_at = Some(Instant::now());
+                    self.tab_ui.smart_refreshing = false;
+                } else if smart_refresh_done {
+                    self.tab_ui.smart_refreshing = false;
+                }
                 if !should_accept_bridge_frame(panel.generation, self.render_generation) {
                     return;
                 }
@@ -423,6 +469,16 @@ impl PulseApplet {
                     popup_history,
                 ) && let Some(ref snap) = self.popup_snapshot
                 {
+                    if let Some(history_300s) = popup_history_300s {
+                        self.popup_history_300s = history_300s;
+                    } else if !matches!(self.nav.active_tab, TabId::Cpu | TabId::Memory)
+                        && !self.popup_history_300s.is_empty()
+                    {
+                        self.popup_history_300s.clear();
+                        self.popup_history_300s.shrink_to_fit();
+                    }
+                    self.tab_ui.record_snapshot(snap);
+                    self.tab_ui.caches.clear_all();
                     let _ = self.overview_caches.invalidate_for_update(
                         snap,
                         &self.popup_history,
@@ -433,6 +489,74 @@ impl PulseApplet {
         }
     }
 
+    fn open_settings_tab(&mut self, focus_top_bar: bool) -> Task<Message> {
+        self.settings_focus_top_bar = focus_top_bar;
+        let action = self
+            .nav
+            .on_select_tab(TabId::Settings, self.config.click_behavior);
+        self.execute_nav_action(action)
+    }
+
+    fn handle_select_tab(&mut self, tab: TabId) -> Task<Message> {
+        if tab != TabId::Settings {
+            self.settings_focus_top_bar = false;
+        }
+        if !matches!(tab, TabId::Cpu | TabId::Memory) && !self.popup_history_300s.is_empty() {
+            self.popup_history_300s.clear();
+            self.popup_history_300s.shrink_to_fit();
+        }
+        self.tab_ui.caches.clear_all();
+        let action = self.nav.on_select_tab(tab, self.config.click_behavior);
+        self.execute_nav_action(action)
+    }
+
+    fn handle_config_changed(&mut self, next_config: PulseConfig) {
+        if next_config == *self.config {
+            return;
+        }
+        self.config = Arc::new(next_config);
+        self.nav.clamp_active_pill(self.config.top_bar.items.len());
+        self.render_generation = self.render_generation.wrapping_add(1);
+        self.sync_visual_cache_count(true);
+        self.overview_caches.clear_all();
+        self.tab_ui.caches.clear_all();
+        self.sync_schedule(true);
+    }
+
+    fn handle_toggle_gpu_fdinfo(&mut self, enabled: bool) {
+        if self.config.enable_gpu_fdinfo == enabled {
+            return;
+        }
+        let mut updated = (*self.config).clone();
+        updated.enable_gpu_fdinfo = enabled;
+        let _ = updated.save();
+        self.config = Arc::new(updated);
+        self.render_generation = self.render_generation.wrapping_add(1);
+        self.tab_ui.caches.clear_all();
+        self.sync_schedule(true);
+    }
+
+    fn handle_pin_sensor_to_top_bar(&mut self, sensor_key: String, label: &str) {
+        let mut updated = (*self.config).clone();
+        let _ = toggle_pin_sensor_item(&mut updated.top_bar.items, sensor_key, label);
+        let _ = updated.save();
+        self.config = Arc::new(updated);
+        self.nav.clamp_active_pill(self.config.top_bar.items.len());
+        self.render_generation = self.render_generation.wrapping_add(1);
+        self.sync_visual_cache_count(true);
+        self.overview_caches.clear_all();
+        self.tab_ui.caches.clear_all();
+        self.sync_schedule(true);
+    }
+
+    fn handle_refresh_smart(&mut self) {
+        if let Some(ref poller) = self.poller
+            && poller.force_refresh_smart()
+        {
+            self.tab_ui.smart_refreshing = true;
+        }
+    }
+
     fn refresh_theme_appearance(&mut self, next: ThemeAppearance) {
         if apply_theme_appearance_change(
             &mut self.appearance,
@@ -440,6 +564,7 @@ impl PulseApplet {
             &mut self.render_generation,
             &mut self.overview_caches,
         ) {
+            self.tab_ui.caches.clear_all();
             self.sync_visual_cache_count(true);
             self.sync_schedule(true);
         }
@@ -561,6 +686,8 @@ impl Application for PulseApplet {
             overview_caches: OverviewChartCaches::new(),
             popup_snapshot: None,
             popup_history: Vec::new(),
+            popup_history_300s: Vec::new(),
+            tab_ui: TabUiState::new(),
             paused: false,
             settings_focus_top_bar: false,
             token_tx: None,
@@ -589,6 +716,7 @@ impl Application for PulseApplet {
         self.render_generation = self.render_generation.wrapping_add(1);
         self.sync_visual_cache_count(true);
         self.overview_caches.clear_all();
+        self.tab_ui.caches.clear_all();
         self.sync_schedule(true);
         Task::none()
     }
@@ -655,13 +783,7 @@ impl Application for PulseApplet {
                 let action = self.nav.on_fallback_clicked(self.config.click_behavior);
                 self.execute_nav_action(action)
             }
-            Message::SelectTab(tab) => {
-                if tab != TabId::Settings {
-                    self.settings_focus_top_bar = false;
-                }
-                let action = self.nav.on_select_tab(tab, self.config.click_behavior);
-                self.execute_nav_action(action)
-            }
+            Message::SelectTab(tab) => self.handle_select_tab(tab),
             Message::TogglePause => {
                 self.paused = !self.paused;
                 if !self.paused && self.nav.is_open() {
@@ -669,20 +791,8 @@ impl Application for PulseApplet {
                 }
                 Task::none()
             }
-            Message::OpenSettings => {
-                self.settings_focus_top_bar = false;
-                let action = self
-                    .nav
-                    .on_select_tab(TabId::Settings, self.config.click_behavior);
-                self.execute_nav_action(action)
-            }
-            Message::OpenCustomizeTopBar => {
-                self.settings_focus_top_bar = true;
-                let action = self
-                    .nav
-                    .on_select_tab(TabId::Settings, self.config.click_behavior);
-                self.execute_nav_action(action)
-            }
+            Message::OpenSettings => self.open_settings_tab(false),
+            Message::OpenCustomizeTopBar => self.open_settings_tab(true),
             Message::LaunchSystemMonitor => self.handle_launch_system_monitor(),
             Message::ActivationToken(update) => match self.handle_activation_token_update(update) {
                 TokenUpdateAction::SpawnSystemMonitor(token) => {
@@ -709,15 +819,46 @@ impl Application for PulseApplet {
                 Task::none()
             }
             Message::ConfigChanged(next_config) => {
-                if *next_config == *self.config {
-                    return Task::none();
-                }
-                self.config = Arc::new(*next_config);
-                self.nav.clamp_active_pill(self.config.top_bar.items.len());
-                self.render_generation = self.render_generation.wrapping_add(1);
-                self.sync_visual_cache_count(true);
-                self.overview_caches.clear_all();
-                self.sync_schedule(true);
+                self.handle_config_changed(*next_config);
+                Task::none()
+            }
+            Message::SetCpuHistoryRange(range) => {
+                self.tab_ui.cpu_history_range = range;
+                self.tab_ui.caches.cpu_sparkline.clear();
+                Task::none()
+            }
+            Message::SetMemoryHistoryRange(range) => {
+                self.tab_ui.memory_history_range = range;
+                self.tab_ui.caches.memory_sparkline.clear();
+                Task::none()
+            }
+            Message::SelectGpu(gpu_key) => {
+                self.tab_ui.selected_gpu_key = Some(gpu_key);
+                self.tab_ui.caches.gpu_sparkline.clear();
+                self.tab_ui.caches.gpu_power_bar.clear();
+                self.tab_ui.caches.gpu_vram_bar.clear();
+                Task::none()
+            }
+            Message::ToggleGpuFdinfo(enabled) => {
+                self.handle_toggle_gpu_fdinfo(enabled);
+                Task::none()
+            }
+            Message::PinSensorToTopBar { sensor_key, label } => {
+                self.handle_pin_sensor_to_top_bar(sensor_key, &label);
+                Task::none()
+            }
+            Message::RefreshSmart => {
+                self.handle_refresh_smart();
+                Task::none()
+            }
+            Message::ToggleShowVirtualNics(show) => {
+                self.tab_ui.show_virtual_nics = show;
+                self.tab_ui.caches.clear_all();
+                Task::none()
+            }
+            Message::ToggleShowVpnNics(show) => {
+                self.tab_ui.show_vpn_nics = show;
+                self.tab_ui.caches.clear_all();
                 Task::none()
             }
         }
@@ -747,11 +888,14 @@ impl Application for PulseApplet {
             config: &self.config,
             snapshot: self.popup_snapshot.as_deref(),
             history_60s: &self.popup_history,
+            history_300s: &self.popup_history_300s,
             theme_ctx: self.appearance.popup,
             active_tab: self.nav.active_tab,
             paused: self.paused,
             settings_focus_top_bar: self.settings_focus_top_bar,
             overview_caches: &self.overview_caches,
+            tab_ui: &self.tab_ui,
+            in_flatpak: crate::sandbox::is_flatpak(),
         })
     }
 
@@ -934,17 +1078,6 @@ fn matches_pending_monitor_exec(pending: Option<u64>, exec: &str) -> bool {
         .is_some_and(|seq| seq == expected_seq)
 }
 
-fn detect_flatpak_sandbox(flatpak_id_env: Option<&OsStr>, flatpak_info_exists: bool) -> bool {
-    flatpak_id_env.is_some() || flatpak_info_exists
-}
-
-fn is_flatpak_sandbox() -> bool {
-    detect_flatpak_sandbox(
-        std::env::var_os("FLATPAK_ID").as_deref(),
-        Path::new("/.flatpak-info").exists(),
-    )
-}
-
 /// Builds the Flatpak-aware command specification for launching `cosmic-monitor`.
 fn build_system_monitor_command(
     is_flatpak: bool,
@@ -984,7 +1117,7 @@ fn build_system_monitor_command(
 /// Spawns `cosmic-monitor` (or `flatpak-spawn --host ... cosmic-monitor`) on the existing
 /// Tokio runtime and reaps the child cleanly with zero zombies and zero extra OS threads.
 fn spawn_system_monitor_task(token: Option<&str>) -> Task<Message> {
-    let spec = build_system_monitor_command(is_flatpak_sandbox(), token);
+    let spec = build_system_monitor_command(crate::sandbox::is_flatpak(), token);
     cosmic::iced::Task::future(async move {
         let mut cmd = spec.into_std_command();
         if let Ok(child) = cmd.spawn() {
@@ -1442,6 +1575,8 @@ mod tests {
             overview_caches: OverviewChartCaches::new(),
             popup_snapshot: None,
             popup_history: Vec::new(),
+            popup_history_300s: Vec::new(),
+            tab_ui: TabUiState::new(),
             paused: false,
             settings_focus_top_bar: false,
             token_tx: None,
@@ -1472,12 +1607,9 @@ mod tests {
 
     #[test]
     fn system_monitor_command_construction_for_native_and_flatpak() {
-        assert!(!detect_flatpak_sandbox(None, false));
-        assert!(detect_flatpak_sandbox(
-            Some(OsStr::new("io.github.fernandox7.CosmicExtAppletPulse")),
-            false
-        ));
-        assert!(detect_flatpak_sandbox(None, true));
+        assert!(!crate::sandbox::detect_flatpak(false, false));
+        assert!(crate::sandbox::detect_flatpak(true, false));
+        assert!(crate::sandbox::detect_flatpak(false, true));
 
         // Native without token.
         let native_no_tok = build_system_monitor_command(false, None);
@@ -1651,5 +1783,100 @@ mod tests {
             MonitorLaunchAction::SpawnNow(None)
         );
         assert!(applet.token_tx.is_none());
+    }
+
+    #[test]
+    fn tab_ui_messages_bridge_frame_and_popup_close_preserve_zero_leak_state() {
+        let mut applet = test_applet();
+        let popup_id = window::Id::unique();
+        applet.nav.on_opened(popup_id, TabId::Cpu, None);
+
+        let _ = applet.update(Message::SetCpuHistoryRange(HistoryRange::Min5));
+        assert_eq!(applet.tab_ui.cpu_history_range, HistoryRange::Min5);
+
+        let _ = applet.update(Message::SetMemoryHistoryRange(HistoryRange::Min5));
+        assert_eq!(applet.tab_ui.memory_history_range, HistoryRange::Min5);
+
+        let _ = applet.update(Message::SelectGpu(String::from("0000:02:00.0")));
+        assert_eq!(
+            applet.tab_ui.selected_gpu_key.as_deref(),
+            Some("0000:02:00.0")
+        );
+
+        let _ = applet.update(Message::ToggleShowVirtualNics(true));
+        assert!(applet.tab_ui.show_virtual_nics);
+
+        let _ = applet.update(Message::ToggleShowVpnNics(false));
+        assert!(!applet.tab_ui.show_vpn_nics);
+
+        // Bridge frame populates 300s history, per-disk/NIC rolling histories, and clears smart_refreshing.
+        applet.tab_ui.smart_refreshing = true;
+        let mut snap = SystemSnapshot::default();
+        snap.storage.disks.push(pulse_telemetry::DiskIoSnapshot {
+            name: String::from("nvme0n1"),
+            read_bytes_per_sec: 4096.0,
+            write_bytes_per_sec: 1024.0,
+            ..Default::default()
+        });
+        snap.network
+            .interfaces
+            .push(pulse_telemetry::NetworkInterfaceSnapshot {
+                name: String::from("enp1s0"),
+                rx_bytes_per_sec: 2048.0,
+                tx_bytes_per_sec: 512.0,
+                rx_bytes_total: 1000,
+                tx_bytes_total: 500,
+                ..Default::default()
+            });
+        let pt = HistoryPoint::from_snapshot(&snap);
+        applet.handle_bridge_event(BridgeEvent::Frame {
+            panel: applet.panel_frame.clone(),
+            dirty_visuals: crate::model::DirtyVisualMask::NONE,
+            popup_snapshot: Some(Box::new(snap)),
+            popup_history: Some(vec![pt]),
+            popup_history_300s: Some(vec![pt, pt]),
+            smart_updated: true,
+            smart_refresh_done: true,
+        });
+        assert_eq!(applet.popup_history_300s.len(), 2);
+        assert_eq!(applet.tab_ui.disk_histories.len(), 1);
+        assert_eq!(applet.tab_ui.nic_histories.len(), 1);
+        assert_eq!(applet.tab_ui.nic_session_baselines.len(), 1);
+        assert!(applet.tab_ui.smart_last_refreshed_at.is_some());
+        assert!(!applet.tab_ui.smart_refreshing);
+
+        // Switching away from Cpu/Memory drops transient 300s history buffer immediately.
+        let _ = applet.update(Message::SelectTab(TabId::Storage));
+        assert_eq!(applet.popup_history_300s.len(), 0);
+
+        // Closing popup clears & shrinks all transient histories and baselines (0-leak RSS).
+        applet.nav.clear_closed();
+        applet.finish_popup_close();
+        assert!(applet.popup_snapshot.is_none());
+        assert_eq!(applet.popup_history.len(), 0);
+        assert_eq!(applet.popup_history_300s.len(), 0);
+        assert_eq!(applet.tab_ui.disk_histories.len(), 0);
+        assert_eq!(applet.tab_ui.nic_histories.len(), 0);
+        assert_eq!(applet.tab_ui.nic_session_baselines.len(), 0);
+        assert!(!applet.tab_ui.smart_refreshing);
+
+        // Stale-generation frame carrying `smart_refresh_done` still clears `smart_refreshing`
+        // without accepting the stale panel frame.
+        applet.render_generation = 7;
+        applet.tab_ui.smart_refreshing = true;
+        applet.tab_ui.smart_last_refreshed_at = None;
+        let mut stale_panel = applet.panel_frame.clone();
+        stale_panel.generation = 6;
+        applet.handle_bridge_event(BridgeEvent::Frame {
+            panel: stale_panel,
+            dirty_visuals: crate::model::DirtyVisualMask::NONE,
+            popup_snapshot: None,
+            popup_history: None,
+            popup_history_300s: None,
+            smart_updated: true,
+            smart_refresh_done: true,
+        });
+        assert!(!applet.tab_ui.smart_refreshing);
+        assert!(applet.tab_ui.smart_last_refreshed_at.is_some());
     }
 }

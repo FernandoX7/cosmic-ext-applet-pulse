@@ -13,16 +13,13 @@ use cosmic::iced::widget::text::Wrapping;
 use cosmic::iced::{Alignment, Length, Limits};
 use cosmic::{Core, Element, font, widget};
 use pulse_config::{PulseConfig, TabId, ThemeContext};
-use pulse_telemetry::{GpuPowerState, HistoryPoint, SystemSnapshot};
+use pulse_telemetry::{HistoryPoint, SystemSnapshot};
 
 use crate::applet::Message;
-use crate::format::{
-    fmt_bytes_compact, fmt_cpu_freq_mhz, fmt_fan_rpm, fmt_net_rate, fmt_percent, fmt_storage_rate,
-    fmt_temp, fmt_watts,
-};
 use crate::views::footer::{self, FooterProps};
 use crate::views::header::{self, HeaderProps};
 use crate::views::overview;
+use crate::views::tabs::{self, TabContext, TabUiState};
 use crate::widgets::charts::OverviewChartCaches;
 
 /// Minimum floating popover width in logical pixels (overrides `libcosmic`'s 360 px clamp).
@@ -64,11 +61,14 @@ pub(crate) struct PopupViewProps<'a> {
     pub(crate) config: &'a PulseConfig,
     pub(crate) snapshot: Option<&'a SystemSnapshot>,
     pub(crate) history_60s: &'a [HistoryPoint],
+    pub(crate) history_300s: &'a [HistoryPoint],
     pub(crate) theme_ctx: ThemeContext,
     pub(crate) active_tab: TabId,
     pub(crate) paused: bool,
     pub(crate) settings_focus_top_bar: bool,
     pub(crate) overview_caches: &'a OverviewChartCaches,
+    pub(crate) tab_ui: &'a TabUiState,
+    pub(crate) in_flatpak: bool,
 }
 
 /// Renders the complete Pulse floating popover shell wrapped in `core.applet.popup_container`
@@ -130,14 +130,29 @@ fn render_tab_body<'a>(props: &PopupViewProps<'a>) -> Element<'a, Message> {
             props.overview_caches,
             props.paused,
         ),
-        TabId::Cpu => render_cpu_summary(props.config, snap),
-        TabId::Gpu => render_gpu_summary(props.config, snap),
-        TabId::Sensors => render_fans_sensors_summary(props.config, snap),
-        TabId::Storage => render_storage_summary(props.config, snap),
-        TabId::Memory => render_memory_summary(props.config, snap),
-        TabId::Network => render_network_summary(props.config, snap),
-        TabId::Power => render_power_summary(snap),
         TabId::Settings => render_settings_summary(props.config, props.settings_focus_top_bar),
+        detail_tab => {
+            let tab_ctx = TabContext::new(
+                props.config,
+                snap,
+                props.history_60s,
+                props.history_300s,
+                props.theme_ctx,
+                props.tab_ui,
+                props.paused,
+                props.in_flatpak,
+            );
+            match detail_tab {
+                TabId::Cpu => tabs::tab_cpu::view(&tab_ctx),
+                TabId::Gpu => tabs::tab_gpu::view(&tab_ctx),
+                TabId::Sensors => tabs::tab_sensors::view(&tab_ctx),
+                TabId::Storage => tabs::tab_storage::view(&tab_ctx),
+                TabId::Memory => tabs::tab_memory::view(&tab_ctx),
+                TabId::Network => tabs::tab_net::view(&tab_ctx),
+                TabId::Power => tabs::tab_power::view(&tab_ctx),
+                TabId::Overview | TabId::Settings => unreachable!(),
+            }
+        }
     }
 }
 
@@ -154,321 +169,6 @@ fn kv_row<'a>(label: impl Into<String>, value: impl Into<String>) -> Element<'a,
                 .wrapping(Wrapping::None),
         )
         .into()
-}
-
-fn render_cpu_summary<'a>(
-    config: &'a PulseConfig,
-    snap: &'a SystemSnapshot,
-) -> Element<'a, Message> {
-    let mut col = widget::column::with_capacity(6)
-        .spacing(6)
-        .push(kv_row(
-            "Aggregate Usage",
-            fmt_percent(snap.cpu.usage_percent, 1).to_string(),
-        ))
-        .push(kv_row(
-            "Package Temp",
-            fmt_temp(snap.cpu.coretemp.package_celsius, config.units.temp, 1).to_string(),
-        ))
-        .push(kv_row(
-            "Avg Frequency",
-            fmt_cpu_freq_mhz(snap.cpu.avg_freq_mhz).to_string(),
-        ))
-        .push(kv_row("Logical Cores", format!("{}", snap.cpu.cores.len())));
-
-    if let Some(load) = snap.cpu.load_avg {
-        col = col.push(kv_row(
-            "Load Avg (1/5/15m)",
-            format!("{:.2} / {:.2} / {:.2}", load.one, load.five, load.fifteen),
-        ));
-    }
-
-    if let Some(ref gov) = snap.cpu.governor {
-        col = col.push(kv_row("Governor", gov.clone()));
-    }
-
-    col.into()
-}
-
-fn render_gpu_summary<'a>(
-    config: &'a PulseConfig,
-    snap: &'a SystemSnapshot,
-) -> Element<'a, Message> {
-    let mut col = widget::column::with_capacity(6).spacing(6);
-
-    if snap.nvidia_gpus.is_empty() && snap.drm_gpus.is_empty() {
-        return col
-            .push(widget::text::caption("No supported GPUs detected"))
-            .into();
-    }
-
-    for nv in &snap.nvidia_gpus {
-        let status = match nv.power_state {
-            GpuPowerState::SuspendedD3 => String::from("Suspended (D3cold)"),
-            GpuPowerState::Transitioning => String::from("Waking…"),
-            GpuPowerState::Active | GpuPowerState::Unknown => {
-                #[allow(clippy::cast_precision_loss)]
-                let pct = nv.gpu_util_percent.map(|v| v as f32);
-                format!(
-                    "{} · {} · {}",
-                    fmt_percent(pct, 0),
-                    fmt_temp(nv.temperature_celsius, config.units.temp, 0),
-                    fmt_watts(nv.power_draw_watts, 0),
-                )
-            }
-        };
-        col = col.push(kv_row(nv.name.clone(), status));
-    }
-
-    for drm in &snap.drm_gpus {
-        let status = format!(
-            "{} · {}",
-            fmt_percent(drm.gpu_busy_percent, 0),
-            drm.act_freq_mhz
-                .or(drm.cur_freq_mhz)
-                .map_or_else(|| String::from("-- MHz"), |m| format!("{m} MHz")),
-        );
-        col = col.push(kv_row(
-            format!("{} ({})", drm.card_name, drm.driver),
-            status,
-        ));
-    }
-
-    col.into()
-}
-
-fn render_fans_sensors_summary<'a>(
-    config: &'a PulseConfig,
-    snap: &'a SystemSnapshot,
-) -> Element<'a, Message> {
-    let mut col = widget::column::with_capacity(8).spacing(5);
-
-    if snap.hwmon.fans.is_empty() {
-        col = col.push(kv_row("Fans", "none detected"));
-    } else {
-        for fan in snap.hwmon.fans.iter().take(4) {
-            col = col.push(kv_row(
-                format!("{}: {}", fan.chip_name, fan.label),
-                fmt_fan_rpm(Some(fan.rpm)).to_string(),
-            ));
-        }
-    }
-
-    let mut temp_shown = 0_usize;
-    for (chip, sensor) in snap.hwmon.all_temperatures() {
-        if config.is_sensor_id_hidden(&sensor.id) {
-            continue;
-        }
-        let key = sensor.id.canonical_key();
-        let label = config.resolve_sensor_label(&key, &sensor.label);
-        col = col.push(kv_row(
-            format!("{}: {label}", chip.chip_name),
-            fmt_temp(Some(sensor.value), config.units.temp, 1).to_string(),
-        ));
-        temp_shown += 1;
-        if temp_shown >= 5 {
-            break;
-        }
-    }
-
-    if temp_shown == 0 && snap.hwmon.fans.is_empty() {
-        col = col.push(widget::text::caption("No hwmon sensors detected"));
-    }
-
-    col.into()
-}
-
-fn render_storage_summary<'a>(
-    config: &'a PulseConfig,
-    snap: &'a SystemSnapshot,
-) -> Element<'a, Message> {
-    let mut col = widget::column::with_capacity(8).spacing(5);
-
-    if snap.storage.disks.is_empty() {
-        col = col.push(kv_row("Block Devices", "none detected"));
-    } else {
-        for disk in snap.storage.disks.iter().take(3) {
-            let io = format!(
-                "{} {}",
-                fmt_storage_rate('↓', disk.read_bytes_per_sec, config.units.size_standard, 1),
-                fmt_storage_rate('↑', disk.write_bytes_per_sec, config.units.size_standard, 1),
-            );
-            col = col.push(kv_row(disk.name.clone(), io));
-        }
-    }
-
-    for mount in snap.storage.mounts.iter().take(3) {
-        col = col.push(kv_row(
-            mount.mount_point.clone(),
-            format!(
-                "{} ({})",
-                fmt_bytes_compact(mount.used_bytes, config.units.size_standard, 1),
-                fmt_percent(Some(mount.usage_percent), 0),
-            ),
-        ));
-    }
-
-    if !snap.storage.smart.is_empty() {
-        for smart in snap.storage.smart.iter().take(2) {
-            let health = match smart.healthy {
-                Some(true) => "Healthy",
-                Some(false) => "Warning",
-                None => "Unknown",
-            };
-            col = col.push(kv_row(
-                format!("SMART {}", smart.device_name),
-                format!(
-                    "{health} · {}",
-                    fmt_temp(smart.temperature_celsius, config.units.temp, 0)
-                ),
-            ));
-        }
-    }
-
-    col.into()
-}
-
-fn render_memory_summary<'a>(
-    config: &'a PulseConfig,
-    snap: &'a SystemSnapshot,
-) -> Element<'a, Message> {
-    let mem = &snap.memory;
-    let std = config.units.size_standard;
-
-    let mut col = widget::column::with_capacity(6)
-        .spacing(6)
-        .push(kv_row(
-            "Used RAM",
-            format!(
-                "{} / {} ({})",
-                fmt_bytes_compact(mem.used_kib.saturating_mul(1024), std, 1),
-                fmt_bytes_compact(mem.total_kib.saturating_mul(1024), std, 1),
-                fmt_percent(Some(mem.usage_percent), 1),
-            ),
-        ))
-        .push(kv_row(
-            "Available",
-            fmt_bytes_compact(mem.available_kib.saturating_mul(1024), std, 1).to_string(),
-        ))
-        .push(kv_row(
-            "Cache + Buffers",
-            fmt_bytes_compact(
-                mem.cached_kib
-                    .saturating_add(mem.buffers_kib)
-                    .saturating_mul(1024),
-                std,
-                1,
-            )
-            .to_string(),
-        ));
-
-    if mem.swap_total_kib > 0 {
-        col = col.push(kv_row(
-            "Swap",
-            format!(
-                "{} / {}",
-                fmt_bytes_compact(mem.swap_used_kib.saturating_mul(1024), std, 1),
-                fmt_bytes_compact(mem.swap_total_kib.saturating_mul(1024), std, 1),
-            ),
-        ));
-    }
-
-    if let Some(zram) = mem.zram_devices.first() {
-        let ratio = zram
-            .compression_ratio()
-            .map_or_else(|| String::from("--"), |r| format!("{r:.2}×"));
-        col = col.push(kv_row(format!("ZRAM ({})", zram.name), ratio));
-    }
-
-    col.into()
-}
-
-fn render_network_summary<'a>(
-    config: &'a PulseConfig,
-    snap: &'a SystemSnapshot,
-) -> Element<'a, Message> {
-    let mut col = widget::column::with_capacity(6).spacing(5);
-
-    let physical: Vec<_> = snap
-        .network
-        .interfaces
-        .iter()
-        .filter(|i| !i.is_virtual)
-        .take(4)
-        .collect();
-
-    if physical.is_empty() {
-        return col
-            .push(widget::text::caption(
-                "No physical network interfaces detected",
-            ))
-            .into();
-    }
-
-    for nic in physical {
-        let rates = format!(
-            "{}  {}",
-            fmt_net_rate(
-                '↓',
-                nic.rx_bytes_per_sec,
-                config.units.net,
-                config.units.size_standard,
-                1,
-            ),
-            fmt_net_rate(
-                '↑',
-                nic.tx_bytes_per_sec,
-                config.units.net,
-                config.units.size_standard,
-                1,
-            ),
-        );
-        let label = match nic.wifi.as_ref().and_then(|w| w.ssid.as_deref()) {
-            Some(ssid) => format!("{} ({ssid})", nic.name),
-            None => nic.name.clone(),
-        };
-        col = col.push(kv_row(label, rates));
-    }
-
-    col.into()
-}
-
-fn render_power_summary(snap: &SystemSnapshot) -> Element<'_, Message> {
-    let mut col = widget::column::with_capacity(6).spacing(6);
-
-    let ac_str = match snap.power.ac_online {
-        Some(true) => "Connected",
-        Some(false) => "On Battery",
-        None => "Unknown",
-    };
-    col = col.push(kv_row("AC Power", ac_str));
-
-    if let Some(ref mode) = snap.power.graphics_mode {
-        col = col.push(kv_row("Graphics Mode", format!("{mode:?}")));
-    }
-
-    if snap.power.batteries.is_empty() {
-        col = col.push(widget::text::caption("No batteries detected"));
-    } else {
-        for bat in &snap.power.batteries {
-            col = col.push(kv_row(
-                format!("{} ({:?})", bat.name, bat.status),
-                format!(
-                    "{} · {}",
-                    fmt_percent(bat.capacity_percent, 0),
-                    fmt_watts(bat.power_watts, 1),
-                ),
-            ));
-            if let Some(health) = bat.health_percent {
-                col = col.push(kv_row(
-                    "Battery Health",
-                    fmt_percent(Some(health), 1).to_string(),
-                ));
-            }
-        }
-    }
-
-    col.into()
 }
 
 fn render_settings_summary(config: &PulseConfig, focus_top_bar: bool) -> Element<'_, Message> {

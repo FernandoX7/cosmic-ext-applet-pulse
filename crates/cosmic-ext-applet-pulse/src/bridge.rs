@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 use cosmic::iced::Subscription;
 use cosmic::iced::futures::Stream;
 use futures_util::SinkExt as _;
-use pulse_config::{PollMask, PollPlan, PulseConfig, ThemeContext};
+use pulse_config::{PollMask, PollPlan, PulseConfig, TabId, ThemeContext};
 use pulse_telemetry::{
     HistoryPoint, NetCollector, PowerCollector, PowerSnapshot, SmartHealthSnapshot,
     StorageCollector, SystemSnapshot, TelemetryEngine, WifiInfo,
@@ -58,6 +58,7 @@ pub(crate) struct PollerSchedule {
     pub(crate) poll_plan: PollPlan,
     pub(crate) interval: Duration,
     pub(crate) popover_open: bool,
+    pub(crate) active_tab: Option<TabId>,
     pub(crate) smart_cache_ttl: Duration,
     pub(crate) config: Arc<PulseConfig>,
     pub(crate) theme_ctx: ThemeContext,
@@ -74,6 +75,7 @@ impl Default for PollerSchedule {
             poll_plan,
             interval,
             popover_open: false,
+            active_tab: None,
             smart_cache_ttl,
             config,
             theme_ctx: ThemeContext::cosmic_dark(),
@@ -88,12 +90,14 @@ struct ColdDbusRequest {
     mask: PollMask,
     smart_ttl: Duration,
     force_meta: bool,
+    force_smart: bool,
 }
 
 /// Cold-Tier D-Bus results merged back into `TelemetryEngine` on `pulse-poller`.
 #[derive(Debug, Clone, Default)]
 struct ColdDbusUpdate {
     smart: Option<Vec<SmartHealthSnapshot>>,
+    smart_refresh_done: bool,
     wifi: Option<Vec<(String, WifiInfo)>>,
     power: Option<PowerSnapshot>,
 }
@@ -131,8 +135,23 @@ impl PollerHandle {
                 mask: cold_mask,
                 smart_ttl,
                 force_meta: immediate,
+                force_smart: false,
             });
         }
+    }
+
+    /// Invalidates the `UDisks2` SMART TTL cache and immediately triggers a fresh SMART query.
+    ///
+    /// Returns `true` when the request was enqueued on the cold D-Bus worker.
+    pub(crate) fn force_refresh_smart(&self) -> bool {
+        self.cold_tx
+            .try_send(ColdDbusRequest {
+                mask: PollMask::STORAGE_SMART,
+                smart_ttl: Duration::ZERO,
+                force_meta: false,
+                force_smart: true,
+            })
+            .is_ok()
     }
 }
 
@@ -148,6 +167,12 @@ pub(crate) enum BridgeEvent {
         popup_snapshot: Option<Box<SystemSnapshot>>,
         /// Chronological 60s history slice cloned ONLY while the popover is open (`None` when closed).
         popup_history: Option<Vec<HistoryPoint>>,
+        /// Chronological 300s (5m) history slice cloned ONLY when popover is open on `Cpu` or `Memory`.
+        popup_history_300s: Option<Vec<HistoryPoint>>,
+        /// `true` when fresh `UDisks2` SMART health data was applied since the last committed frame.
+        smart_updated: bool,
+        /// `true` when an explicit SMART refresh attempt completed (success or error).
+        smart_refresh_done: bool,
     },
 }
 
@@ -227,6 +252,13 @@ struct DirtyGateState {
     generation: u64,
 }
 
+/// Pending one-shot SMART refresh notification flags carried across `TrySendError::Full` retries.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct PendingSmartFlags {
+    smart_updated: bool,
+    smart_refresh_done: bool,
+}
+
 impl DirtyGateState {
     const fn new() -> Self {
         Self {
@@ -244,6 +276,7 @@ impl DirtyGateState {
         &self,
         engine: &TelemetryEngine,
         schedule: &PollerSchedule,
+        smart_flags: PendingSmartFlags,
     ) -> Option<(BridgeEvent, GateCommit)> {
         let snap = engine.latest();
         let (panel, render_key, visual_keys) = build_panel_frame(
@@ -261,13 +294,16 @@ impl DirtyGateState {
 
         let gen_changed = self.generation != schedule.generation;
         let dirty_visuals = diff_visual_keys(&self.visual_keys, &visual_keys, gen_changed);
-        let (popup_snapshot, popup_history) = if schedule.popover_open {
+        let (popup_snapshot, popup_history, popup_history_300s) = if schedule.popover_open {
+            let history_300s = matches!(schedule.active_tab, Some(TabId::Cpu | TabId::Memory))
+                .then(|| engine.history_300s().iter().copied().collect());
             (
                 Some(Box::new(snap.clone())),
                 Some(engine.history_60s().iter().copied().collect()),
+                history_300s,
             )
         } else {
-            (None, None)
+            (None, None, None)
         };
 
         let event = BridgeEvent::Frame {
@@ -275,6 +311,9 @@ impl DirtyGateState {
             dirty_visuals,
             popup_snapshot,
             popup_history,
+            popup_history_300s,
+            smart_updated: smart_flags.smart_updated,
+            smart_refresh_done: smart_flags.smart_refresh_done,
         };
         let commit = GateCommit {
             render_key,
@@ -342,6 +381,7 @@ impl ColdPokeState {
             mask: due_mask,
             smart_ttl: schedule.smart_cache_ttl,
             force_meta: false,
+            force_smart: false,
         })
     }
 }
@@ -356,6 +396,7 @@ fn run_poller_loop(
     let mut schedule = PollerSchedule::default();
     let mut gate = DirtyGateState::new();
     let mut cold_poke = ColdPokeState::default();
+    let mut pending_smart = PendingSmartFlags::default();
 
     // Block cleanly until `PulseApplet::update(BridgeEvent::Ready)` delivers the actual
     // loaded `PulseConfig` schedule before Sweep #1. Never speculatively sweep a default
@@ -364,34 +405,47 @@ fn run_poller_loop(
         return;
     };
     let mut received_schedule = matches!(first_cmd, PollerCommand::UpdateSchedule { .. });
-    apply_poller_command(&mut engine, &mut schedule, &mut cold_poke, first_cmd);
+    apply_poller_command(
+        &mut engine,
+        &mut schedule,
+        &mut cold_poke,
+        &mut pending_smart,
+        first_cmd,
+    );
     while !received_schedule {
         let Ok(next_cmd) = cmd_rx.recv() else {
             return;
         };
         received_schedule = matches!(next_cmd, PollerCommand::UpdateSchedule { .. });
-        apply_poller_command(&mut engine, &mut schedule, &mut cold_poke, next_cmd);
+        apply_poller_command(
+            &mut engine,
+            &mut schedule,
+            &mut cold_poke,
+            &mut pending_smart,
+            next_cmd,
+        );
     }
     while let Ok(extra) = cmd_rx.try_recv() {
-        apply_poller_command(&mut engine, &mut schedule, &mut cold_poke, extra);
+        apply_poller_command(
+            &mut engine,
+            &mut schedule,
+            &mut cold_poke,
+            &mut pending_smart,
+            extra,
+        );
     }
 
     let mut sweeps_completed: u64 = 0;
 
     loop {
         engine.set_coretemp_mode(schedule.poll_plan.coretemp_mode);
+        engine.set_rtd3_sleep_guard(schedule.config.rtd3_sleep_guard);
+        engine.set_gpu_tab_active(schedule.popover_open && schedule.active_tab == Some(TabId::Gpu));
         let _ = engine.sweep(schedule.poll_plan.mask);
         sweeps_completed = sweeps_completed.saturating_add(1);
 
-        if let Some((ev, staged)) = gate.prepare(&engine, &schedule) {
-            match event_tx.try_send(ev) {
-                Ok(()) => gate.commit(staged),
-                Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
-                    // Leave prior committed `render_key`, `visual_keys`, and `generation` intact
-                    // so the next tick retries with exact `DirtyVisualMask` diffing.
-                }
-                Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => break,
-            }
+        if !emit_prepared_frame(&mut gate, &engine, &schedule, &mut pending_smart, event_tx) {
+            break;
         }
 
         if let Some(cold_req) = cold_poke.due_request(&schedule, Instant::now()) {
@@ -414,11 +468,21 @@ fn run_poller_loop(
 
             match cmd_rx.recv_timeout(remaining) {
                 Ok(cmd) => {
-                    let mut trigger_immediate =
-                        apply_poller_command(&mut engine, &mut schedule, &mut cold_poke, cmd);
+                    let mut trigger_immediate = apply_poller_command(
+                        &mut engine,
+                        &mut schedule,
+                        &mut cold_poke,
+                        &mut pending_smart,
+                        cmd,
+                    );
                     while let Ok(extra) = cmd_rx.try_recv() {
-                        trigger_immediate |=
-                            apply_poller_command(&mut engine, &mut schedule, &mut cold_poke, extra);
+                        trigger_immediate |= apply_poller_command(
+                            &mut engine,
+                            &mut schedule,
+                            &mut cold_poke,
+                            &mut pending_smart,
+                            extra,
+                        );
                     }
                     if trigger_immediate {
                         break;
@@ -431,11 +495,42 @@ fn run_poller_loop(
     }
 }
 
+/// Attempts to emit a prepared frame and settles one-shot SMART notification flags.
+///
+/// Returns `false` if the UI event channel has closed (signaling the poller loop to exit).
+fn emit_prepared_frame(
+    gate: &mut DirtyGateState,
+    engine: &TelemetryEngine,
+    schedule: &PollerSchedule,
+    pending_smart: &mut PendingSmartFlags,
+    event_tx: &tokio::sync::mpsc::Sender<BridgeEvent>,
+) -> bool {
+    if let Some((ev, staged)) = gate.prepare(engine, schedule, *pending_smart) {
+        match event_tx.try_send(ev) {
+            Ok(()) => {
+                gate.commit(staged);
+                *pending_smart = PendingSmartFlags::default();
+            }
+            Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
+                // Leave prior committed `render_key`, `visual_keys`, `generation`, and
+                // `pending_smart` intact so the next tick retries cleanly.
+            }
+            Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => return false,
+        }
+    } else {
+        // Closed and visually unchanged: discard one-shot SMART flags so a stale completion
+        // never stamps `smart_last_refreshed_at = Instant::now()` on a future popover open.
+        *pending_smart = PendingSmartFlags::default();
+    }
+    true
+}
+
 /// Applies a single [`PollerCommand`] and returns `true` if an immediate sweep should run.
 fn apply_poller_command(
     engine: &mut TelemetryEngine,
     schedule: &mut PollerSchedule,
     cold_poke: &mut ColdPokeState,
+    pending_smart: &mut PendingSmartFlags,
     cmd: PollerCommand,
 ) -> bool {
     match cmd {
@@ -446,16 +541,29 @@ fn apply_poller_command(
             let interval_shortened = next.interval < schedule.interval;
             let mask_expanded = !schedule.poll_plan.mask.contains(next.poll_plan.mask);
             let generation_changed = next.generation != schedule.generation;
+            let tab_changed = next.popover_open && next.active_tab != schedule.active_tab;
+            let rtd3_changed = next.config.rtd3_sleep_guard != schedule.config.rtd3_sleep_guard;
             let cold_mask = next.poll_plan.mask & COLD_DBUS_MASK;
             if !cold_mask.is_empty() {
                 cold_poke.note_schedule_poke(cold_mask, Instant::now());
             }
             *schedule = next;
-            immediate || interval_shortened || mask_expanded || generation_changed
+            immediate
+                || interval_shortened
+                || mask_expanded
+                || generation_changed
+                || tab_changed
+                || rtd3_changed
         }
         PollerCommand::ApplyColdDbus(update) => {
             if let Some(smart) = update.smart {
                 engine.storage_mut().set_cached_smart(smart);
+                cold_poke.last_smart_poke = Some(Instant::now());
+                pending_smart.smart_updated = true;
+                pending_smart.smart_refresh_done = true;
+            }
+            if update.smart_refresh_done {
+                pending_smart.smart_refresh_done = true;
             }
             if let Some(wifi) = update.wifi {
                 engine.network_mut().replace_cached_wifi(wifi);
@@ -515,22 +623,39 @@ impl ColdDbusRunner {
     }
 
     async fn refresh(&mut self, req: &ColdDbusRequest) -> Option<ColdDbusUpdate> {
-        if self.last_smart_ttl != req.smart_ttl {
+        if !req.smart_ttl.is_zero() && self.last_smart_ttl != req.smart_ttl {
             self.storage = StorageCollector::new().with_smart_ttl(req.smart_ttl);
             self.last_smart_ttl = req.smart_ttl;
         }
 
-        let conn = self.ensure_connection().await?.clone();
+        let Some(conn) = self.ensure_connection().await.cloned() else {
+            return req.force_smart.then(|| ColdDbusUpdate {
+                smart_refresh_done: true,
+                ..ColdDbusUpdate::default()
+            });
+        };
         let now = Instant::now();
         let mut update = ColdDbusUpdate::default();
         let mut changed = false;
 
-        if req.mask.contains(PollMask::STORAGE_SMART)
-            && self.storage.is_smart_cache_expired()
-            && let Ok(smart) = self.storage.refresh_smart_dbus(&conn).await
-        {
-            update.smart = Some(smart.to_vec());
-            changed = true;
+        if req.mask.contains(PollMask::STORAGE_SMART) {
+            if req.force_smart {
+                self.storage.invalidate_smart_cache();
+            }
+            if req.force_smart || self.storage.is_smart_cache_expired() {
+                match self.storage.refresh_smart_dbus(&conn).await {
+                    Ok(smart) => {
+                        update.smart = Some(smart.to_vec());
+                        update.smart_refresh_done = true;
+                        changed = true;
+                    }
+                    Err(_) if req.force_smart => {
+                        update.smart_refresh_done = true;
+                        changed = true;
+                    }
+                    Err(_) => {}
+                }
+            }
         }
 
         if req.mask.contains(PollMask::NETWORK_WIFI) {
@@ -581,39 +706,39 @@ mod tests {
 
         // Sweep 1: closed, first frame -> MUST emit.
         let _ = engine.sweep(schedule.poll_plan.mask);
-        let first = gate.prepare(&engine, &schedule);
+        let first = gate.prepare(&engine, &schedule, PendingSmartFlags::default());
         assert!(first.is_some(), "initial frame must always emit");
         if let Some((
             BridgeEvent::Frame {
                 popup_snapshot,
                 popup_history,
+                popup_history_300s,
+                smart_updated,
                 ..
             },
             staged,
         )) = first
         {
-            assert!(
-                popup_snapshot.is_none(),
-                "closed ticks must not clone full SystemSnapshot"
-            );
-            assert!(
-                popup_history.is_none(),
-                "closed ticks must not clone 60s HistoryPoint buffer"
-            );
+            assert!(popup_snapshot.is_none());
+            assert!(popup_history.is_none());
+            assert!(popup_history_300s.is_none());
+            assert!(!smart_updated);
             gate.commit(staged);
         }
 
         // Sweep 2..19: fill sparkline len up to SPARKLINE_BINS (18) so len stabilizes.
         for _ in 0..20 {
             let _ = engine.sweep(schedule.poll_plan.mask);
-            if let Some((_, staged)) = gate.prepare(&engine, &schedule) {
+            if let Some((_, staged)) =
+                gate.prepare(&engine, &schedule, PendingSmartFlags::default())
+            {
                 gate.commit(staged);
             }
         }
 
         // Steady-state idle tick with identical fixture data: MUST return None!
         let _ = engine.sweep(schedule.poll_plan.mask);
-        let steady = gate.prepare(&engine, &schedule);
+        let steady = gate.prepare(&engine, &schedule, PendingSmartFlags::default());
         assert!(
             steady.is_none(),
             "unchanged closed tick must emit zero UI messages"
@@ -622,7 +747,7 @@ mod tests {
         // Generation bump (e.g. config or theme change) when channel is full (uncommitted):
         // next retry MUST still emit with `DirtyVisualMask::ALL` intact!
         schedule.generation = 1;
-        let dropped_on_full = gate.prepare(&engine, &schedule);
+        let dropped_on_full = gate.prepare(&engine, &schedule, PendingSmartFlags::default());
         assert!(
             matches!(
                 dropped_on_full,
@@ -637,7 +762,7 @@ mod tests {
             "config generation bump must emit ALL dirty visuals"
         );
         // Simulate TrySendError::Full by NOT calling `gate.commit(...)`.
-        let retry_after_full = gate.prepare(&engine, &schedule);
+        let retry_after_full = gate.prepare(&engine, &schedule, PendingSmartFlags::default());
         assert!(
             retry_after_full.is_some(),
             "dropped frame must retry on next tick"
@@ -651,14 +776,16 @@ mod tests {
             gate.commit(staged);
         }
 
-        // Popover open: MUST emit full SystemSnapshot even if panel key is unchanged!
+        // Popover open on Overview: MUST emit full SystemSnapshot & 60s history, but NO 300s history!
         schedule.popover_open = true;
-        let on_open = gate.prepare(&engine, &schedule);
+        schedule.active_tab = Some(TabId::Overview);
+        let on_open = gate.prepare(&engine, &schedule, PendingSmartFlags::default());
         assert!(on_open.is_some(), "open popover must emit snapshot updates");
         if let Some((
             BridgeEvent::Frame {
                 popup_snapshot,
                 popup_history,
+                popup_history_300s,
                 ..
             },
             staged,
@@ -672,6 +799,72 @@ mod tests {
                 popup_history.as_ref().is_some_and(|h| !h.is_empty()),
                 "open popover must attach populated 60s history"
             );
+            assert!(
+                popup_history_300s.is_none(),
+                "Overview tab must NOT clone 300s history"
+            );
+            gate.commit(staged);
+        }
+    }
+
+    #[test]
+    fn dirty_gate_attaches_300s_history_only_on_cpu_and_memory_tabs() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut engine = TelemetryEngine::with_roots(dir.path(), dir.path());
+        let mut gate = DirtyGateState::new();
+        let mut schedule = PollerSchedule {
+            popover_open: true,
+            ..PollerSchedule::default()
+        };
+        let _ = engine.sweep(schedule.poll_plan.mask);
+
+        for tab in [TabId::Cpu, TabId::Memory] {
+            schedule.active_tab = Some(tab);
+            let frame = gate
+                .prepare(&engine, &schedule, PendingSmartFlags::default())
+                .expect("open tab frame");
+            let (
+                BridgeEvent::Frame {
+                    popup_history_300s, ..
+                },
+                staged,
+            ) = frame
+            else {
+                panic!("expected Frame");
+            };
+            assert!(
+                popup_history_300s.as_ref().is_some_and(|h| !h.is_empty()),
+                "{tab:?} tab must attach 300s history"
+            );
+            gate.commit(staged);
+        }
+
+        for tab in [
+            TabId::Overview,
+            TabId::Gpu,
+            TabId::Sensors,
+            TabId::Storage,
+            TabId::Network,
+            TabId::Power,
+            TabId::Settings,
+        ] {
+            schedule.active_tab = Some(tab);
+            let frame = gate
+                .prepare(&engine, &schedule, PendingSmartFlags::default())
+                .expect("open tab frame");
+            let (
+                BridgeEvent::Frame {
+                    popup_history_300s, ..
+                },
+                staged,
+            ) = frame
+            else {
+                panic!("expected Frame");
+            };
+            assert!(
+                popup_history_300s.is_none(),
+                "{tab:?} tab must not allocate 300s history"
+            );
             gate.commit(staged);
         }
     }
@@ -682,6 +875,7 @@ mod tests {
         let mut engine = TelemetryEngine::with_roots(dir.path(), dir.path());
         let mut schedule = PollerSchedule::default();
         let mut cold_poke = ColdPokeState::default();
+        let mut pending_smart = PendingSmartFlags::default();
 
         // Shortening interval or expanding PollMask requests immediate sweep.
         let mut next = schedule.clone();
@@ -690,6 +884,7 @@ mod tests {
             &mut engine,
             &mut schedule,
             &mut cold_poke,
+            &mut pending_smart,
             PollerCommand::UpdateSchedule {
                 schedule: next,
                 immediate: false,
@@ -702,6 +897,7 @@ mod tests {
             &mut engine,
             &mut schedule,
             &mut cold_poke,
+            &mut pending_smart,
             PollerCommand::UpdateSchedule {
                 schedule: same,
                 immediate: false,
@@ -716,6 +912,7 @@ mod tests {
                 temperature_celsius: Some(39.0),
                 ..Default::default()
             }]),
+            smart_refresh_done: true,
             wifi: Some(vec![(
                 String::from("wlp1s0"),
                 WifiInfo {
@@ -733,8 +930,11 @@ mod tests {
             &mut engine,
             &mut schedule,
             &mut cold_poke,
+            &mut pending_smart,
             PollerCommand::ApplyColdDbus(cold)
         ));
+        assert!(pending_smart.smart_updated);
+        assert!(pending_smart.smart_refresh_done);
         assert_eq!(engine.network_mut().cached_wifi_iter().count(), 1);
         let snap = engine.sweep(PollMask::DISK_IO | PollMask::POWER_BATTERY);
         assert_eq!(snap.storage.smart.len(), 1);
@@ -753,6 +953,7 @@ mod tests {
             &mut engine,
             &mut schedule,
             &mut cold_poke,
+            &mut pending_smart,
             PollerCommand::ApplyColdDbus(disconnect)
         ));
         assert_eq!(engine.network_mut().cached_wifi_iter().count(), 0);
@@ -785,6 +986,7 @@ mod tests {
                 mask: PollMask::NETWORK_WIFI,
                 smart_ttl: Duration::from_secs(60),
                 force_meta: false,
+                force_smart: false,
             })
         );
 
@@ -796,6 +998,7 @@ mod tests {
                 mask: PollMask::STORAGE_SMART | PollMask::NETWORK_WIFI,
                 smart_ttl: Duration::from_secs(60),
                 force_meta: false,
+                force_smart: false,
             })
         );
     }
@@ -812,5 +1015,98 @@ mod tests {
         drop(cmd_tx);
         run_poller_loop(engine, &cmd_rx, &event_tx, &cold_tx);
         assert!(event_rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn popup_close_does_not_force_immediate_resweep_and_closed_ticks_clear_pending_smart() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut engine = TelemetryEngine::with_roots(dir.path(), dir.path());
+        let mut gate = DirtyGateState::new();
+        let mut cold_poke = ColdPokeState::default();
+        let mut pending_smart = PendingSmartFlags::default();
+
+        // Start with an open popover on TabId::Storage (fast 1000 ms open interval).
+        let mut schedule = PollerSchedule {
+            popover_open: true,
+            active_tab: Some(TabId::Storage),
+            interval: Duration::from_millis(1_000),
+            ..PollerSchedule::default()
+        };
+        schedule.poll_plan = schedule
+            .config
+            .required_poll_plan(true, Some(TabId::Storage));
+
+        // Switching to another tab while open triggers an immediate sweep.
+        let mut switch_tab = schedule.clone();
+        switch_tab.active_tab = Some(TabId::Cpu);
+        switch_tab.poll_plan = switch_tab.config.required_poll_plan(true, Some(TabId::Cpu));
+        assert!(apply_poller_command(
+            &mut engine,
+            &mut schedule,
+            &mut cold_poke,
+            &mut pending_smart,
+            PollerCommand::UpdateSchedule {
+                schedule: switch_tab,
+                immediate: false,
+            }
+        ));
+
+        // Closing the popover (`popover_open = false, active_tab = None, immediate = false`)
+        // MUST NOT trigger a spurious immediate sweep.
+        let mut closed = schedule.clone();
+        closed.popover_open = false;
+        closed.active_tab = None;
+        closed.interval = Duration::from_millis(2_000);
+        closed.poll_plan = closed.config.required_poll_plan(false, None);
+        assert!(!apply_poller_command(
+            &mut engine,
+            &mut schedule,
+            &mut cold_poke,
+            &mut pending_smart,
+            PollerCommand::UpdateSchedule {
+                schedule: closed,
+                immediate: false,
+            }
+        ));
+
+        // Stabilize closed panel key so `gate.prepare` returns `None`.
+        let (event_tx, mut event_rx) = tokio::sync::mpsc::channel::<BridgeEvent>(4);
+        for _ in 0..22 {
+            let _ = engine.sweep(schedule.poll_plan.mask);
+            assert!(emit_prepared_frame(
+                &mut gate,
+                &engine,
+                &schedule,
+                &mut pending_smart,
+                &event_tx
+            ));
+            while event_rx.try_recv().is_ok() {}
+        }
+
+        // If SMART finishes while closed and visually unchanged, `pending_smart` MUST be cleared
+        // so it does not linger and stamp a stale timestamp on a future popover open.
+        pending_smart = PendingSmartFlags {
+            smart_updated: true,
+            smart_refresh_done: true,
+        };
+        let _ = engine.sweep(schedule.poll_plan.mask);
+        assert!(emit_prepared_frame(
+            &mut gate,
+            &engine,
+            &schedule,
+            &mut pending_smart,
+            &event_tx
+        ));
+        assert!(event_rx.try_recv().is_err());
+        assert_eq!(pending_smart, PendingSmartFlags::default());
+
+        // `force_refresh_smart` returns true when enqueued and false when channel is full/closed.
+        let (cmd_tx, _cmd_rx) = mpsc::channel::<PollerCommand>();
+        let (cold_tx, cold_rx) = tokio::sync::mpsc::channel::<ColdDbusRequest>(1);
+        let handle = PollerHandle { cmd_tx, cold_tx };
+        assert!(handle.force_refresh_smart());
+        assert!(!handle.force_refresh_smart()); // channel full (cap 1)
+        drop(cold_rx);
+        assert!(!handle.force_refresh_smart()); // channel closed
     }
 }
