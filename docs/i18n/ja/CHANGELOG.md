@@ -18,6 +18,11 @@
 
 このファイルの形式は [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) に基づいており、本プロジェクトは [セマンティック バージョニング](https://semver.org/spec/v2.0.0.html) に準拠しています。
 
+## [0.1.1] - 2026-12-10
+
+### 修正
+- **Flatpak 内部バインドマウントのフィルタリング（`crates/pulse-telemetry`）：** Flatpak 内で実行する際、アプリごとの `/var/{cache,config,data,tmp}` およびホームディレクトリ配下の設定・テーマ用バインドマウント（`/.config`、`/.var/app`、`/.local/share/{flatpak,fonts,icons,themes}`、`/.fonts`、`/.icons`、`/.themes`）を `is_flatpak_internal_mount()` で除外するように修正しました。これにより `/var/tmp` などのコンテナパスが `storage.mounts`、概要のストレージカード、ストレージタブ、トップバー表示、ディスク通知へ漏れるのを防ぎつつ、ネイティブ環境のホストマウントや Flatseal で許可されたマウントはそのまま維持されます。
+
 ## [0.1.0] - 2026-12-10
 
 **Pulse** の最初の公開リリースです。Pulse は Pop!_OS COSMIC™ 26.04+ デスクトップ向けにネイティブで構築された、厳格な読み取り専用のハードウェアテレメトリ＆センサーモニターアプレットです。
@@ -80,4 +85,5 @@
 - **Pop!_OS 上での 440 px 多言語表示のライブ修正（`cf39170`、`176def4`）：** Pop!_OS 26.04 の `cosmic-panel` 上でドイツ語、ロシア語、簡体字中国語、日本語をライブで監査し（12/12 ビューでピクセル単位の崩れなし、ポップアップのログエラー `0`）、コンパクトな概要カードのタイトル、メモリの凡例ラベル（`de`、`ru`、`ja`、`pl`）、フッターのボタン、プリセットのタイトルを各言語で引き締め、440 px に 1 行できれいに収まるようにしました。
 - **11 言語版リリースのフットプリント検証（`docs/PERFORMANCE.md`）：** 最終的なストリップ済み fat-LTO リリースバイナリは `22,417,632` B（`21.38 MiB`、1 言語の基準値比 `+904.38 KiB` / `+4.31%`）、ネイティブ `.deb` は `6,537,296` B（`6.23 MiB`、`+163.37 KiB` / `+2.63%`）で、`Cargo.lock` の依存関係の変更はゼロ。`de_DE.UTF-8` でのコールドスタート後、閉じた状態の Active-D0 アイドルをライブでスポットチェックしました（VmRSS `51.07 MiB` / PSS `46.68 MiB` / `RssAnon` `+844 kB` / SHM 差分 `0 kB` / `9` スレッド / `74` FD）。
 
+[0.1.1]: https://github.com/FernandoX7/cosmic-ext-applet-pulse/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/FernandoX7/cosmic-ext-applet-pulse/releases/tag/v0.1.0

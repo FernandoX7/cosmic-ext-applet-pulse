@@ -19,6 +19,11 @@ Tutte le modifiche rilevanti a **Pulse** (`cosmic-ext-applet-pulse`) saranno doc
 Il formato si basa su [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 e questo progetto aderisce al [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1] - 2026-12-10
+
+### Corretto
+- **Filtraggio dei bind-mount interni di Flatpak (`crates/pulse-telemetry`):** Esclusi i bind-mount per app `/var/{cache,config,data,tmp}` e i bind-mount di configurazione/temi nella home utente (`/.config`, `/.var/app`, `/.local/share/{flatpak,fonts,icons,themes}`, `/.fonts`, `/.icons`, `/.themes`) in `is_flatpak_internal_mount()` durante l'esecuzione in Flatpak, evitando che percorsi del container come `/var/tmp` trapelino in `storage.mounts`, nella scheda Archiviazione del riepilogo, nella scheda Dischi, negli indicatori della barra superiore o negli avvisi disco, preservando i mount nativi e quelli concessi tramite Flatseal.
+
 ## [0.1.0] - 2026-12-10
 
 Primo rilascio pubblico di **Pulse**, un'applet rigorosamente in sola lettura per il monitoraggio della telemetria hardware e dei sensori, sviluppata nativamente per il desktop Pop!_OS COSMIC™ 26.04+.
@@ -81,4 +86,5 @@ Primo rilascio pubblico di **Pulse**, un'applet rigorosamente in sola lettura pe
 - **Correzioni visive multilingue dal vivo a 440 px su Pop!_OS (`cf39170`, `176def4`):** verificati dal vivo tedesco, russo, cinese semplificato e giapponese in Pop!_OS 26.04 `cosmic-panel` (12/12 viste perfette al pixel, `0` errori di log dei popup), compattando i titoli delle schede del Riepilogo, le etichette della legenda della memoria (`de`, `ru`, `ja`, `pl`), i pulsanti del piè di pagina e i titoli dei profili in tutte le lingue per un adattamento pulito su una sola riga a 440 px.
 - **Footprint di rilascio verificato in 11 lingue (`docs/PERFORMANCE.md`):** binario di release finale stripped con fat LTO di `22,417,632` B (`21.38 MiB`, `+904.38 KiB` / `+4.31%` rispetto alla base a 1 lingua), `.deb` nativo di `6,537,296` B (`6.23 MiB`, `+163.37 KiB` / `+2.63%`), zero modifiche alle dipendenze di `Cargo.lock` e verifica a campione dal vivo in `de_DE.UTF-8`, con avvio a freddo a riposo e riquadro chiuso in D0 attivo (`51.07 MiB` VmRSS / `46.68 MiB` PSS / `+844 kB` `RssAnon` / `0 kB` di delta SHM / `9` thread / `74` FD).
 
+[0.1.1]: https://github.com/FernandoX7/cosmic-ext-applet-pulse/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/FernandoX7/cosmic-ext-applet-pulse/releases/tag/v0.1.0

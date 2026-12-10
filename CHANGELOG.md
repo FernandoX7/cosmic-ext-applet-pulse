@@ -19,6 +19,11 @@ All notable changes to **Pulse** (`cosmic-ext-applet-pulse`) will be documented 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1] - 2026-12-10
+
+### Fixed
+- **Flatpak Internal Bind-Mount Filtering (`crates/pulse-telemetry`):** Excluded Flatpak's unconditional per-app `/var/{cache,config,data,tmp}` and user-home dotdir config/theme bind mounts (`/.config`, `/.var/app`, `/.local/share/{flatpak,fonts,icons,themes}`, `/.fonts`, `/.icons`, `/.themes`) in `is_flatpak_internal_mount()` when running inside Flatpak, preventing container paths such as `/var/tmp` from leaking into `storage.mounts`, Overview Storage cards, Storage tab rows, top-bar pills, or disk alerts while preserving native host mounts and user-granted Flatseal mounts.
+
 ## [0.1.0] - 2026-12-10
 
 Initial public release of **Pulse** — a strictly read-only hardware telemetry and sensor monitor applet built natively for the Pop!_OS COSMIC™ 26.04+ desktop.
@@ -81,4 +86,5 @@ Initial public release of **Pulse** — a strictly read-only hardware telemetry 
 - **Live 440 px Pop!_OS Multi-Locale Visual Fixes (`cf39170`, `176def4`):** Audited German, Russian, Simplified Chinese, and Japanese live inside Pop!_OS 26.04 `cosmic-panel` (12/12 views pixel-clean, `0` popup log errors), tightening compact Overview card titles, memory legend labels (`de`, `ru`, `ja`, `pl`), footer buttons, and preset titles across locales for clean 440 px single-line fit.
 - **Verified 11-Locale Release Footprint (`docs/PERFORMANCE.md`):** Final stripped fat-LTO release binary `22,417,632` B (`21.38 MiB`, `+904.38 KiB` / `+4.31%` vs. 1-locale baseline), native `.deb` `6,537,296` B (`6.23 MiB`, `+163.37 KiB` / `+2.63%`), zero `Cargo.lock` dependency changes, and live `de_DE.UTF-8` cold-start closed-idle Active-D0 spot-check (`51.07 MiB` VmRSS / `46.68 MiB` PSS / `+844 kB` `RssAnon` / `0 kB` SHM delta / `9` threads / `74` FDs).
 
+[0.1.1]: https://github.com/FernandoX7/cosmic-ext-applet-pulse/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/FernandoX7/cosmic-ext-applet-pulse/releases/tag/v0.1.0

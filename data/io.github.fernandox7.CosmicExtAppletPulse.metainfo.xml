@@ -273,6 +273,14 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.1.1" date="2026-12-10">
+      <description>
+        <p>Flatpak storage telemetry fix for the COSMIC™ desktop.</p>
+        <ul>
+          <li>Filter Flatpak internal /var/{cache,config,data,tmp} and user-home dotdir config/theme bind mounts from storage.mounts so least-privilege Flatpak installs cleanly show the UDisks2 Storage fallback instead of leaking container paths like /var/tmp while preserving native mounts</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.1.0" date="2026-12-10">
       <description>
         <p>Initial release of Pulse for the COSMIC™ desktop.</p>

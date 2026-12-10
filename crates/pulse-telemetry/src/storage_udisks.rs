@@ -630,12 +630,53 @@ fn is_running_in_flatpak() -> bool {
     std::env::var_os("FLATPAK_ID").is_some() || Path::new("/.flatpak-info").exists()
 }
 
+/// Returns `true` when `mount_point` ends with `suffix` or contains `<suffix>/` as a path segment.
+fn has_path_segment_suffix(mount_point: &str, suffix: &str) -> bool {
+    if mount_point.ends_with(suffix) {
+        return true;
+    }
+    let mut rest = mount_point;
+    while let Some(pos) = rest.find(suffix) {
+        let after = &rest[pos + suffix.len()..];
+        if after.starts_with('/') {
+            return true;
+        }
+        rest = &rest[pos + suffix.len()..];
+    }
+    false
+}
+
 /// Returns `true` when `mount_point` is an internal Flatpak sandbox bind-mount target
-/// (`/app`, `/usr`, `/etc`, `/run/host`, `/run/flatpak`, or `--filesystem=xdg-config/cosmic`
-/// config bind mounts under `/.config/cosmic` / `/.var/app`) that should be hidden so host
-/// block devices do not leak as read-only container directories.
+/// (`/app`, `/usr`, `/etc`, `/run/host`, `/run/flatpak`, per-app `/var/{cache,config,data,tmp}`,
+/// or user-home config/theme bind mounts under `/.config`, `/.var/app`, `/.local/share/{flatpak,
+/// fonts,icons,themes}`, `/.fonts`, `/.icons`, `/.themes`) that should be hidden so host block
+/// devices do not leak as container directories inside Flatpak.
 fn is_flatpak_internal_mount(mount_point: &str) -> bool {
-    const INTERNAL_PREFIXES: &[&str] = &["/app", "/usr", "/etc", "/run/host", "/run/flatpak"];
+    const INTERNAL_PREFIXES: &[&str] = &[
+        "/app",
+        "/usr",
+        "/etc",
+        "/run/host",
+        "/run/flatpak",
+        "/var/cache",
+        "/var/config",
+        "/var/data",
+        "/var/tmp",
+    ];
+    // Flatpak `--filesystem=xdg-config/...`, per-app `$HOME/.var/app`, and runtime theme/font
+    // integration bind-mount host directories under `$HOME` dot-subdirectories.
+    const HOME_INTERNAL_SUFFIXES: &[&str] = &[
+        "/.config",
+        "/.var/app",
+        "/.local/share/flatpak",
+        "/.local/share/fonts",
+        "/.local/share/icons",
+        "/.local/share/themes",
+        "/.fonts",
+        "/.icons",
+        "/.themes",
+    ];
+
     if INTERNAL_PREFIXES.iter().any(|&prefix| {
         mount_point == prefix
             || mount_point
@@ -645,12 +686,9 @@ fn is_flatpak_internal_mount(mount_point: &str) -> bool {
         return true;
     }
 
-    // Flatpak `--filesystem=xdg-config/cosmic:ro` and app data mounts bind host config subdirs
-    // directly under `$HOME/.config/cosmic` and `$HOME/.var/app`.
-    mount_point.ends_with("/.config/cosmic")
-        || mount_point.contains("/.config/cosmic/")
-        || mount_point.ends_with("/.var/app")
-        || mount_point.contains("/.var/app/")
+    HOME_INTERNAL_SUFFIXES
+        .iter()
+        .any(|&suffix| has_path_segment_suffix(mount_point, suffix))
 }
 
 /// Parses `/proc/self/mounts` or `/proc/mounts` bytes, decoding octal escapes and filtering out
@@ -1677,14 +1715,23 @@ proc /proc proc rw,nosuid,nodev,noexec 0 0
 /dev/nvme1n1p3 /etc/resolv.conf ext4 ro,relatime 0 0
 /dev/nvme1n1p3 /run/host ext4 ro,relatime 0 0
 /dev/nvme1n1p3 /run/host/fonts ext4 ro,relatime 0 0
+/dev/nvme1n1p3 /var/cache ext4 rw,nosuid,nodev,noatime 0 0
+/dev/nvme1n1p3 /var/config ext4 rw,nosuid,nodev,noatime 0 0
+/dev/nvme1n1p3 /var/data ext4 rw,nosuid,nodev,noatime 0 0
+/dev/nvme1n1p3 /var/tmp ext4 rw,nosuid,nodev,noatime 0 0
+/dev/nvme1n1p3 /home/fernando/.config/cosmic ext4 ro,nosuid,nodev,noatime 0 0
+/dev/nvme1n1p3 /home/fernando/.config/gtk-3.0 ext4 ro,nosuid,nodev,noatime 0 0
+/dev/nvme1n1p3 /home/fernando/.config/gtk-4.0 ext4 ro,nosuid,nodev,noatime 0 0
+/dev/nvme1n1p3 /home/fernando/.var/app/io.github.fernandox7.CosmicExtAppletPulse ext4 rw,nosuid,nodev,noatime 0 0
 /dev/nvme1n1p3 /home/fernando ext4 rw,noatime 0 0
 /dev/nvme0n1p1 /apps/data ext4 rw,noatime 0 0
 /dev/sda1 /run/media/fernando/USB\\040Drive exfat rw,nosuid,nodev 0 0
 ";
 
-        // Inside Flatpak: internal bind-mounts (/app, /usr, /etc, /run/host and children) are
-        // excluded BEFORE deduplication so `/dev/nvme1n1p3` resolves to `/home/fernando`
-        // rather than `/usr`, while non-internal siblings (`/apps/data`, `/run/media/...`) stay.
+        // Inside Flatpak: internal bind-mounts (/app, /usr, /etc, /run/host, /var/{cache,config,
+        // data,tmp}, and $HOME/.config|/.var/app subtrees) are excluded BEFORE deduplication so
+        // `/dev/nvme1n1p3` resolves to `/home/fernando` rather than `/usr` or `/var/tmp`, while
+        // non-internal siblings (`/apps/data`, `/run/media/...`) stay.
         let flatpak_parsed = parse_proc_mounts(flatpak_mounts.as_bytes(), true);
         let flatpak_deduped = deduplicate_mounts(flatpak_parsed, true);
         let flatpak_points: Vec<&str> = flatpak_deduped
@@ -1700,6 +1747,48 @@ proc /proc proc rw,nosuid,nodev,noexec 0 0
             ]
         );
         assert_eq!(flatpak_deduped[1].device, "/dev/nvme1n1p3");
+
+        // Default least-privilege Flatpak sandbox (no `--filesystem=home`/`host`) yields zero
+        // mounts rather than leaking `/var/tmp` or `$HOME/.config/gtk-3.0`.
+        let least_priv_flatpak_mounts = "\
+tmpfs / tmpfs rw,nosuid,nodev 0 0
+/dev/nvme1n1p3 /usr ext4 ro,nosuid,nodev,noatime 0 0
+/dev/nvme1n1p3 /app ext4 ro,nosuid,nodev,noatime 0 0
+/dev/nvme1n1p3 /etc/machine-id ext4 ro,nosuid,nodev,noatime 0 0
+/dev/nvme1n1p3 /var/cache ext4 rw,nosuid,nodev,noatime 0 0
+/dev/nvme1n1p3 /var/config ext4 rw,nosuid,nodev,noatime 0 0
+/dev/nvme1n1p3 /var/data ext4 rw,nosuid,nodev,noatime 0 0
+/dev/nvme1n1p3 /var/tmp ext4 rw,nosuid,nodev,noatime 0 0
+/dev/nvme1n1p3 /home/fernando/.config/cosmic ext4 ro,nosuid,nodev,noatime 0 0
+/dev/nvme1n1p3 /home/fernando/.config/cosmic/io.github.fernandox7.CosmicExtAppletPulse ext4 rw,nosuid,nodev,noatime 0 0
+/dev/nvme1n1p3 /home/fernando/.config/gtk-3.0 ext4 ro,nosuid,nodev,noatime 0 0
+/dev/nvme1n1p3 /home/fernando/.config/gtk-4.0 ext4 ro,nosuid,nodev,noatime 0 0
+/dev/nvme1n1p3 /home/fernando/.var/app/io.github.fernandox7.CosmicExtAppletPulse ext4 rw,nosuid,nodev,noatime 0 0
+/dev/nvme1n1p3 /run/host/fonts ext4 ro,nosuid,nodev,noatime 0 0
+";
+        let least_priv_parsed = parse_proc_mounts(least_priv_flatpak_mounts.as_bytes(), true);
+        let least_priv_deduped = deduplicate_mounts(least_priv_parsed, true);
+        assert!(
+            least_priv_deduped.is_empty(),
+            "least-privilege Flatpak sandbox must not leak internal /var/* or /.config/* bind mounts, got: {least_priv_deduped:?}"
+        );
+
+        // Native mounts under `/var/tmp` or `/var/cache` remain preserved when `in_flatpak == false`.
+        let native_var_mounts = "\
+/dev/nvme1n1p2 / ext4 rw,noatime 0 0
+/dev/nvme0n1p1 /var/tmp xfs rw,noatime 0 0
+";
+        let native_var = deduplicate_mounts(
+            parse_proc_mounts(native_var_mounts.as_bytes(), false),
+            false,
+        );
+        assert_eq!(
+            native_var
+                .iter()
+                .map(|e| e.mount_point.as_str())
+                .collect::<Vec<_>>(),
+            vec!["/", "/var/tmp"]
+        );
 
         // Direct deduplicate_mounts(..., true) also strips internal targets defensively.
         let raw_unfiltered = parse_proc_mounts(flatpak_mounts.as_bytes(), false);

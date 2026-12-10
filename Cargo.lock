@@ -983,7 +983,7 @@ dependencies = [
 
 [[package]]
 name = "cosmic-ext-applet-pulse"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "futures-util",
  "i18n-embed",
@@ -4129,7 +4129,7 @@ checksum = "3d595e54a326bc53c1c197b32d295e14b169e3cfeaa8dc82b529f947fba6bcf5"
 
 [[package]]
 name = "pulse-config"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "cosmic-config 1.0.0 (git+https://github.com/pop-os/libcosmic?rev=3479b2fdd44c91d573628afd28888beefbb62ddc)",
  "pulse-telemetry",
@@ -4139,7 +4139,7 @@ dependencies = [
 
 [[package]]
 name = "pulse-telemetry"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "futures-util",
  "nvml-wrapper",

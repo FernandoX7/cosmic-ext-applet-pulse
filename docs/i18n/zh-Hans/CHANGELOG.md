@@ -18,6 +18,11 @@
 
 本日志格式基于 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)，且本项目遵循 [语义化版本（Semantic Versioning）](https://semver.org/spec/v2.0.0.html)。
 
+## [0.1.1] - 2026-12-10
+
+### 修复
+- **Flatpak 内部绑定挂载过滤（`crates/pulse-telemetry`）：** 在 Flatpak 沙箱运行时，`is_flatpak_internal_mount()` 现已排除应用私有的 `/var/{cache,config,data,tmp}` 及用户主目录配置/主题绑定挂载（`/.config`、`/.var/app`、`/.local/share/{flatpak,fonts,icons,themes}`、`/.fonts`、`/.icons`、`/.themes`），防止 `/var/tmp` 等容器路径泄漏到 `storage.mounts`、概览存储卡片、存储标签页、顶栏指示器或磁盘告警中，同时完整保留宿主机原生挂载及通过 Flatseal 授权的挂载点。
+
 ## [0.1.0] - 2026-12-10
 
 **Pulse** 首个公开发布版本——专为 Pop!_OS COSMIC™ 26.04+ 桌面原生打造的严格只读硬件遥测与传感器监视器小程序。
@@ -80,4 +85,5 @@
 - **Pop!_OS 440 px 多语言实机视觉修复（`cf39170`、`176def4`）：** 在 Pop!_OS 26.04 `cosmic-panel` 中实机审计德语、俄语、简体中文与日语（12/12 视图像素级整洁，`0` 条弹窗日志错误），收紧多语言下的概览卡片标题、内存图例标签（`de`、`ru`、`ja`、`pl`）、底栏按钮与预设标题，确保在 440 px 宽度下单行完美贴合。
 - **经验证的 11 语言发布体积（`docs/PERFORMANCE.md`）：** 最终剥离符号的 fat-LTO 发布二进制为 `22,417,632` B（`21.38 MiB`，较单语言基线 `+904.38 KiB` / `+4.31%`），原生 `.deb` 为 `6,537,296` B（`6.23 MiB`，`+163.37 KiB` / `+2.63%`），`Cargo.lock` 依赖零变化；同时在 `de_DE.UTF-8` 冷启动关闭空闲 Active-D0 实机抽查中测得 VmRSS `51.07 MiB` / PSS `46.68 MiB` / `RssAnon` `+844 kB` / SHM 增量 `0 kB` / `9` 线程 / `74` FD。
 
+[0.1.1]: https://github.com/FernandoX7/cosmic-ext-applet-pulse/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/FernandoX7/cosmic-ext-applet-pulse/releases/tag/v0.1.0

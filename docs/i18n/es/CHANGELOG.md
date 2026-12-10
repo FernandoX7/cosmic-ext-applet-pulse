@@ -19,6 +19,11 @@ Todos los cambios notables de **Pulse** (`cosmic-ext-applet-pulse`) se documenta
 El formato se basa en [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 y este proyecto sigue [Versionado Semántico](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1] - 2026-12-10
+
+### Corregido
+- **Filtrado de montajes internos de Flatpak (`crates/pulse-telemetry`):** Se excluyeron los montajes bind por aplicación `/var/{cache,config,data,tmp}` y los montajes de configuración/temas del directorio personal (`/.config`, `/.var/app`, `/.local/share/{flatpak,fonts,icons,themes}`, `/.fonts`, `/.icons`, `/.themes`) en `is_flatpak_internal_mount()` al ejecutarse dentro de Flatpak, evitando que rutas del contenedor como `/var/tmp` se filtren en `storage.mounts`, las tarjetas de Almacenamiento del Resumen, la pestaña Almacenamiento, la barra superior o las alertas de disco, manteniendo intactos los montajes nativos y los otorgados mediante Flatseal.
+
 ## [0.1.0] - 2026-12-10
 
 Lanzamiento público inicial de **Pulse** — un applet estrictamente de solo lectura para la monitorización de telemetría de hardware y sensores desarrollado de forma nativa para el escritorio Pop!_OS COSMIC™ 26.04+.
@@ -81,4 +86,5 @@ Lanzamiento público inicial de **Pulse** — un applet estrictamente de solo le
 - **Ajustes visuales multilingües en vivo a 440 px en Pop!_OS (`cf39170`, `176def4`):** Auditados en vivo alemán, ruso, chino simplificado y japonés dentro de `cosmic-panel` de Pop!_OS 26.04 (12/12 vistas limpias al píxel, `0` errores en registro del panel emergente), ajustando títulos compactos de tarjetas de Resumen, etiquetas de leyenda de memoria (`de`, `ru`, `ja`, `pl`), botones del pie y títulos de preajustes para lograr un ajuste limpio en una sola línea dentro de 440 px.
 - **Huella de versión de 11 idiomas verificada (`docs/PERFORMANCE.md`):** Binario release final fat-LTO sin símbolos de `22,417,632` B (`21.38 MiB`, `+904.38 KiB` / `+4.31%` frente a la base de 1 idioma), `.deb` nativo de `6,537,296` B (`6.23 MiB`, `+163.37 KiB` / `+2.63%`), cero cambios de dependencias en `Cargo.lock` y comprobación puntual en vivo en `de_DE.UTF-8` tras arranque en frío en reposo cerrado con D0 activo (`51.07 MiB` VmRSS / `46.68 MiB` PSS / `+844 kB` `RssAnon` / `0 kB` delta SHM / `9` hilos / `74` FD).
 
+[0.1.1]: https://github.com/FernandoX7/cosmic-ext-applet-pulse/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/FernandoX7/cosmic-ext-applet-pulse/releases/tag/v0.1.0

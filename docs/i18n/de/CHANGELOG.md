@@ -18,6 +18,11 @@ Alle nennenswerten Änderungen an **Pulse** (`cosmic-ext-applet-pulse`) werden i
 
 Das Format basiert auf [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), und dieses Projekt folgt der [Semantischen Versionierung](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1] - 2026-12-10
+
+### Behoben
+- **Filterung interner Flatpak-Bind-Mounts (`crates/pulse-telemetry`):** Schließt im Flatpak-Betrieb die per-App-Bind-Mounts `/var/{cache,config,data,tmp}` sowie Konfigurations-/Theme-Bind-Mounts im Benutzerverzeichnis (`/.config`, `/.var/app`, `/.local/share/{flatpak,fonts,icons,themes}`, `/.fonts`, `/.icons`, `/.themes`) in `is_flatpak_internal_mount()` aus, sodass Container-Pfade wie `/var/tmp` nicht mehr in `storage.mounts`, die Speicher-Übersichtskarte, den Speicher-Reiter, Top-Bar-Kacheln oder Speicherwarnungen gelangen, während native Host-Mounts und explizit per Flatseal freigegebene Mounts erhalten bleiben.
+
 ## [0.1.0] - 2026-12-10
 
 Erste öffentliche Veröffentlichung von **Pulse** — einem ausschließlich lesenden Hardware-Telemetrie- und Sensormonitor-Applet, nativ entwickelt für den Pop!_OS COSMIC™ 26.04+ Desktop.
@@ -80,4 +85,5 @@ Erste öffentliche Veröffentlichung von **Pulse** — einem ausschließlich les
 - **Visuelle Live-Korrekturen für 440 px über mehrere Sprachen unter Pop!_OS (`cf39170`, `176def4`):** Deutsch, Russisch, Vereinfachtes Chinesisch und Japanisch live im Pop!_OS-26.04-`cosmic-panel` auditiert (12/12 Ansichten pixelgenau, `0` Popup-Protokollfehler) und kompakte Überblick-Kartentitel, Speicherlegenden (`de`, `ru`, `ja`, `pl`), Fußzeilen-Schaltflächen und Vorlagentitel sprachübergreifend für sauberen einzeiligen 440 px-Sitz gestrafft.
 - **Verifizierter 11-Sprachen-Release-Fußabdruck (`docs/PERFORMANCE.md`):** Finale gestrippte Fat-LTO-Release-Binärdatei `22,417,632` B (`21.38 MiB`, `+904.38 KiB` / `+4.31%` ggü. 1-Sprache-Basis), natives `.deb` `6,537,296` B (`6.23 MiB`, `+163.37 KiB` / `+2.63%`), keine Änderungen an `Cargo.lock`-Abhängigkeiten sowie Live-Stichprobe im geschlossenen Active-D0-Leerlauf nach Kaltstart unter `de_DE.UTF-8` (`51.07 MiB` VmRSS / `46.68 MiB` PSS / `+844 kB` `RssAnon` / `0 kB` SHM-Delta / `9` Threads / `74` FDs).
 
+[0.1.1]: https://github.com/FernandoX7/cosmic-ext-applet-pulse/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/FernandoX7/cosmic-ext-applet-pulse/releases/tag/v0.1.0

@@ -18,6 +18,11 @@
 
 이 파일의 형식은 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)를 기반으로 하며, 이 프로젝트는 [유의적 버전(Semantic Versioning)](https://semver.org/spec/v2.0.0.html)을 따릅니다.
 
+## [0.1.1] - 2026-12-10
+
+### 수정됨
+- **Flatpak 내부 바인드 마운트 필터링 (`crates/pulse-telemetry`):** Flatpak 환경에서 실행 시 앱별 `/var/{cache,config,data,tmp}` 및 사용자 홈 설정·테마 바인드 마운트(`/.config`, `/.var/app`, `/.local/share/{flatpak,fonts,icons,themes}`, `/.fonts`, `/.icons`, `/.themes`)를 `is_flatpak_internal_mount()`에서 제외하여 `/var/tmp` 같은 컨테이너 경로가 `storage.mounts`, 개요 저장소 카드, 저장소 탭, 상단 바 표시기, 디스크 알림에 노출되지 않도록 수정했습니다. 네이티브 호스트 마운트 및 Flatseal로 허용한 마운트는 그대로 유지됩니다.
+
 ## [0.1.0] - 2026-12-10
 
 Pop!_OS COSMIC™ 26.04+ 데스크톱용으로 네이티브 개발된 엄격한 읽기 전용 하드웨어 텔레메트리 및 센서 모니터 애플릿 **Pulse**의 첫 공개 릴리스입니다.
@@ -80,4 +85,5 @@ Pop!_OS COSMIC™ 26.04+ 데스크톱용으로 네이티브 개발된 엄격한 
 - **Pop!_OS 실시간 440 px 다중 로캘 시각 수정 (`cf39170`, `176def4`):** Pop!_OS 26.04 `cosmic-panel` 내부에서 독일어, 러시아어, 중국어 간체, 일본어를 실시간 감사하여(12/12 화면 픽셀 정상, 팝업 로그 오류 `0`) 440 px 한 줄 맞춤을 위해 각 로캘의 컴팩트 개요 카드 제목, 메모리 범례 레이블(`de`, `ru`, `ja`, `pl`), 하단 바 버튼, 프리셋 제목을 다듬음.
 - **검증된 11개 로캘 릴리스 풋프린트 (`docs/PERFORMANCE.md`):** 최종 스트립 fat-LTO 릴리스 바이너리 `22,417,632` B(`21.38 MiB`, 1개 로캘 기준 대비 `+904.38 KiB` / `+4.31%`), 네이티브 `.deb` `6,537,296` B(`6.23 MiB`, `+163.37 KiB` / `+2.63%`), `Cargo.lock` 의존성 변경 `0`건, 실시간 `de_DE.UTF-8` 콜드 스타트 닫힘 유휴 활성 D0 현장 점검(`51.07 MiB` VmRSS / `46.68 MiB` PSS / `+844 kB` `RssAnon` / `0 kB` SHM 차이 / `9` 스레드 / `74` FD).
 
+[0.1.1]: https://github.com/FernandoX7/cosmic-ext-applet-pulse/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/FernandoX7/cosmic-ext-applet-pulse/releases/tag/v0.1.0
