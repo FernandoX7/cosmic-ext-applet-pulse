@@ -16,11 +16,19 @@ Use this runbook when designing or auditing Pulse's visual interface and assets.
 - **Shrinkable & hoverable:** Keep `X-CosmicShrinkable=true`, `X-CosmicHoverPopup=Auto`, and `X-OverflowPriority=10` in the `.desktop` entry so the COSMIC panel manages overflow and hover gracefully.
 - **Transparent applet surface:** Always return `Some(cosmic::applet::style())` from `Application::style` so the panel button matches panel transparency and dock styling.
 
-## 2. Theme Coherence & Typography
+## 2. Theme Coherence, Frosted Glass & Overview Bento Dashboard
 
-- Use `libcosmic` semantic text styles (`widget::text::title4`, `body`, `caption`) and spacing tokens (`theme.cosmic().space_*`) rather than hardcoded pixel colors or magic light/dark hex values.
-- Use crisp, scannable layouts inside Pulse's widened `440 px` (`420–460 px` overridden `popup_container` / `size_limits`) COSMIC popover width: Frosted-Glass-safe translucent bento cards (`cosmic.background(theme.transparent).component.*`), aligned numeric readouts, and clear dividers between sensor groups.
-- Provide clear fallback states (`sampling…`, `unavailable`, `none detected`) instead of blank rows or flickering layouts.
+- Use `libcosmic` semantic text styles (`widget::text::title4`, `body`, `caption`), monospace numerals (`font::mono()`), and spacing tokens (`theme.cosmic().space_*`) rather than hardcoded pixel colors or magic light/dark hex values.
+- **440 px Popover & Frosted Glass Surface Hygiene:** Render inside Pulse's widened `440 px` (`420–460 px` overridden `popup_container` / `size_limits`) COSMIC popover opened via `Action::Surface(app_popup)`. Style Bento cards (`bento_card_button_with_accent` in `src/widgets/mod.rs`) using alpha-blended COSMIC surface tokens (`cosmic.background(theme.transparent).component.*`) — **NEVER** hard opaque card backgrounds or redundant nested `.clip(` masks, so native `theme.frosted_applets` compositor blur remains sharp and legible across Dark, Light, High-Contrast, and Solid modes.
+- **Overview Bento Grid (`src/views/{header,footer,overview/*}`):**
+  - Header (`src/views/header.rs`): brand icon + `Pulse`, `PowerProfile` pill badge, Pause/Resume toggle, Settings gear, Close `×`, and 8-tab navigation bar (`Overview`, `CPU`, `GPU`, `Fans`, `Storage`, `Memory`, `Net`, `Power`) fitting cleanly inside `416 px` inner width.
+  - 2-Column + Full-Width Bento Grid (`src/views/overview/mod.rs`): Row 1 (`cpu_card` | `gpu_card`, flush `182 px` across hybrid/single-GPU/D3cold modes via `sparkline + optional VRAM + optional companion == 75 px`), Row 2 (`fans_thermals_card` | `memory_card`, flush `174 px` with `status_badge` header parity preventing Normal↔Warn vertical bounce), Row 3 (`storage_card`, full width with dual-series I/O sparkline, SMART badges, and Flatpak `UDisks2` fallback).
+  - Footer (`src/views/footer.rs`): live physical NIC `↓`/`↑` rates, `Customize Top Bar`, and `System Monitor` buttons.
+  - Keep normal temperature pills in `cpu_card` and `gpu_card` consistently tinted with module accent (`resolved.icon`), elevating cleanly to `warn` / `critical`.
+- **Cached `tiny-skia` Chart Primitives (`src/widgets/charts.rs`):**
+  - Reuse `area_sparkline`, `semicircle_gauge` (with dome-centered value/RPM text + `spacing(3)` clearance above fan labels), `segmented_donut`, `per_core_bar_grid` (handles 24-core `2 × 12` P/E grids cleanly), and `thin_progress_bar`.
+  - Pair every canvas with a dedicated slot in `OverviewChartCaches` and invalidate strictly via `invalidate_for_update()` (including overflow fan/mount hashing for 7+ sensors) so unchanged cards skip re-tessellation on `1 Hz` ticks and `clear_all()` runs on popup close.
+- Provide clear fallback states (`sampling…`, `D3cold`, `Passive / No fans`, `UDisks2` sandbox fallback) instead of blank rows or flickering layouts.
 
 ## 3. Clean-Room Symbolic Assets
 

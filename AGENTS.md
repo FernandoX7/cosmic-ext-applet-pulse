@@ -23,18 +23,19 @@ Pulse is a strictly read-only hardware telemetry and sensor monitor applet for t
    - Before `cosmic::applet::run`, `main()` MUST default `TOKIO_WORKER_THREADS="1"` (while single-threaded) and cap glibc arenas (`M_ARENA_MAX=2`) to keep idle threads/RSS minimal.
 3. **`zbus` Tokio-Only Rule**
    - Always depend on `zbus` with `default-features = false, features = ["tokio"]`; **NEVER** enable default features (`async-io` + `blocking`).
-4. **COSMIC Panel Sizing (`suggested_size(bool)`)**
-   - Always size icons/widgets with `self.core.applet.suggested_size(bool)` and `suggested_padding(bool)` across horizontal/vertical panels and panel sizes.
+4. **COSMIC Panel Sizing & Frosted Glass Popover (`suggested_size(bool)`)**
+   - Always size panel icons/widgets with `self.core.applet.suggested_size(bool)` and `suggested_padding(bool)` across horizontal/vertical panels.
+   - Widen popover to `440 px` (`420–460 px`) in both `popup_positioner_limits()` and `popup_container(content).limits(...)`; open/close via `Action::Surface(app_popup / destroy_popup)` (never raw `get_popup`) for native Frosted Glass compositor blur & `radius_m` corner clipping.
 5. **Least-Privilege Desktop Entry (Zero `X-HostWaylandDisplay`)**
    - `data/io.github.fernandox7.CosmicExtAppletPulse.desktop` MUST set `Name=Pulse`, `Exec=cosmic-ext-applet-pulse`, `NoDisplay=true`, `X-CosmicApplet=true`, `X-CosmicShrinkable=true`, `X-CosmicHoverPopup=Auto`, `X-OverflowPriority=10`. **NEVER** add `X-HostWaylandDisplay`.
 6. **Strictly Read-Only Telemetry, Zero Telemetry Subprocesses, Zero Privilege Escalation**
    - **NEVER** spawn subprocesses (`std::process::Command`, `tokio::process::Command`, shell outs) for telemetry collection, request root/`sudo`/Polkit, or write to `/sys`/hardware nodes.
    - Read telemetry directly in Rust from `/proc`, `/sys`, RTD3-gated `libnvidia-ml.so.1` (check PCI `power/runtime_status` BEFORE `Nvml::init()`), and read-only Tokio-only `zbus 6` D-Bus.
-   - User-clicked external System Monitor launch in `crates/cosmic-ext-applet-pulse` is explicitly permitted (`cosmic-monitor` natively, or `flatpak-spawn --host` when `FLATPAK_ID` is set).
+   - User-clicked external System Monitor launch in `crates/cosmic-ext-applet-pulse` is permitted (`cosmic-monitor` natively, or `flatpak-spawn --host` when `FLATPAK_ID` is set), using popover-gated `activation_token_subscription` and `pidfd_open`/`AsyncFd` zero-zombie reaping.
 7. **Strict Crate Boundaries & Bus-Aware 3-Tier Telemetry**
    - `crates/pulse-telemetry`: **ZERO** GUI/`libcosmic`/`iced`/`sysinfo`/`regex` deps. `TelemetryEngine` + `PollMask` (`Hot` persistent `OwnedFd`+`pread` / `Warm` open-on-demand / `ColdPush` D-Bus + 60s SMART `TtlCache`) and fixed-capacity 60s/300s `RingBuffer`s. Never hold persistent FDs on slow I2C/NVMe/EC `hwmon` buses.
    - `crates/pulse-config`: **ZERO** GUI/`libcosmic`/`iced` deps; **ONLY** `cosmic-config` (`macro`), `serde`, `ron`, and `pulse-telemetry`. Houses v1 RON schema (`#[serde(default)]`), 3-tier RGBA/WCAG 2.1 theming (13 palettes + RON/JSON bundles), and top-bar model (`estimate_slot_width_px`, `required_poll_mask`).
-   - `crates/cosmic-ext-applet-pulse`: Thin COSMIC applet (`pulse-poller` OS thread, `PanelRenderKey` dirty-gate, zero-wobble horizontal/vertical top bar, cached `canvas` visuals, `popup_container` shell, `a11y` metadata).
+   - `crates/cosmic-ext-applet-pulse`: Thin COSMIC applet (`pulse-poller` OS thread, `PanelRenderKey` dirty-gate, zero-wobble horizontal/vertical top bar, `440 px` Frosted-Glass Overview Bento dashboard in `src/views/{header,footer,overview/*}`, cached `tiny-skia` charts + selective `OverviewChartCaches` in `src/widgets/charts.rs`, `a11y` metadata).
 8. **Clean-Room Originality, Licensing & Trademark (`TRADEMARK.md` §5)**
    - Clean-room original code/assets only; **NEVER** copy from System76 repos or GNOME extensions.
    - Licenses: `GPL-3.0-only` (`crates/cosmic-ext-applet-pulse`), `MPL-2.0` (`pulse-telemetry`, `pulse-config`). Every `.rs` starts with `// SPDX-License-Identifier: <id>` and `// Copyright (C) 2026 Fernando Ramirez`.
@@ -94,10 +95,9 @@ Pulse is a strictly read-only hardware telemetry and sensor monitor applet for t
 
 ## Verified Live Budget (Pop!_OS 26.04 `cosmic-panel`)
 
-Measured live inside `cosmic-panel` (60s closed idle, glibc `M_ARENA_MAX=2` + `malloc_trim(0)`):
-- **Threads:** `8` at `TOKIO_WORKER_THREADS=1` vs. `9` at `=2` and `28–34` in stock COSMIC applets (0 `zbus 6` `async-io`/`blocking` threads — upstream `libcosmic` `a11y`/`accesskit_unix@6c20249` still pulls `zbus 5/async-io` for 1 `async-io` + 1 `blocking-1`; active-D0 NVIDIA adds 1 `cuda*` thread).
-- **Closed RSS:** `25.4 MB` (`5.0 MB` anon, `128 kB` shmem) at `=1` vs. `25.9 MB` at `=2` and `52.0 MB` with `mimalloc` (glibc wins `-26.6 MB`); active-D0 `libnvidia-ml.so` adds `~21 MB` driver `.bss`/`.so`.
-- **Closed Idle CPU & Wakeups:** `0.033%` single core (2 ticks/60s; 3.98 ctx-sw/s at `=1` vs. 5.08/s at `=2`; `PerformancePro` active-D0 `0.43%`); 30s live `strace -f -c` confirmed **1** `timerfd_settime` call total (zero 10–30 ms `timerfd` loops).
+Measured live inside `cosmic-panel` (glibc `M_ARENA_MAX=2` + `malloc_trim(0)`, `TOKIO_WORKER_THREADS=1`):
+- **Closed Idle (60s):** `8` threads (vs. `28–34` stock; upstream `accesskit_unix` pulls 2 `zbus 5` threads; active-D0 NVIDIA adds 1 `cuda*` thread + `~21 MB` `.bss`/`.so`), `25.4 MB` RSS (`5.0 MB` anon, `128 kB` shmem; `-26.6 MB` vs. `mimalloc`), `0.033%` single core (`3.98` ctx-sw/s; `1` `timerfd_settime` in 30s `strace`).
+- **Slice 5 Popover & 10× Leak Proof (Bonobo WS, active-D0 RTX 5090):** `10×` open/close hit identical `10` thr / `114` FDs / `10.97 MB` shmem open ↔ `9` thr / `83` FDs / `488 kB` shmem closed (`0` leaks); live `1 Hz` open Overview = `3.33%` single core (`62.1 MB` RSS), settled closed active-D0 = `0.067%` (`50.0 MB` RSS).
 
 ---
 
