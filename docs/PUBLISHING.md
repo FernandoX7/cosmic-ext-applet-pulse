@@ -55,7 +55,7 @@ just flatpak-sources
 just check-flatpak-sources
 ```
 
-Optionally verify the offline distro vendored build and run `flatpak-builder-lint` on the manifest and AppStream metadata:
+Optionally verify the offline distro vendored build and run `flatpak-builder-lint` on the manifest and AppStream metadata (see the Step 2 note for expected Flathub-specific `manifest` messages prior to pinning `"commit"`):
 
 ```bash
 just vendor && just build-vendored
@@ -170,6 +170,9 @@ COSMIC Store distributes community COSMIC applets via the `pop-os/cosmic-flatpak
    flatpak run --command=flatpak-builder-lint org.flatpak.Builder appstream /path/to/cosmic-ext-applet-pulse/data/io.github.fernandox7.CosmicExtAppletPulse.metainfo.xml
    flatpak run --command=flatpak-builder-lint org.flatpak.Builder builddir build-dir
    ```
+
+   > [!NOTE]
+   > **`flatpak-builder-lint` expected Flathub-specific messages:** `appstream` exits `0` (`pedantic: 1` for camelCase App ID). Because `flatpak-builder-lint` is primarily a Flathub linter, `manifest` expects pinning `"commit"` alongside `"tag"` (which clears `module-cosmic-ext-applet-pulse-source-git-no-commit-with-tag`), and will still report Flathub-specific items that are intentional for COSMIC Store (`pop-os/cosmic-flatpak`): `appid-url-not-reachable` (checks unhyphenated `github.com/fernandox7/cosmicextappletpulse` vs. `cosmic-ext-applet-pulse`), `finish-args-only-wayland` (COSMIC Wayland-only), and `finish-args-flatpak-spawn-access` (`--talk-name=org.freedesktop.Flatpak` strictly for user-clicked System Monitor launch).
 
 5. Commit with DCO sign-off (`-s`) and push your fork branch:
 
