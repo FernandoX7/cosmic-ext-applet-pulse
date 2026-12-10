@@ -100,6 +100,7 @@ flatpak-sources:
         "$tmpdir/venv/bin/pip" install --quiet "aiohttp<4.0.0,>=3.9.5" "PyYAML<7.0.0,>=6.0.2" "tomlkit>=0.13.3,<1.0"
         "$tmpdir/venv/bin/python" "$gen_script" Cargo.lock -o "$out"
     fi
+    python3 scripts/fix-flatpak-cargo-sources.py Cargo.lock "$out"
     echo "Generated $out"
 
 # Regenerate .claude/, .codex/, .opencode/, and opencode.jsonc from canonical .agents/
