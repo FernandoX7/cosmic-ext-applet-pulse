@@ -30,7 +30,7 @@ Use this runbook whenever updating metadata, `.desktop` files, icons, dependenci
 ## 3. Desktop Entry, AppStream, Packaging & Install Verification
 
 - Validate `data/io.github.fernandox7.CosmicExtAppletPulse.desktop`:
-  - Must include `Name=Pulse`, `Exec=cosmic-ext-applet-pulse`, `Icon=io.github.fernandox7.CosmicExtAppletPulse`, `Categories=COSMIC;System;Monitor;`, `Keywords=COSMIC;Pulse;Monitor;Sensors;Hardware;CPU;GPU;Temperature;`, `NoDisplay=true`, `X-CosmicApplet=true`, `X-CosmicShrinkable=true`, `X-CosmicHoverPopup=Auto`, `X-OverflowPriority=10`.
+  - Must include `Name=Pulse`, `Exec=cosmic-ext-applet-pulse`, `Icon=io.github.fernandox7.CosmicExtAppletPulse`, `Categories=COSMIC;System;Monitor;`, `Keywords=COSMIC;Pulse;Monitor;Sensors;Hardware;CPU;GPU;Temperature;`, `NoDisplay=true`, `X-CosmicApplet=true`, `X-CosmicShrinkable=true`, `X-CosmicHoverPopup=Auto`, `X-OverflowPriority=10`, `X-OverflowMinSize=1`.
   - Must **OMIT** `X-HostWaylandDisplay`.
   - Run `desktop-file-validate data/io.github.fernandox7.CosmicExtAppletPulse.desktop` (RC=0).
 - Verify icon paths:

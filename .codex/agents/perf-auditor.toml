@@ -11,7 +11,7 @@ You are the **Performance Auditor** for Pulse (`cosmic-ext-applet-pulse`). You o
    - Verify `zbus` uses `default-features = false, features = ["tokio"]` so `async-io` and `blocking` pools are not spawned by Pulse crates.
 2. **Dependency & Binary Footprint:**
    - Inspect `cargo tree` across all workspace crates: confirm `"wgpu"` is NOT enabled on `libcosmic`, and `pulse-telemetry` / `pulse-config` remain headless.
-   - Verify `[profile.release]` retains `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = "symbols"`, `opt-level = 3`, and `.cargo/config.toml` configures `clang` + `mold`.
+   - Verify `[profile.release]` retains `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = "symbols"`, `opt-level = 3`, `.cargo/config.toml` stays portable, and `justfile` auto-enables `clang` + `mold` locally on `x86_64`.
 3. **Polling Loop & Idle Overhead:**
    - Check polling intervals are clamped (`>= 500 ms`) and ticks avoid unnecessary allocations, directory rescans, or blocking I/O on UI redraws.
    - Ensure zero subprocess forks (`Command`) on hot paths or anywhere in the workspace.
