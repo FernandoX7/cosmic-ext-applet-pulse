@@ -105,7 +105,7 @@ It combines a **zero-wobble composable top bar**, a **440 px Frosted-Glass Bento
 - **Zero Telemetry Subprocesses:** Reads `/proc`, `/sys`, RTD3-gated `libnvidia-ml.so.1`, and Tokio-only `zbus 6` D-Bus directly in memory-safe Rust — zero `nvidia-smi`, `sensors`, `smartctl`, `lscpu`, `ps`, or shell forks.
 
 ### Zero-Permission Alerts, Sandbox Awareness & 11 Locales
-- **Portal-First Threshold Notifications:** Evaluates CPU, GPU, memory, thermal, fan, disk, and battery rules with hysteresis deadbands and cooldowns, dispatching via zero-permission `org.freedesktop.portal.Notification` (falling back to `org.freedesktop.Notifications` natively).
+- **Portal-First Threshold Notifications:** Evaluates built-in CPU (usage & temp), GPU (usage & temp), RAM, Swap, disk capacity, and low-battery rules — plus custom `hwmon` sensor overrides (temps/fans) — with hysteresis deadbands and cooldowns, dispatching via zero-permission `org.freedesktop.portal.Notification` (falling back to `org.freedesktop.Notifications` natively).
 - **Thoughtful Flatpak Integration:** Caches sandbox state once via `OnceLock`, displays clean Frosted-Glass notices on sandbox-restricted views (host PIDs / mounts), and launches `cosmic-monitor` (or a custom `system_monitor_command`, via `flatpak-spawn --host` in Flatpak) with Wayland XDG activation tokens and zero-zombie `pidfd_open` + `AsyncFd` reaping.
 
 > [!TIP]
@@ -131,11 +131,11 @@ Every preset is tuned to fit comfortably within COSMIC's `<= 500 px` default pan
 
 | Preset | Default Width | Modules Included | Best For |
 | :--- | :---: | :--- | :--- |
-| **Minimalist** | `123 px` | CPU % + Memory % | Ultra-compact panels & narrow docks |
-| **Performance Pro** *(Default)* | `483 px` | CPU sparkline + pkg °C · GPU % + °C · Memory bar + % · Network ↓/↑ | Workstations, gaming & daily driving |
-| **Thermal Watcher** | `427 px` | CPU °C · GPU °C · Primary Fan RPM · Peak Thermal | Quiet cooling & thermal tuning |
-| **Power Bar** | `498 px` | CPU % · GPU %/D3 · Battery % + W · Network ↓/↑ | Hybrid laptops on battery |
-| **Micro Rings Only** | `146 px` | Radial rings for CPU · GPU · Memory | High-density icon-style top bars |
+| **Minimalist** | `123 px` | CPU % · Memory % *(Borderless)* | Ultra-compact panels & narrow docks |
+| **Performance Pro** *(Default)* | `483 px` | CPU sparkline + % + pkg °C · GPU % + °C · Memory bar + % · Network ↓/↑ | Workstations, gaming & daily driving |
+| **Thermal Watcher** | `427 px` | CPU % + pkg °C · GPU °C + W · Max Fan RPM · Storage R/W *(Individual)* | Cooling, thermals & disk I/O |
+| **Power Bar** | `498 px` | CPU % + °C · GPU %/D3 · Memory % · Storage R/W · Network ↓/↑ · Battery % + W *(Compact)* | Full-telemetry laptops & workstations |
+| **Micro Rings Only** | `146 px` | Radial rings for CPU · GPU · Memory · Battery *(Battery auto-hides on desktops)* | High-density icon-style top bars |
 
 </details>
 
@@ -145,7 +145,7 @@ Every preset is tuned to fit comfortably within COSMIC's `<= 500 px` default pan
 Open **Settings → Colors** to customize every visual layer directly inside the 440 px popover:
 
 - **Tier 1 — 13 Curated Palettes:** *System Native (Live Accent)*, *Teal & Amber*, *Catppuccin Mocha*, *Catppuccin Latte*, *Nord Frost*, *Tokyo Night*, *Dracula*, *Gruvbox*, *Rosé Pine*, *Solarized*, *Thermal Heatmap*, *Monochrome*, and *Cyberpunk Neon*.
-- **Tier 2 — Per-Module & Per-Element Overrides:** Fine-tune icons, values, charts, and fill opacity independently across all 8 domains (CPU, GPU, Memory, Sensors, Storage, Network, Power, Alerts).
+- **Tier 2 — Per-Module & Per-Element Overrides:** Fine-tune 9 color and fill-alpha elements independently (globally or per module) across all 8 `ModuleId` domains (**CPU**, **GPU**, **Memory**, **Thermal**, **Fan**, **Storage**, **Network**, **Battery**).
 - **Tier 3 — RGBA / HSVA / Hex Studio & WCAG 2.1 Guard:** Adjust Hue/Saturation/Value/Alpha sliders, paste `#RRGGBB` / `#RRGGBBAA` hex codes, switch between Solid and Normal→Warning→Critical threshold ramps, enable automatic **WCAG 2.1 AA / AAA** contrast guarding, and export/import validated **RON** or **JSON** theme bundles (capped at `64 KiB`).
 
 </details>
@@ -157,35 +157,29 @@ Open **Settings → Colors** to customize every visual layer directly inside the
 Pulse enforces strict compile-time crate boundaries so hardware collectors and configuration models stay completely headless, testable, and isolated from GUI toolkits:
 
 ```mermaid
-flowchart TB
-    subgraph T["crates/pulse-telemetry (MPL-2.0 · Zero GUI / wgpu / sysinfo / regex)"]
-        direction LR
-        HOT["Hot Tier<br/>OwnedFd + pread64<br/>/proc/stat · meminfo · diskstats<br/>net/dev · coretemp pkg · BAT* · RTD3 NVML"]
-        WARM["Warm Tier<br/>Open-on-Demand<br/>slow hwmon · cpufreq · AllCores<br/>/proc/&lt;pid&gt; · GPU_NVML_PCIE · DRM fdinfo"]
-        COLD["Cold / Push Tier<br/>Tokio-Only zbus 6<br/>UDisks2 SMART 60s TTL<br/>PowerProfiles · NetworkManager Wi-Fi"]
-        ENG["TelemetryEngine + PollMask<br/>60s / 300s RingBuffers → SystemSnapshot"]
-        HOT --> ENG
-        WARM --> ENG
-        COLD --> ENG
+flowchart LR
+    subgraph T["crates/pulse-telemetry (MPL-2.0 · Zero GUI / wgpu)"]
+        HOT["Hot Tier<br/>OwnedFd + pread64<br/>/proc · coretemp · RTD3 NVML"]
+        WARM["Warm Tier<br/>Open-on-Demand<br/>hwmon · cpufreq · PCIe · fdinfo"]
+        COLD["Cold / Push Tier<br/>Tokio-Only zbus 6<br/>SMART 60s · Power · Wi-Fi"]
+        ENG["TelemetryEngine<br/>PollMask · 60s/300s Rings"]
+        HOT & WARM & COLD --> ENG
     end
 
-    subgraph C["crates/pulse-config (MPL-2.0 · cosmic-config + serde + ron only)"]
-        CFG["PulseConfig v1 (RON)<br/>DeviceCapabilities · TopBarFitPlan<br/>PollPlan · 3-Tier RGBA/WCAG ColorResolver"]
+    subgraph C["crates/pulse-config (MPL-2.0 · Zero GUI)"]
+        CFG["PulseConfig v1 (RON)<br/>DeviceCapabilities<br/>TopBarFitPlan · PollPlan<br/>3-Tier RGBA / WCAG 2.1"]
     end
 
-    subgraph A["crates/cosmic-ext-applet-pulse (GPL-3.0-only · Zero wgpu · TOKIO_WORKER_THREADS=1)"]
-        POLLER["pulse-poller OS Thread<br/>mpsc::recv_timeout (Zero Busy Loops)"]
-        GATE["PanelRenderKey Dirty-Gate<br/>Selective Active-Tab Chart Caches"]
-        UI["libcosmic tiny-skia Wayland UI<br/>Zero-Wobble Bar · 440px Bento · 7 Tabs · Settings"]
-        ALERTS["XDG Portal Alerts + pidfd System Monitor<br/>org.freedesktop.portal.Notification"]
-        POLLER --> GATE --> UI
-        POLLER --> ALERTS
+    subgraph A["crates/cosmic-ext-applet-pulse (GPL-3.0-only · Zero wgpu)"]
+        POLLER["pulse-poller Thread<br/>mpsc::recv_timeout<br/>XDG Portal Alerts"]
+        UI["PanelRenderKey Gate<br/>libcosmic tiny-skia UI<br/>Top Bar · 440 px Bento<br/>7 Tabs · Settings · pidfd"]
+        POLLER --> UI
     end
 
-    ENG -->|"PollMask & SystemSnapshot"| CFG
-    ENG -->|"Blocking Sweeps"| POLLER
-    CFG -->|"Fit- & Capability-Aware PollPlan"| POLLER
-    CFG -->|"Resolved Theme & Layout"| GATE
+    ENG -->|"SystemSnapshot"| CFG
+    ENG -->|"Sweeps"| POLLER
+    CFG -->|"PollPlan"| POLLER
+    CFG -->|"Theme & Fit"| UI
 ```
 
 > [!NOTE]
@@ -320,7 +314,7 @@ Pulse ships with **11 complete Wave-1 LTR locales** (**`14,289` total validated 
 | `ru` | Russian (*Русский*) | [`i18n/ru/cosmic_ext_applet_pulse.ftl`](i18n/ru/cosmic_ext_applet_pulse.ftl) | [`docs/i18n/ru/README.md`](docs/i18n/ru/README.md) |
 | `zh-Hans` | Simplified Chinese (*简体中文*) | [`i18n/zh-Hans/cosmic_ext_applet_pulse.ftl`](i18n/zh-Hans/cosmic_ext_applet_pulse.ftl) | [`docs/i18n/zh-Hans/README.md`](docs/i18n/zh-Hans/README.md) |
 
-- **Automatic COSMIC Desktop Locale Negotiation:** Maps regional desktop tags cleanly (`zh_CN` / `zh_SG` → `zh-Hans`, `es-ES` / `es-MX` → `es`, `de-DE` → `de`, `fr-FR` → `fr`, `pt-BR`, `ru-RU` → `ru`, `pl-PL` → `pl`, `it-IT` → `it`, `ja-JP` → `ja`, `ko-KR` → `ko`) and loads only the active locale plus English fallback in memory (`+844 kB` `RssAnon` measured live in `de_DE.UTF-8`).
+- **Automatic COSMIC Desktop Locale Negotiation:** Maps regional desktop tags cleanly (`zh-CN` / `zh-SG` → `zh-Hans`, `es-ES` / `es-MX` → `es`, `de-DE` → `de`, `fr-FR` → `fr`, `pt-BR`, `ru-RU` → `ru`, `pl-PL` → `pl`, `it-IT` → `it`, `ja-JP` → `ja`, `ko-KR` → `ko`) and loads only the active locale plus English fallback in memory (`+844 kB` `RssAnon` measured live in `de_DE.UTF-8`).
 - **Strict CI Verification (`just check-i18n`):** Enforces 100% key/variable parity across all 11 locales, 4-form CLDR Slavic plurals (`ru`, `pl`), `PanelStr` (`<= 32` B) and `A11yStr` (`<= 64` B) UTF-8 byte caps, trademark preservation, and `440 px` popover width budgets.
 
 ---
@@ -364,7 +358,7 @@ just verify-agents         # Confirm zero drift across generated AI harness adap
 
 ### Adding a Sensor Collector or Translation
 
-- **New hardware sensor / collector:** Implement a pure, unit-tested read-only parser in `crates/pulse-telemetry` (choosing the proper `Hot` vs. `Warm` vs. `ColdPush` tier and verifying zero subprocesses/writes), expose any capability flag via `pulse-config::capabilities::DeviceCapabilities`, wire the UI view with `fl!()` keys, and benchmark live with `cargo run --release -p pulse-telemetry --all-features --example dump`.
+- **New hardware sensor / collector:** Implement a pure, unit-tested read-only parser in `crates/pulse-telemetry` (choosing the proper `Hot` vs. `Warm` vs. `ColdPush` tier and verifying zero subprocesses/writes), expose any capability flag via `pulse_config::DeviceCapabilities`, wire the UI view with `fl!()` keys, and benchmark live with `cargo run --release -p pulse-telemetry --all-features --example dump`.
 - **New or improved translation:** Edit the Fluent catalogs in `i18n/<locale>/cosmic_ext_applet_pulse.ftl` (or documentation mirrors in `docs/i18n/<locale>/`), keep brand/trademark terms verbatim, and run `just check-i18n && just test`.
 
 ### Documentation Index
