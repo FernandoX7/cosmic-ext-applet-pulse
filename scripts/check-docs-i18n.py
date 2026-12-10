@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0
 # Copyright (C) 2026 Fernando Ramirez
-"""Validate localized Pulse Markdown documentation under docs/i18n/<locale>/.
+"""Validate Pulse Markdown documentation across canonical English and docs/i18n/<locale>/.
 
 Zero external dependencies (Python standard library only). Validates:
+- All 6 canonical English documents (`README.md`, `CONTRIBUTING.md`, `SECURITY.md`,
+  `CHANGELOG.md`, `docs/PERFORMANCE.md`, `docs/PUBLISHING.md`): UTF-8 integrity,
+  complete 11-language switcher with bold `English` and exact links to all 10 locales,
+  valid local relative links/images/anchors, and SPDX/trademark invariants.
 - Presence of all 6 canonical documents per locale under docs/i18n/<locale>/.
 - Complete 11-language switcher bar with exact relative paths at the top of each doc.
 - Valid local relative Markdown & HTML links, image targets, and intra-doc anchors
@@ -57,6 +61,8 @@ ALL_TARGET_LOCALES: tuple[str, ...] = (
     "zh-Hans",
 )
 ALL_TARGET_LOCALE_SET: frozenset[str] = frozenset(ALL_TARGET_LOCALES)
+ALL_LOCALES: tuple[str, ...] = ("en",) + ALL_TARGET_LOCALES
+ALL_LOCALE_SET: frozenset[str] = frozenset(ALL_LOCALES)
 
 LOCALE_NATIVE_NAMES: dict[str, str] = {
     "en": "English",
@@ -351,6 +357,18 @@ def expected_en_rel_path(doc_name: str) -> str:
     return f"../../{doc_name}"
 
 
+def expected_switcher_rel_path(
+    from_locale: str, target_locale: str, doc_name: str
+) -> str:
+    if from_locale == "en":
+        if doc_name in ROOT_CANONICAL_DOCS:
+            return f"docs/i18n/{target_locale}/{doc_name}"
+        return f"i18n/{target_locale}/{doc_name}"
+    if target_locale == "en":
+        return expected_en_rel_path(doc_name)
+    return f"../{target_locale}/{doc_name}"
+
+
 def is_pending_wave_b_target(resolved: Path, root: Path) -> bool:
     """Return True iff resolved path is an exact Wave B canonical doc path."""
     try:
@@ -397,19 +415,33 @@ def validate_language_switcher(
             f"({bold_md} or {bold_html}) in the top language switcher"
         )
 
-    en_target = expected_en_rel_path(doc_name)
-    if en_target not in top_links:
+    self_linked_re = re.compile(
+        rf"(?:\[{re.escape(self_name)}\]\(|<a\s+[^>]*>\s*{re.escape(self_name)}\s*</a>)",
+        re.IGNORECASE,
+    )
+    if self_linked_re.search(top_text):
         report.errors.append(
-            f"{rel_label}: language switcher missing English link '{en_target}'"
+            f"{rel_label}: current locale '{self_name}' must be unlinked in the top language switcher"
         )
 
-    for other in ALL_TARGET_LOCALES:
+    for other in ALL_LOCALES:
         if other == locale:
             continue
-        expected_other = f"../{other}/{doc_name}"
-        if expected_other not in top_links:
+        expected_target = expected_switcher_rel_path(locale, other, doc_name)
+        other_name = LOCALE_NATIVE_NAMES[other]
+        if expected_target not in top_links:
             report.errors.append(
-                f"{rel_label}: language switcher missing locale link '{expected_other}'"
+                f"{rel_label}: language switcher missing '{other}' ({other_name}) link '{expected_target}'"
+            )
+            continue
+        pair_re = re.compile(
+            rf"(?:\[{re.escape(other_name)}\]\({re.escape(expected_target)}\)"
+            rf"|<a\s+[^>]*href\s*=\s*[\"']{re.escape(expected_target)}[\"'][^>]*>\s*{re.escape(other_name)}\s*</a>)",
+            re.IGNORECASE,
+        )
+        if not pair_re.search(top_text):
+            report.errors.append(
+                f"{rel_label}: language switcher label '{other_name}' is not paired with '{expected_target}'"
             )
 
 
@@ -634,9 +666,69 @@ def load_canonical_analyses(root: Path, report: ValidationReport) -> dict[str, D
         if not path.is_file():
             report.errors.append(f"Canonical English doc missing: {rel_path}")
             continue
-        text = path.read_text(encoding="utf-8")
+        try:
+            raw = path.read_bytes()
+        except OSError as exc:
+            report.errors.append(f"{rel_path}: unable to read file ({exc})")
+            continue
+        if b"\x00" in raw:
+            report.errors.append(f"{rel_path}: contains NUL byte")
+            continue
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            report.errors.append(f"{rel_path}: invalid UTF-8 ({exc})")
+            continue
+        if not text.strip():
+            report.errors.append(f"{rel_path}: file is empty")
+            continue
+        if "\ufffd" in text:
+            report.errors.append(
+                f"{rel_path}: contains Unicode replacement character (U+FFFD)"
+            )
         analyses[doc_name] = analyze_document(path, text)
     return analyses
+
+
+def validate_canonical_english(
+    canonical: dict[str, DocAnalysis],
+    root: Path,
+    require_all: bool,
+    report: ValidationReport,
+    slug_cache: dict[Path, set[str]],
+) -> None:
+    """Validate canonical English docs (11-language switcher, links, anchors, hygiene)."""
+    for doc_name, rel_path in CANONICAL_DOCS.items():
+        en_analysis = canonical[doc_name]
+        report.checked_files += 1
+
+        if en_analysis.unclosed_fence_line is not None:
+            report.errors.append(
+                f"{rel_path}:{en_analysis.unclosed_fence_line}: unclosed fenced code block"
+            )
+
+        validate_language_switcher("en", doc_name, en_analysis, rel_path, report)
+        validate_links(
+            en_analysis, root, require_all, rel_path, report, slug_cache
+        )
+
+        if doc_name == "PERFORMANCE.md":
+            for spdx_line in EXPECTED_PERFORMANCE_SPDX:
+                if spdx_line not in en_analysis.text:
+                    report.errors.append(
+                        f"{rel_path}: missing SPDX/copyright header comment '{spdx_line}'"
+                    )
+
+        for line_no, line in enumerate(en_analysis.text.splitlines(), start=1):
+            if FORBIDDEN_COSMIC_APPLET_RE.search(line):
+                report.errors.append(
+                    f"{rel_path}:{line_no}: forbidden package/name regression 'cosmic-applet-pulse'"
+                )
+        for line_no, line in en_analysis.non_fence_lines:
+            if FORBIDDEN_COSMIC_PULSE_RE.search(strip_inline_code(line)):
+                report.errors.append(
+                    f"{rel_path}:{line_no}: forbidden trademark regression 'COSMIC Pulse' in prose"
+                )
 
 
 def resolve_target_locales(
@@ -658,25 +750,31 @@ def resolve_target_locales(
                     discovered.append(entry.name)
 
     if require_all:
-        return list(ALL_TARGET_LOCALES)
+        return list(ALL_LOCALES)
 
     if locales_arg:
-        requested = [item.strip() for item in locales_arg.split(",") if item.strip()]
-        invalid = [loc for loc in requested if loc not in ALL_TARGET_LOCALE_SET]
+        raw_requested = [item.strip() for item in locales_arg.split(",") if item.strip()]
+        requested = list(dict.fromkeys(raw_requested))
+        invalid = [loc for loc in requested if loc not in ALL_LOCALE_SET]
         if invalid:
             report.errors.append(
                 f"Unknown locale(s) in --locales: {', '.join(invalid)} "
-                f"(valid: {', '.join(ALL_TARGET_LOCALES)})"
+                f"(valid: {', '.join(ALL_LOCALES)})"
             )
             return []
         return requested
 
-    return discovered
+    if not discovered:
+        return []
+    return ["en", *discovered]
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Validate localized Pulse documentation suites under docs/i18n/<locale>/."
+        description=(
+            "Validate Pulse Markdown documentation across canonical English "
+            "and localized suites under docs/i18n/<locale>/."
+        )
     )
     parser.add_argument(
         "--root",
@@ -688,12 +786,15 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         "--locales",
         type=str,
         default=None,
-        help="Comma-separated list of locales to validate (e.g. de,es,fr,it,pt-BR).",
+        help="Comma-separated list of locales to validate (e.g. en,de,es,fr,it,pt-BR).",
     )
     parser.add_argument(
         "--require-all",
         action="store_true",
-        help="Require all 10 non-English locales and disallow pending Wave B link targets.",
+        help=(
+            "Require all 11 locales (canonical en + 10 localized suites) "
+            "and disallow pending Wave B link targets."
+        ),
     )
     return parser.parse_args(argv)
 
@@ -723,6 +824,12 @@ def main(argv: list[str] | None = None) -> int:
     }
 
     for locale in target_locales:
+        if locale == "en":
+            validate_canonical_english(
+                canonical, root, args.require_all, report, slug_cache
+            )
+            continue
+
         loc_dir = root / "docs" / "i18n" / locale
         if not loc_dir.is_dir():
             report.errors.append(f"docs/i18n/{locale}: locale directory missing")

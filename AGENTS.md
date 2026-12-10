@@ -47,23 +47,23 @@ Pulse is a strictly read-only hardware telemetry & sensor monitor applet for the
 
 ```text
 .
-├── Cargo.toml                  # Workspace (resolver="3", edition="2024", fat LTO release)
-├── .cargo/config.toml          # Portable Cargo config (justfile auto-enables clang+mold)
-├── deny.toml                   # cargo-deny SPDX license & source policy
-├── justfile                    # Dev, packaging & CI runner (rootdir/DESTDIR/prefix)
+├── Cargo.toml                 # Workspace (resolver="3", edition="2024", fat LTO release)
+├── .cargo/config.toml         # Portable Cargo config (justfile auto-enables clang+mold)
+├── deny.toml                  # cargo-deny SPDX license & source policy
+├── justfile                   # Dev, packaging & CI runner (rootdir/DESTDIR/prefix)
 ├── NOTICE / LICENSE-{GPL-3.0,MPL-2.0}
-├── opencode.jsonc              # Generated OpenCode config (DeepSeek V4 Pro / Flash)
-├── i18n/                       # 11 Fluent locales (14,289 keys; 1,299/locale)
+├── opencode.jsonc             # Generated OpenCode config (DeepSeek V4 Pro / Flash)
+├── i18n/                      # 11 Fluent locales (14,289 keys; 1,299/locale)
 ├── crates/
-│   ├── pulse-telemetry/        # MPL-2.0 3-tier telemetry (8 domains + examples/dump.rs)
-│   ├── pulse-config/           # MPL-2.0 v1 schema, RGBA/WCAG theming & budget/poll planner
+│   ├── pulse-telemetry/       # MPL-2.0 3-tier telemetry (8 domains + examples/dump.rs)
+│   ├── pulse-config/          # MPL-2.0 v1 schema, RGBA/WCAG theming & budget/poll planner
 │   └── cosmic-ext-applet-pulse/# GPL-3.0-only modular applet (applet/, model/, widgets/, views/)
-├── data/                       # .desktop, .metainfo.xml, screenshots/, full-color & symbolic SVGs
-├── packaging/                  # flatpak/ (.json + cargo-sources.json), cosmic-orbit/
-├── docs/                       # PERFORMANCE.md, PUBLISHING.md
-├── .agents/                    # Canonical source: skills/ (5), agents/ (4), hooks/
-├── .{claude,codex,opencode}/   # Generated harness adapters
-└── scripts/                    # check-{i18n,flatpak-sources}.py, vendor-offline.py, sync-agents.sh, test-guard.py
+├── data/                      # .desktop, .metainfo.xml, screenshots/, full-color & symbolic SVGs
+├── packaging/                 # flatpak/ (.json + cargo-sources.json), cosmic-orbit/
+├── docs/                      # PERFORMANCE.md, PUBLISHING.md, i18n/ (10 localized doc suites)
+├── .agents/                   # Canonical source: skills/ (5), agents/ (4), hooks/
+├── .{claude,codex,opencode}/  # Generated harness adapters
+└── scripts/                   # check-{i18n,docs-i18n,flatpak-sources}.py, vendor-offline.py, sync-agents.sh, test-guard.py
 ```
 
 > **Grok hook rule:** Never create `.grok/hooks/`; Grok loads `.claude/settings.json` natively (avoid double hooks).
@@ -74,16 +74,15 @@ Pulse is a strictly read-only hardware telemetry & sensor monitor applet for the
 
 | Command | Purpose |
 | :--- | :--- |
-| `just` / `just build-release` | Fat-LTO stripped release binary (default); `just help`/`list` lists recipes |
-| `just check` / `just build` | `cargo check --workspace --all-targets` / debug workspace build |
-| `just test` / `just check-i18n` | Workspace + `pulse-telemetry --all-features` tests, `guard.py` & 11-locale Fluent audit |
+| `just` / `build-release` | Fat-LTO stripped release binary (default); `just help`/`list` lists recipes |
+| `just check` / `build` | `cargo check --workspace --all-targets` / debug workspace build |
+| `just test` | Workspace + `pulse-telemetry --all-features` tests, `guard.py`, `check-i18n` & `check-docs-i18n` |
+| `just check-i18n` / `check-docs-i18n` | 11-locale Fluent (`.ftl`) catalog & Markdown docs parity audits (`--require-all`) |
 | `just lint` | `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo deny check` |
 | `just vendor` / `build-vendored` | Offline distro `vendor.tar` (`vendor/config.toml`) & `--frozen --offline` release build |
 | `just install` / `uninstall` | Stage/remove binary, `.desktop`, both SVGs & `metainfo.xml` (`rootdir`/`DESTDIR`/`prefix`) |
-| `just deb` | Build native `.deb` via `cargo-deb` |
-| `just check-metainfo` | `desktop-file-validate` & `appstreamcli validate --pedantic --no-net` |
-| `just flatpak-sources` | Regenerate `packaging/flatpak/cargo-sources.json` from `Cargo.lock` |
-| `just check-flatpak-sources` | Verify `Cargo.lock`↔Flatpak parity, manifest hardening & COSMIC Orbit JSON schema |
+| `just deb` / `check-metainfo` | Build `.deb` (`cargo-deb`) / validate `.desktop` & `metainfo.xml` (`--pedantic --no-net`) |
+| `just flatpak-sources` / `check-flatpak-sources` | Regenerate/verify `Cargo.lock`↔Flatpak parity, manifest hardening & COSMIC Orbit schema |
 | `just sync-agents` / `verify-agents` | Sync `.claude`/`.codex`/`.opencode`/`opencode.jsonc` & verify zero drift |
 
 ---

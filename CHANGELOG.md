@@ -1,5 +1,19 @@
 # Changelog
 
+<p align="center">
+  <strong>English</strong> |
+  <a href="docs/i18n/de/CHANGELOG.md">Deutsch</a> |
+  <a href="docs/i18n/es/CHANGELOG.md">Español</a> |
+  <a href="docs/i18n/fr/CHANGELOG.md">Français</a> |
+  <a href="docs/i18n/it/CHANGELOG.md">Italiano</a> |
+  <a href="docs/i18n/ja/CHANGELOG.md">日本語</a> |
+  <a href="docs/i18n/ko/CHANGELOG.md">한국어</a> |
+  <a href="docs/i18n/pl/CHANGELOG.md">Polski</a> |
+  <a href="docs/i18n/pt-BR/CHANGELOG.md">Português (Brasil)</a> |
+  <a href="docs/i18n/ru/CHANGELOG.md">Русский</a> |
+  <a href="docs/i18n/zh-Hans/CHANGELOG.md">简体中文</a>
+</p>
+
 All notable changes to **Pulse** (`cosmic-ext-applet-pulse`) will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),

@@ -28,6 +28,9 @@ jobs:
       - name: Audit 11-locale Fluent (.ftl) i18n catalogs
         run: python3 scripts/check-i18n.py --require-all
 
+      - name: Audit 11-locale Markdown documentation parity
+        run: python3 scripts/check-docs-i18n.py --require-all
+
       - name: Validate desktop entry, AppStream metainfo & least-privilege invariants
         run: |
           sudo apt-get update
