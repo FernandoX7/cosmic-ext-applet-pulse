@@ -180,6 +180,10 @@ pub(crate) struct PanelPillModel {
     pub(crate) target_tab: TabId,
     /// Whether this pill is currently visible (honors hide-when-zero / D3 / auto-hide).
     pub(crate) visible: bool,
+    /// `true` when `!visible` is due to a transient state (`D3SleepMode::HidePill`,
+    /// `auto_hide_below_kbs`, `hide_when_full_on_ac`, or `hide_when_zero` on an active fan)
+    /// that must retain lightweight background polling so the pill can reappear automatically.
+    pub(crate) transiently_hidden: bool,
     /// Optional symbolic icon and its resolved tint color.
     pub(crate) icon: Option<(PulseIcon, Rgba8)>,
     /// Optional short label prefix and color.
@@ -216,6 +220,47 @@ pub(crate) struct PanelFrame {
     pub(crate) unified_border: Rgba8,
     pub(crate) separator_color: Rgba8,
     pub(crate) entries: Vec<PanelEntry>,
+}
+
+impl PanelFrame {
+    /// Returns per-item runtime-hidden flags aligned to `config.top_bar.items` when this frame
+    /// was rendered for a real telemetry snapshot matching `config` (returns empty on default
+    /// placeholder frames or stale generations so newly enabled pills receive full budget).
+    pub(crate) fn runtime_hidden_flags(&self, config: &PulseConfig) -> Vec<bool> {
+        if self.generation == 0 || self.entries.len() != config.top_bar.items.len() {
+            return Vec::new();
+        }
+        self.entries
+            .iter()
+            .zip(config.top_bar.items.iter())
+            .map(|(entry, item)| {
+                item.is_enabled() && matches!(entry, PanelEntry::Pill(pill) if !pill.visible)
+            })
+            .collect()
+    }
+
+    /// Returns indices of enabled pills that are currently hidden due to a transient state
+    /// (`D3SleepMode::HidePill`, `auto_hide_below_kbs`, `hide_when_full_on_ac`, or `hide_when_zero`
+    /// on an existing fan) and must keep lightweight background polling active so they can wake.
+    pub(crate) fn transient_hidden_indices(&self, config: &PulseConfig) -> Vec<usize> {
+        if self.generation == 0 || self.entries.len() != config.top_bar.items.len() {
+            return Vec::new();
+        }
+        self.entries
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, entry)| {
+                let item = config.top_bar.items.get(idx)?;
+                if item.is_enabled()
+                    && matches!(entry, PanelEntry::Pill(pill) if !pill.visible && pill.transiently_hidden)
+                {
+                    Some(idx)
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
 }
 
 impl Default for PanelFrame {
@@ -713,6 +758,7 @@ pub(super) fn finalize_pill(
         item_index,
         target_tab,
         visible,
+        transiently_hidden: false,
         icon,
         label,
         segment_count,
@@ -744,12 +790,34 @@ pub(super) fn hidden_pill(
     stacked_two_line: bool,
     label_kind: PillLabelKind,
 ) -> (PanelPillModel, ItemRenderKey) {
+    build_hidden_pill(idx, target_tab, stacked_two_line, label_kind, false)
+}
+
+/// Like [`hidden_pill`], marking the pill as transiently hidden so lightweight polling stays
+/// active and the pill reappears immediately when activity resumes (`HidePill`, idle Net, etc.).
+pub(super) fn transient_hidden_pill(
+    idx: usize,
+    target_tab: TabId,
+    stacked_two_line: bool,
+    label_kind: PillLabelKind,
+) -> (PanelPillModel, ItemRenderKey) {
+    build_hidden_pill(idx, target_tab, stacked_two_line, label_kind, true)
+}
+
+fn build_hidden_pill(
+    idx: usize,
+    target_tab: TabId,
+    stacked_two_line: bool,
+    label_kind: PillLabelKind,
+    transiently_hidden: bool,
+) -> (PanelPillModel, ItemRenderKey) {
     let a11y_summary = panel_strings().telemetry(label_kind);
     let key = empty_item_render_key(false);
     let pill = PanelPillModel {
         item_index: idx,
         target_tab,
         visible: false,
+        transiently_hidden,
         icon: None,
         label: None,
         segment_count: 0,
@@ -775,6 +843,7 @@ pub(super) fn disabled_pill(
         item_index: idx,
         target_tab,
         visible: false,
+        transiently_hidden: false,
         icon: None,
         label: None,
         segment_count: 0,

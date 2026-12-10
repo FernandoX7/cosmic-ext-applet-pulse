@@ -93,7 +93,16 @@ impl PulseApplet {
                 if !should_accept_bridge_frame(panel.generation, self.render_generation) {
                     return Task::none();
                 }
+                let prev_hidden = self.panel_frame.runtime_hidden_flags(&self.config);
                 self.panel_frame = panel;
+                let next_hidden = self.panel_frame.runtime_hidden_flags(&self.config);
+                if prev_hidden != next_hidden {
+                    let _ = self.sync_panel_fit_state();
+                    self.sync_schedule(false);
+                }
+                if self.nav.is_open() {
+                    self.sync_active_pill();
+                }
                 self.sync_visual_cache_count(false);
                 for (idx, cache) in self.visual_caches.iter().enumerate() {
                     if dirty_visuals.is_dirty(idx) {

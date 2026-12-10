@@ -144,6 +144,7 @@ impl AlertEvaluator {
             self.process_metric(
                 AlertKey::CpuUsage,
                 severity,
+                usage <= rule.warn - PCT_HYSTERESIS,
                 now,
                 cooldown,
                 || match severity {
@@ -179,6 +180,7 @@ impl AlertEvaluator {
             self.process_metric(
                 AlertKey::CpuTemp,
                 severity,
+                temp_c <= rule.warn - TEMP_HYSTERESIS_C,
                 now,
                 cooldown,
                 || {
@@ -224,6 +226,7 @@ impl AlertEvaluator {
             self.process_metric(
                 AlertKey::GpuUsage,
                 severity,
+                gpu_util <= rule.warn - PCT_HYSTERESIS,
                 now,
                 cooldown,
                 || match severity {
@@ -259,6 +262,7 @@ impl AlertEvaluator {
             self.process_metric(
                 AlertKey::GpuTemp,
                 severity,
+                gpu_temp_c <= rule.warn - TEMP_HYSTERESIS_C,
                 now,
                 cooldown,
                 || {
@@ -306,6 +310,7 @@ impl AlertEvaluator {
             self.process_metric(
                 AlertKey::MemoryUsage,
                 severity,
+                usage <= rule.warn - PCT_HYSTERESIS,
                 now,
                 cooldown,
                 || match severity {
@@ -343,6 +348,7 @@ impl AlertEvaluator {
             self.process_metric(
                 AlertKey::SwapUsage,
                 severity,
+                usage <= rule.warn - PCT_HYSTERESIS,
                 now,
                 cooldown,
                 || match severity {
@@ -378,6 +384,7 @@ impl AlertEvaluator {
             self.process_metric(
                 AlertKey::DiskUsage,
                 severity,
+                usage <= rule.warn - PCT_HYSTERESIS,
                 now,
                 cooldown,
                 || match severity {
@@ -425,6 +432,7 @@ impl AlertEvaluator {
             self.process_metric(
                 AlertKey::BatteryLow,
                 severity,
+                pct >= rule.warn + PCT_HYSTERESIS,
                 now,
                 cooldown,
                 || match severity {
@@ -470,10 +478,12 @@ impl AlertEvaluator {
             let severity = rule.evaluate_high(sensor.value);
             let resolved_label = config.resolve_sensor_label(sensor_key, &sensor.label);
             let key = AlertKey::Sensor(sensor_key.clone());
+            let deadband = sensor_hysteresis_deadband(sensor.id.kind);
 
             self.process_metric(
                 key,
                 severity,
+                sensor.value <= rule.warn - deadband,
                 now,
                 cooldown,
                 || format_sensor_alert_copy(resolved_label, sensor, *rule, severity, temp_unit),
@@ -493,10 +503,12 @@ impl AlertEvaluator {
         self.last_dispatched.clear();
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn process_metric<F>(
         &mut self,
         key: AlertKey,
         severity: AlertSeverity,
+        cleared_below_hysteresis: bool,
         now: Instant,
         cooldown: Duration,
         build_copy: F,
@@ -505,7 +517,11 @@ impl AlertEvaluator {
         F: FnOnce() -> (String, String),
     {
         if severity == AlertSeverity::Normal {
-            self.last_severity.insert(key, AlertSeverity::Normal);
+            // Only clear `last_severity` once the metric moves past the hysteresis deadband so
+            // jitter right on the warn boundary (e.g. 74.9 <-> 75.1 C) cannot bypass cooldown.
+            if cleared_below_hysteresis {
+                self.last_severity.insert(key, AlertSeverity::Normal);
+            }
             return;
         }
 
@@ -586,11 +602,31 @@ fn max_active_gpu_temp(snap: &SystemSnapshot) -> Option<f32> {
     })
 }
 
+/// Hysteresis deadbands preventing threshold-hover notification spam.
+const PCT_HYSTERESIS: f32 = 3.0;
+const TEMP_HYSTERESIS_C: f32 = 2.0;
+
+const fn sensor_hysteresis_deadband(kind: SensorKind) -> f32 {
+    match kind {
+        SensorKind::Temperature => TEMP_HYSTERESIS_C,
+        SensorKind::Fan => 150.0,
+        SensorKind::Pwm => 5.0,
+        SensorKind::Voltage => 0.05,
+        SensorKind::Current | SensorKind::Power => 0.5,
+    }
+}
+
+fn is_static_system_mount(mount_point: &str) -> bool {
+    matches!(mount_point, "/recovery" | "/boot" | "/boot/efi" | "/efi")
+}
+
 fn worst_mount_usage(snap: &SystemSnapshot) -> Option<(&str, f32)> {
     snap.storage
         .mounts
         .iter()
-        .filter(|m| m.usage_percent.is_finite())
+        .filter(|m| {
+            m.usage_percent.is_finite() && !m.read_only && !is_static_system_mount(&m.mount_point)
+        })
         .max_by(|a, b| a.usage_percent.total_cmp(&b.usage_percent))
         .map(|m| (m.mount_point.as_str(), m.usage_percent))
 }
@@ -599,7 +635,7 @@ fn lowest_discharging_battery(snap: &SystemSnapshot) -> Option<(&str, f32)> {
     snap.power
         .batteries
         .iter()
-        .filter(|b| b.status == BatteryStatus::Discharging)
+        .filter(|b| b.present && b.status == BatteryStatus::Discharging)
         .filter_map(|b| {
             b.capacity_percent
                 .filter(|v| v.is_finite())
@@ -608,12 +644,34 @@ fn lowest_discharging_battery(snap: &SystemSnapshot) -> Option<(&str, f32)> {
         .min_by(|a, b| a.1.total_cmp(&b.1))
 }
 
+fn sensor_id_matches_key(id: &pulse_telemetry::SensorId, key: &str) -> bool {
+    let Some(rest) = key.strip_prefix(id.chip_name.as_str()) else {
+        return false;
+    };
+    let Some(rest) = rest.strip_prefix('/') else {
+        return false;
+    };
+    let Some(rest) = rest.strip_prefix(id.device_id.as_str()) else {
+        return false;
+    };
+    let Some(rest) = rest.strip_prefix('/') else {
+        return false;
+    };
+    let Some(rest) = rest.strip_prefix(id.kind.sysfs_prefix()) else {
+        return false;
+    };
+    !rest.is_empty()
+        && rest.bytes().all(|b| b.is_ascii_digit())
+        && (rest.len() == 1 || !rest.starts_with('0'))
+        && rest.parse::<u32>().ok() == Some(id.channel)
+}
+
 fn find_hwmon_sensor<'a>(snap: &'a SystemSnapshot, canonical_key: &str) -> Option<&'a HwmonSensor> {
     snap.hwmon
         .chips
         .iter()
         .flat_map(|chip| chip.sensors.iter())
-        .find(|sensor| sensor.id.canonical_key() == canonical_key)
+        .find(|sensor| sensor_id_matches_key(&sensor.id, canonical_key))
 }
 
 fn format_sensor_alert_copy(
@@ -941,6 +999,7 @@ mod tests {
         snap.storage.mounts.push(MountSnapshot {
             mount_point: String::from("/"),
             usage_percent: 40.0,
+            read_only: false,
             ..Default::default()
         });
         snap.storage.mounts.push(MountSnapshot {
@@ -1218,5 +1277,75 @@ mod tests {
             assert!(dual_err.contains("portal down"));
             assert!(dual_err.contains("fdo down"));
         });
+    }
+
+    #[test]
+    fn recovery_mount_excluded_and_hysteresis_prevents_oscillation_spam() {
+        let mut eval = AlertEvaluator::new();
+        let mut cfg = enabled_config();
+        cfg.alerts.cooldown_secs = 0;
+        cfg.alerts.disk_usage = AlertThreshold::new(85.0, 95.0, true);
+        cfg.alerts.cpu_temp_c = AlertThreshold::new(75.0, 90.0, true);
+
+        // Pop!_OS `/recovery` partition at 98% must NEVER fire a disk-usage alert.
+        let mut snap = SystemSnapshot::default();
+        snap.storage.mounts.push(MountSnapshot {
+            mount_point: String::from("/recovery"),
+            device: String::from("/dev/nvme0n1p2"),
+            fs_type: String::from("vfat"),
+            total_bytes: 4_000_000_000,
+            used_bytes: 3_920_000_000,
+            available_bytes: 80_000_000,
+            usage_percent: 98.0,
+            read_only: false,
+        });
+        snap.storage.mounts.push(MountSnapshot {
+            mount_point: String::from("/"),
+            device: String::from("/dev/mapper/data-root"),
+            fs_type: String::from("ext4"),
+            total_bytes: 1_000_000_000_000,
+            used_bytes: 400_000_000_000,
+            available_bytes: 600_000_000_000,
+            usage_percent: 40.0,
+            read_only: false,
+        });
+
+        let t0 = Instant::now();
+        let events = eval.evaluate(&snap, &cfg, t0);
+        assert!(
+            events.iter().all(|e| e.key != AlertKey::DiskUsage),
+            "/recovery mount must be excluded from disk-usage alerts"
+        );
+
+        // Temperature crossing 75°C fires Warn; dipping to 74°C (within 3°C hysteresis band)
+        // stays Warn and MUST NOT re-fire when bouncing back to 75.5°C.
+        snap.cpu.coretemp.package_celsius = Some(75.5);
+        let first = eval.evaluate(&snap, &cfg, t0 + Duration::from_secs(1));
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].severity, AlertSeverity::Warn);
+
+        snap.cpu.coretemp.package_celsius = Some(74.0);
+        let dip = eval.evaluate(&snap, &cfg, t0 + Duration::from_secs(2));
+        assert_eq!(dip.len(), 0);
+
+        snap.cpu.coretemp.package_celsius = Some(75.5);
+        let bounce = eval.evaluate(&snap, &cfg, t0 + Duration::from_secs(3));
+        assert!(
+            bounce.is_empty(),
+            "small oscillation inside hysteresis band must not re-fire notification"
+        );
+
+        // Cooling clearly below hysteresis (71°C <= 75 - 3) clears the alert so a genuine
+        // future spike re-notifies.
+        snap.cpu.coretemp.package_celsius = Some(71.0);
+        assert_eq!(
+            eval.evaluate(&snap, &cfg, t0 + Duration::from_secs(4))
+                .len(),
+            0
+        );
+
+        snap.cpu.coretemp.package_celsius = Some(76.0);
+        let genuine = eval.evaluate(&snap, &cfg, t0 + Duration::from_secs(5));
+        assert_eq!(genuine.len(), 1);
     }
 }

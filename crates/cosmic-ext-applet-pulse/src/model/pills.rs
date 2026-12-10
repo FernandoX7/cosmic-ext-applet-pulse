@@ -12,8 +12,8 @@ use pulse_config::{
     auto_adjust_contrast,
 };
 use pulse_telemetry::{
-    BatteryStatus, DrmGpuSnapshot, GpuPowerState, HistoryPoint, NvidiaGpuSnapshot, RingBuffer,
-    SensorId, SensorKind, SystemSnapshot,
+    BatterySnapshot, BatteryStatus, DiskKind, DrmGpuSnapshot, GpuPowerState, HistoryPoint,
+    NvidiaGpuSnapshot, RingBuffer, SensorId, SensorKind, SystemSnapshot,
 };
 
 use crate::format::{
@@ -29,8 +29,30 @@ use super::visuals::{
 use super::{
     FrameColorCache, ItemRenderKey, MAX_PILL_SEGMENTS, PanelPillModel, PillLabelKind, PillSegment,
     disabled_pill, finalize_pill, hidden_pill, is_threshold_spec, merged_override, panel_strings,
-    parse_label, push_segment, severity_accent_color, severity_text_color,
+    parse_label, push_segment, severity_accent_color, severity_text_color, transient_hidden_pill,
 };
+
+/// Returns `true` when `snapshot` is a completely unsampled bootstrap placeholder
+/// (`SystemSnapshot::default()` prior to Sweep #1).
+///
+/// While unsampled, hardware-optional pills must NOT permanently auto-hide themselves into
+/// `runtime_hidden` (which would shed `GPU_NVML`/`GPU_DRM`/`POWER_FAST`/`HWMON` from Sweep #1
+/// before hardware discovery even runs!).
+fn is_unsampled_snapshot(s: &SystemSnapshot) -> bool {
+    s.timestamp_us == 0
+        && s.cpu.usage_percent.is_none()
+        && s.cpu.cores.is_empty()
+        && s.memory.total_kib == 0
+        && s.hwmon.chips.is_empty()
+        && s.hwmon.fans.is_empty()
+        && s.nvidia_gpus.is_empty()
+        && s.drm_gpus.is_empty()
+        && s.storage.disks.is_empty()
+        && s.storage.mounts.is_empty()
+        && s.network.interfaces.is_empty()
+        && s.power.batteries.is_empty()
+        && s.power.ac_online.is_none()
+}
 
 /// Zero-allocation matcher equivalent to `id.canonical_key() == key` without allocating
 /// a formatted `String` for every `hwmon` sensor channel on every polling tick.
@@ -132,7 +154,8 @@ pub(super) fn build_cpu_pill(
             severity_text_color(&colors, usage_sev, text_threshold),
         );
     }
-    if cfg.temp_mode != CpuTempDisplay::Off {
+    let has_other_cpu_text = cfg.show_usage || cfg.show_freq || cfg.show_load;
+    if cfg.temp_mode != CpuTempDisplay::Off && (temp_c.is_some() || !has_other_cpu_text) {
         let temp_color = if text_threshold && cfg.show_usage {
             colors_cache
                 .resolver()
@@ -211,7 +234,10 @@ pub(super) fn build_cpu_pill(
 }
 
 /// Normalized single-GPU reading extracted from either NVIDIA NVML or DRM sysfs.
-struct SelectedGpu {
+struct SelectedGpu<'a> {
+    /// Stable device discriminator (`pci_bus_id` or DRM `card_name`) used to prevent
+    /// `GpuSelector::Both` from rendering the exact same single GPU twice.
+    device_key: &'a str,
     suspended_d3: bool,
     usage_pct: Option<f32>,
     temp_c: Option<f32>,
@@ -220,11 +246,12 @@ struct SelectedGpu {
     freq_mhz: Option<u32>,
 }
 
-impl SelectedGpu {
-    fn from_nvidia(gpu: &NvidiaGpuSnapshot) -> Self {
+impl<'a> SelectedGpu<'a> {
+    fn from_nvidia(gpu: &'a NvidiaGpuSnapshot) -> Self {
         #[allow(clippy::cast_precision_loss)]
         let usage_pct = gpu.gpu_util_percent.map(|v| v as f32);
         Self {
+            device_key: gpu.pci_bus_id.as_str(),
             suspended_d3: gpu.power_state == GpuPowerState::SuspendedD3,
             usage_pct,
             temp_c: gpu.temperature_celsius,
@@ -234,60 +261,69 @@ impl SelectedGpu {
         }
     }
 
-    fn from_drm(gpu: &DrmGpuSnapshot) -> Self {
+    fn from_drm(gpu: &'a DrmGpuSnapshot) -> Self {
+        let gt_freq = gpu
+            .gt_freqs
+            .iter()
+            .filter_map(|gt| gt.act_freq_mhz.or(gt.cur_freq_mhz))
+            .max();
         Self {
+            device_key: if gpu.pci_bus_id.is_empty() {
+                gpu.card_name.as_str()
+            } else {
+                gpu.pci_bus_id.as_str()
+            },
             suspended_d3: gpu.power_state == GpuPowerState::SuspendedD3,
             usage_pct: gpu.gpu_busy_percent,
             temp_c: gpu.temperature_celsius,
             vram_used: gpu.vram_used_bytes,
             power_w: gpu.power_watts,
-            freq_mhz: gpu.act_freq_mhz.or(gpu.cur_freq_mhz),
+            freq_mhz: gpu.act_freq_mhz.or(gpu.cur_freq_mhz).or(gt_freq),
         }
+    }
+
+    const fn has_any_metric(&self) -> bool {
+        self.suspended_d3
+            || self.usage_pct.is_some()
+            || self.temp_c.is_some()
+            || self.vram_used.is_some()
+            || self.power_w.is_some()
+            || self.freq_mhz.is_some()
+    }
+
+    fn same_device(&self, other: &Self) -> bool {
+        !self.device_key.is_empty() && self.device_key == other.device_key
     }
 }
 
-fn is_integrated_drm_driver(driver: &str) -> bool {
-    driver == "i915" || driver == "xe"
-}
-
-fn find_dgpu(snapshot: &SystemSnapshot) -> Option<SelectedGpu> {
+fn find_dgpu(snapshot: &SystemSnapshot) -> Option<SelectedGpu<'_>> {
     if let Some(nv) = snapshot.nvidia_gpus.first() {
         return Some(SelectedGpu::from_nvidia(nv));
     }
-    // Fall back to a discrete DRM GPU (e.g., dedicated AMD Radeon / Intel Arc with VRAM),
-    // never misclassifying a lone Intel integrated iGPU as a discrete GPU.
+    // Fall back to a discrete hardware DRM GPU (dedicated AMD Radeon, Intel Arc dGPU, Nouveau),
+    // skipping integrated GPUs/APUs and virtual/software display adapters (`simpledrm`, `virtio_gpu`).
     snapshot
         .drm_gpus
         .iter()
-        .find(|g| !is_integrated_drm_driver(&g.driver) && g.vram_total_bytes.is_some_and(|v| v > 0))
-        .or_else(|| {
-            if snapshot.drm_gpus.len() > 1 {
-                snapshot
-                    .drm_gpus
-                    .iter()
-                    .find(|g| !is_integrated_drm_driver(&g.driver))
-            } else {
-                None
-            }
-        })
+        .find(|g| !g.is_virtual_display() && !g.is_integrated_gpu())
         .map(SelectedGpu::from_drm)
 }
 
-fn find_igpu(snapshot: &SystemSnapshot) -> Option<SelectedGpu> {
+fn find_igpu(snapshot: &SystemSnapshot) -> Option<SelectedGpu<'_>> {
     snapshot
         .drm_gpus
         .iter()
-        .find(|g| is_integrated_drm_driver(&g.driver) || g.vram_total_bytes.is_none())
-        .or_else(|| snapshot.drm_gpus.first())
+        .find(|g| !g.is_virtual_display() && g.is_integrated_gpu())
+        .or_else(|| snapshot.drm_gpus.iter().find(|g| !g.is_virtual_display()))
         .map(SelectedGpu::from_drm)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn append_gpu_segments(
     segments: &mut [PillSegment; MAX_PILL_SEGMENTS],
     seg_count: &mut usize,
     cfg: &GpuPillConfig,
-    gpu: &SelectedGpu,
+    gpu: &SelectedGpu<'_>,
     config: &PulseConfig,
     colors: &ResolvedModuleColors,
     resolver: &ColorResolver,
@@ -307,55 +343,79 @@ fn append_gpu_segments(
         return;
     }
 
-    if cfg.show_usage {
-        let sev = gpu.usage_pct.map_or(AlertSeverity::Normal, |v| {
-            config.alerts.gpu_usage.evaluate_high(v)
-        });
-        let color = if text_threshold {
-            let metric = gpu.usage_pct.map(|v| {
-                MetricThresholdInput::new(
-                    v,
-                    config.alerts.gpu_usage.warn,
-                    config.alerts.gpu_usage.critical,
-                )
-            });
-            resolver
-                .resolve_module(ModuleId::Gpu, &config.theme, metric)
-                .primary_text
-        } else {
-            severity_text_color(colors, sev, false)
-        };
+    // Graceful degradation for Intel iGPUs (`i915`/`xe`) and DRM cards that expose live GT
+    // frequency without `gpu_busy_percent` or `hwmon` temperature: display live GT clock
+    // instead of permanent `--% --°C` placeholders.
+    let use_clock_fallback = (cfg.show_usage || cfg.show_temp)
+        && gpu.usage_pct.is_none()
+        && gpu.temp_c.is_none()
+        && !cfg.show_freq
+        && gpu.freq_mhz.is_some();
+
+    if use_clock_fallback {
         push_segment(
             segments,
             seg_count,
-            fmt_percent(gpu.usage_pct, cfg.decimal_places),
-            color,
+            fmt_gpu_freq_mhz(gpu.freq_mhz),
+            colors.primary_text,
         );
-    }
-    if cfg.show_temp {
-        let sev = gpu.temp_c.map_or(AlertSeverity::Normal, |v| {
-            config.alerts.gpu_temp_c.evaluate_high(v)
-        });
-        let color = if text_threshold {
-            let metric = gpu.temp_c.map(|v| {
-                MetricThresholdInput::new(
-                    v,
-                    config.alerts.gpu_temp_c.warn,
-                    config.alerts.gpu_temp_c.critical,
-                )
+    } else {
+        let has_any_present = (cfg.show_usage && gpu.usage_pct.is_some())
+            || (cfg.show_temp && gpu.temp_c.is_some())
+            || (cfg.show_vram && gpu.vram_used.is_some())
+            || (cfg.show_power && gpu.power_w.is_some())
+            || (cfg.show_freq && gpu.freq_mhz.is_some());
+
+        if cfg.show_usage && (gpu.usage_pct.is_some() || !has_any_present) {
+            let sev = gpu.usage_pct.map_or(AlertSeverity::Normal, |v| {
+                config.alerts.gpu_usage.evaluate_high(v)
             });
-            resolver
-                .resolve_module(ModuleId::Gpu, &config.theme, metric)
-                .primary_text
-        } else {
-            severity_text_color(colors, sev, false)
-        };
-        push_segment(
-            segments,
-            seg_count,
-            fmt_temp(gpu.temp_c, config.units.temp, cfg.decimal_places),
-            color,
-        );
+            let color = if text_threshold {
+                let metric = gpu.usage_pct.map(|v| {
+                    MetricThresholdInput::new(
+                        v,
+                        config.alerts.gpu_usage.warn,
+                        config.alerts.gpu_usage.critical,
+                    )
+                });
+                resolver
+                    .resolve_module(ModuleId::Gpu, &config.theme, metric)
+                    .primary_text
+            } else {
+                severity_text_color(colors, sev, false)
+            };
+            push_segment(
+                segments,
+                seg_count,
+                fmt_percent(gpu.usage_pct, cfg.decimal_places),
+                color,
+            );
+        }
+        if cfg.show_temp && (gpu.temp_c.is_some() || !has_any_present) {
+            let sev = gpu.temp_c.map_or(AlertSeverity::Normal, |v| {
+                config.alerts.gpu_temp_c.evaluate_high(v)
+            });
+            let color = if text_threshold {
+                let metric = gpu.temp_c.map(|v| {
+                    MetricThresholdInput::new(
+                        v,
+                        config.alerts.gpu_temp_c.warn,
+                        config.alerts.gpu_temp_c.critical,
+                    )
+                });
+                resolver
+                    .resolve_module(ModuleId::Gpu, &config.theme, metric)
+                    .primary_text
+            } else {
+                severity_text_color(colors, sev, false)
+            };
+            push_segment(
+                segments,
+                seg_count,
+                fmt_temp(gpu.temp_c, config.units.temp, cfg.decimal_places),
+                color,
+            );
+        }
     }
     if cfg.show_vram {
         let missing = match config.units.size_standard {
@@ -402,8 +462,8 @@ pub(super) fn build_gpu_pill(
     let igpu = find_igpu(snapshot);
 
     let mut is_dimmed_sleep = false;
-    let primary_gpu: Option<SelectedGpu>;
-    let secondary_gpu: Option<SelectedGpu>;
+    let primary_gpu: Option<SelectedGpu<'_>>;
+    let secondary_gpu: Option<SelectedGpu<'_>>;
 
     match cfg.selector {
         GpuSelector::Igpu => {
@@ -414,7 +474,7 @@ pub(super) fn build_gpu_pill(
             match dgpu {
                 Some(d) if d.suspended_d3 => match cfg.d3_sleep_mode {
                     D3SleepMode::HidePill => {
-                        return hidden_pill(
+                        return transient_hidden_pill(
                             idx,
                             TabId::Gpu,
                             cfg.stacked_two_line,
@@ -447,14 +507,28 @@ pub(super) fn build_gpu_pill(
         }
         GpuSelector::Both => {
             if let Some(d) = dgpu {
+                secondary_gpu = igpu.filter(|i| !i.same_device(&d));
                 primary_gpu = Some(d);
-                secondary_gpu = igpu;
             } else {
                 // Single-iGPU host: avoid rendering the same iGPU twice.
                 primary_gpu = igpu;
                 secondary_gpu = None;
             }
         }
+    }
+
+    // Auto-hide the GPU pill on sampled VMs, headless hosts, or selectors matching no hardware
+    // GPU with readable metrics so Pulse never wastes ~100 px of panel space on permanent
+    // `--% --°C`. Prior to Sweep #1 (`is_unsampled_snapshot`), keep the pill active so the
+    // first poller sweep actually probes NVML/DRM hardware.
+    let has_live_gpu = primary_gpu
+        .as_ref()
+        .is_some_and(SelectedGpu::has_any_metric)
+        || secondary_gpu
+            .as_ref()
+            .is_some_and(SelectedGpu::has_any_metric);
+    if !has_live_gpu && !is_unsampled_snapshot(snapshot) {
+        return hidden_pill(idx, TabId::Gpu, cfg.stacked_two_line, PillLabelKind::Gpu);
     }
 
     let usage_pct = primary_gpu
@@ -782,7 +856,7 @@ pub(super) fn build_fan_sensor_pill(
         FanSensorTarget::MaxFan => {
             if let Some(fastest) = snapshot.hwmon.fans.iter().max_by_key(|f| f.rpm) {
                 if cfg.hide_when_zero && fastest.rpm == 0 {
-                    return hidden_pill(
+                    return transient_hidden_pill(
                         idx,
                         TabId::Sensors,
                         cfg.stacked_two_line,
@@ -796,7 +870,19 @@ pub(super) fn build_fan_sensor_pill(
                 {
                     ratio = (fastest.rpm as f32 / max_ref as f32).clamp(0.0, 1.0);
                 }
-            } else if cfg.hide_when_zero {
+            } else if is_unsampled_snapshot(snapshot) {
+                if cfg.hide_when_zero {
+                    return transient_hidden_pill(
+                        idx,
+                        TabId::Sensors,
+                        cfg.stacked_two_line,
+                        PillLabelKind::Fan,
+                    );
+                }
+            } else if cfg.hide_when_zero
+                || snapshot.timings.hwmon_us > 0
+                || !snapshot.hwmon.chips.is_empty()
+            {
                 return hidden_pill(
                     idx,
                     TabId::Sensors,
@@ -812,8 +898,29 @@ pub(super) fn build_fan_sensor_pill(
                 rpms[count] = fan.rpm;
                 count += 1;
             }
-            if cfg.hide_when_zero && (count == 0 || rpms[..count].iter().all(|&r| r == 0)) {
+            if count == 0 && is_unsampled_snapshot(snapshot) {
+                if cfg.hide_when_zero {
+                    return transient_hidden_pill(
+                        idx,
+                        TabId::Sensors,
+                        cfg.stacked_two_line,
+                        PillLabelKind::Fan,
+                    );
+                }
+            } else if count == 0
+                && (cfg.hide_when_zero
+                    || snapshot.timings.hwmon_us > 0
+                    || !snapshot.hwmon.chips.is_empty())
+            {
                 return hidden_pill(
+                    idx,
+                    TabId::Sensors,
+                    cfg.stacked_two_line,
+                    PillLabelKind::Fan,
+                );
+            }
+            if cfg.hide_when_zero && count > 0 && rpms[..count].iter().all(|&r| r == 0) {
+                return transient_hidden_pill(
                     idx,
                     TabId::Sensors,
                     cfg.stacked_two_line,
@@ -854,7 +961,12 @@ pub(super) fn build_fan_sensor_pill(
                     } else {
                         PillLabelKind::Fan
                     };
-                    return hidden_pill(idx, TabId::Sensors, cfg.stacked_two_line, label_kind);
+                    return transient_hidden_pill(
+                        idx,
+                        TabId::Sensors,
+                        cfg.stacked_two_line,
+                        label_kind,
+                    );
                 }
                 primary_text = fmt_hwmon_sensor(
                     sensor.id.kind,
@@ -891,6 +1003,14 @@ pub(super) fn build_fan_sensor_pill(
                     } else {
                         PillLabelKind::Fan
                     };
+                    if is_unsampled_snapshot(snapshot) {
+                        return transient_hidden_pill(
+                            idx,
+                            TabId::Sensors,
+                            cfg.stacked_two_line,
+                            label_kind,
+                        );
+                    }
                     return hidden_pill(idx, TabId::Sensors, cfg.stacked_two_line, label_kind);
                 }
                 primary_text = PanelStr::from_str_trunc("--");
@@ -976,9 +1096,21 @@ pub(super) fn build_storage_pill(
                 (d.read_bytes_per_sec, d.write_bytes_per_sec)
             })
     } else {
-        snapshot.storage.disks.iter().fold((0.0, 0.0), |(r, w), d| {
-            (r + d.read_bytes_per_sec, w + d.write_bytes_per_sec)
-        })
+        // Aggregate physical disks only when present so stacked LUKS+LVM `dm-*` volumes
+        // never triple-count storage throughput in the top bar.
+        let has_physical = snapshot
+            .storage
+            .disks
+            .iter()
+            .any(|d| d.kind != DiskKind::Virtual);
+        snapshot
+            .storage
+            .disks
+            .iter()
+            .filter(|d| !has_physical || d.kind != DiskKind::Virtual)
+            .fold((0.0, 0.0), |(r, w), d| {
+                (r + d.read_bytes_per_sec, w + d.write_bytes_per_sec)
+            })
     };
 
     let mount_usage = cfg
@@ -1140,7 +1272,7 @@ pub(super) fn build_network_pill(
         .effective_auto_hide_below_kbs()
         .is_none_or(|thresh_kbs| (rx_bps + tx_bps) / 1_000.0 >= f64::from(thresh_kbs));
     if !visible {
-        return hidden_pill(
+        return transient_hidden_pill(
             idx,
             TabId::Network,
             cfg.stacked_two_line,
@@ -1271,7 +1403,21 @@ pub(super) fn build_battery_pill(
             PillLabelKind::Battery,
         );
     }
-    let Some(bat) = snapshot.power.batteries.first() else {
+    let present_bats: Vec<&BatterySnapshot> = snapshot
+        .power
+        .batteries
+        .iter()
+        .filter(|b| b.present)
+        .collect();
+    let Some(first_bat) = present_bats.first().copied() else {
+        if is_unsampled_snapshot(snapshot) {
+            return transient_hidden_pill(
+                idx,
+                TabId::Power,
+                cfg.stacked_two_line,
+                PillLabelKind::Battery,
+            );
+        }
         return hidden_pill(
             idx,
             TabId::Power,
@@ -1280,11 +1426,16 @@ pub(super) fn build_battery_pill(
         );
     };
 
+    // Combine multi-battery laptops (e.g. ThinkPad Power Bridge) cleanly via energy-weighted
+    // percentage and summed power draw.
+    let (capacity_percent, power_watts, status, eta_secs) =
+        summarize_present_batteries(&present_bats, first_bat);
+
     let ac_online = snapshot.power.ac_online == Some(true);
-    let is_full_on_ac = ac_online
-        && (bat.status == BatteryStatus::Full || bat.capacity_percent.is_some_and(|c| c >= 99.5));
+    let is_full_on_ac =
+        ac_online && (status == BatteryStatus::Full || capacity_percent.is_some_and(|c| c >= 99.5));
     if cfg.hide_when_full_on_ac && is_full_on_ac {
-        return hidden_pill(
+        return transient_hidden_pill(
             idx,
             TabId::Power,
             cfg.stacked_two_line,
@@ -1292,15 +1443,15 @@ pub(super) fn build_battery_pill(
         );
     }
 
-    let discharging = !ac_online && bat.status != BatteryStatus::Charging;
-    let sev = bat.capacity_percent.map_or(AlertSeverity::Normal, |cap| {
+    let discharging = !ac_online && status != BatteryStatus::Charging;
+    let sev = capacity_percent.map_or(AlertSeverity::Normal, |cap| {
         if discharging {
             config.alerts.battery_low.evaluate_low(cap)
         } else {
             AlertSeverity::Normal
         }
     });
-    let metric_input = bat.capacity_percent.and_then(|cap| {
+    let metric_input = capacity_percent.and_then(|cap| {
         discharging.then(|| {
             MetricThresholdInput::new(
                 cap,
@@ -1316,7 +1467,7 @@ pub(super) fn build_battery_pill(
     let text_threshold = is_threshold_spec(ov.primary_text.as_ref());
 
     let colors = colors_cache.resolve_module(ModuleId::Battery, &ov, metric_input);
-    let icon_kind = if bat.status == BatteryStatus::Charging {
+    let icon_kind = if status == BatteryStatus::Charging {
         PulseIcon::BatteryCharging
     } else {
         PulseIcon::Battery
@@ -1331,7 +1482,7 @@ pub(super) fn build_battery_pill(
         push_segment(
             &mut segments,
             &mut seg_count,
-            fmt_percent(bat.capacity_percent, 0),
+            fmt_percent(capacity_percent, 0),
             severity_text_color(&colors, sev, text_threshold),
         );
     }
@@ -1339,25 +1490,20 @@ pub(super) fn build_battery_pill(
         push_segment(
             &mut segments,
             &mut seg_count,
-            fmt_watts(bat.power_watts, cfg.decimal_places),
+            fmt_watts(power_watts, cfg.decimal_places),
             colors.secondary_text,
         );
     }
     if cfg.show_time_remaining {
-        let eta = if bat.status == BatteryStatus::Charging {
-            bat.time_to_full_secs
-        } else {
-            bat.time_to_empty_secs
-        };
         push_segment(
             &mut segments,
             &mut seg_count,
-            fmt_duration_short(eta),
+            fmt_duration_short(eta_secs),
             colors.secondary_text,
         );
     }
 
-    let ratio = bat.capacity_percent.unwrap_or(0.0) / 100.0;
+    let ratio = capacity_percent.unwrap_or(0.0) / 100.0;
     let (visual, visual_key) = match cfg.visual {
         PillVisual::SparklineArea | PillVisual::SparklineLine => build_percent_sparkline(
             history_60s,
@@ -1383,4 +1529,97 @@ pub(super) fn build_battery_pill(
         visual_key,
         PillLabelKind::Battery,
     )
+}
+
+fn summarize_present_batteries(
+    present_bats: &[&BatterySnapshot],
+    first: &BatterySnapshot,
+) -> (Option<f32>, Option<f32>, BatteryStatus, Option<u64>) {
+    if present_bats.len() == 1 {
+        let eta = if first.status == BatteryStatus::Charging {
+            first.time_to_full_secs
+        } else {
+            first.time_to_empty_secs
+        };
+        return (first.capacity_percent, first.power_watts, first.status, eta);
+    }
+
+    let mut energy_now_sum = 0.0_f64;
+    let mut energy_full_sum = 0.0_f64;
+    let mut all_have_energy = true;
+    let mut pct_sum = 0.0_f64;
+    let mut pct_count = 0_u32;
+    let mut power_sum = 0.0_f64;
+    let mut any_power = false;
+    let mut any_charging = false;
+    let mut any_discharging = false;
+    let mut all_full = true;
+
+    for bat in present_bats {
+        match (bat.energy_now_wh, bat.energy_full_wh) {
+            (Some(now), Some(full)) if now.is_finite() && full.is_finite() && full > 0.0 => {
+                energy_now_sum += f64::from(now.max(0.0));
+                energy_full_sum += f64::from(full);
+            }
+            _ => all_have_energy = false,
+        }
+        if let Some(pct) = bat.capacity_percent
+            && pct.is_finite()
+        {
+            pct_sum += f64::from(pct.clamp(0.0, 100.0));
+            pct_count = pct_count.saturating_add(1);
+        }
+        if let Some(w) = bat.power_watts
+            && w.is_finite()
+        {
+            power_sum += f64::from(w.max(0.0));
+            any_power = true;
+        }
+        if bat.status == BatteryStatus::Charging {
+            any_charging = true;
+        }
+        if bat.status == BatteryStatus::Discharging {
+            any_discharging = true;
+        }
+        if bat.status != BatteryStatus::Full {
+            all_full = false;
+        }
+    }
+
+    #[allow(clippy::cast_possible_truncation)]
+    let capacity_percent = if all_have_energy && energy_full_sum > 0.0 {
+        Some(((energy_now_sum / energy_full_sum) * 100.0).clamp(0.0, 100.0) as f32)
+    } else if pct_count > 0 {
+        Some((pct_sum / f64::from(pct_count)).clamp(0.0, 100.0) as f32)
+    } else {
+        first.capacity_percent
+    };
+
+    #[allow(clippy::cast_possible_truncation)]
+    let power_watts = any_power.then_some(power_sum as f32);
+
+    let status = if any_charging {
+        BatteryStatus::Charging
+    } else if any_discharging {
+        BatteryStatus::Discharging
+    } else if all_full {
+        BatteryStatus::Full
+    } else {
+        first.status
+    };
+
+    let eta = if status == BatteryStatus::Charging && all_have_energy && power_sum > 0.05 {
+        let rem_wh = (energy_full_sum - energy_now_sum).max(0.0);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        Some(((rem_wh / power_sum) * 3_600.0).round() as u64)
+    } else if status == BatteryStatus::Discharging && all_have_energy && power_sum > 0.05 {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        Some(((energy_now_sum / power_sum) * 3_600.0).round() as u64)
+    } else if status == BatteryStatus::Charging {
+        present_bats.iter().find_map(|b| b.time_to_full_secs)
+    } else {
+        present_bats.iter().find_map(|b| b.time_to_empty_secs)
+    };
+
+    (capacity_percent, power_watts, status, eta)
 }

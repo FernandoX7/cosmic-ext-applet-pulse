@@ -442,6 +442,7 @@ fn threshold_gradients_network_overrides_and_unified_bg_are_preserved() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn gpu_both_ten_segments_igpu_only_dedup_and_specific_fan_pwm_work() {
     let mut snap = sample_snapshot(30.0, 45.0, 50.0);
     snap.nvidia_gpus[0].power_state = GpuPowerState::Active;
@@ -545,7 +546,10 @@ fn gpu_both_ten_segments_igpu_only_dedup_and_specific_fan_pwm_work() {
         PanelEntry::Pill(p) => p,
         PanelEntry::Separator(_) => panic!("expected pill at {i}"),
     };
-    assert_eq!(igpu_pill(0).active_segments()[0].text.as_str(), "--");
+    // Single-iGPU host: Dgpu auto-hides cleanly (instead of showing "--"),
+    // and Both must NOT duplicate i915 twice.
+    assert!(!igpu_pill(0).visible);
+    assert!(!igpu_pill(0).transiently_hidden);
     assert_eq!(igpu_pill(1).active_segments().len(), 1);
     assert_eq!(igpu_pill(1).active_segments()[0].text.as_str(), "12%");
 }

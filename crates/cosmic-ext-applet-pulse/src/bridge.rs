@@ -624,7 +624,15 @@ fn apply_poller_command(
             // so the engine never waits until the next scheduled sweep tick.
             engine.set_coretemp_mode(next.poll_plan.coretemp_mode);
             engine.set_rtd3_sleep_guard(next.config.rtd3_sleep_guard);
-            engine.set_gpu_tab_active(next.popover_open && next.active_tab == Some(TabId::Gpu));
+            // Bypass 15s idle backoff whenever the user is viewing live GPU metrics on
+            // Overview, GPU, or Power tabs (closed panel keeps full ADR 0003 sleep guard).
+            engine.set_gpu_tab_active(
+                next.popover_open
+                    && matches!(
+                        next.active_tab,
+                        Some(TabId::Overview | TabId::Gpu | TabId::Power)
+                    ),
+            );
             *schedule = next;
             immediate
                 || interval_shortened
@@ -659,6 +667,10 @@ fn apply_poller_command(
     }
 }
 
+/// Cooldown after a failed Cold-Tier D-Bus refresh (absent `UDisks2` or power daemon) so
+/// non-System76 desktops and VMs never hammer unavailable services on every tab switch.
+const COLD_DBUS_ERROR_BACKOFF: Duration = Duration::from_secs(30);
+
 /// Lazy Tokio-only `zbus 6` Cold-Tier D-Bus runner (zero threads spawned).
 struct ColdDbusRunner {
     conn: Option<zbus::Connection>,
@@ -666,8 +678,11 @@ struct ColdDbusRunner {
     net: NetCollector,
     power: PowerCollector,
     last_smart_ttl: Duration,
+    last_smart_failure: Option<Instant>,
     last_wifi_refresh: Option<Instant>,
+    last_wifi_entries: Option<Vec<(String, WifiInfo)>>,
     last_power_refresh: Option<Instant>,
+    last_power_failed: bool,
     last_connect_attempt: Option<Instant>,
 }
 
@@ -679,9 +694,21 @@ impl ColdDbusRunner {
             net: NetCollector::new(),
             power: PowerCollector::new(),
             last_smart_ttl: pulse_telemetry::DEFAULT_SMART_TTL,
+            last_smart_failure: None,
             last_wifi_refresh: None,
+            last_wifi_entries: None,
             last_power_refresh: None,
+            last_power_failed: false,
             last_connect_attempt: None,
+        }
+    }
+
+    fn invalidate_connection_if_transport_err(&mut self, err: &pulse_telemetry::TelemetryError) {
+        if matches!(
+            err,
+            pulse_telemetry::TelemetryError::Dbus(zbus::Error::InputOutput(_))
+        ) {
+            self.conn = None;
         }
     }
 
@@ -700,6 +727,7 @@ impl ColdDbusRunner {
         self.conn.as_ref()
     }
 
+    #[allow(clippy::too_many_lines)]
     async fn refresh(&mut self, req: &ColdDbusRequest) -> Option<ColdDbusUpdate> {
         if !req.smart_ttl.is_zero() && self.last_smart_ttl != req.smart_ttl {
             self.storage = StorageCollector::new().with_smart_ttl(req.smart_ttl);
@@ -719,19 +747,28 @@ impl ColdDbusRunner {
         if req.mask.contains(PollMask::STORAGE_SMART) {
             if req.force_smart {
                 self.storage.invalidate_smart_cache();
+                self.last_smart_failure = None;
             }
-            if req.force_smart || self.storage.is_smart_cache_expired() {
+            let in_err_backoff = !req.force_smart
+                && self
+                    .last_smart_failure
+                    .is_some_and(|t| now.saturating_duration_since(t) < COLD_DBUS_ERROR_BACKOFF);
+            if !in_err_backoff && (req.force_smart || self.storage.is_smart_cache_expired()) {
                 match self.storage.refresh_smart_dbus(&conn).await {
                     Ok(smart) => {
+                        self.last_smart_failure = None;
                         update.smart = Some(smart.to_vec());
                         update.smart_refresh_done = true;
                         changed = true;
                     }
-                    Err(_) if req.force_smart => {
-                        update.smart_refresh_done = true;
-                        changed = true;
+                    Err(err) => {
+                        self.invalidate_connection_if_transport_err(&err);
+                        self.last_smart_failure = Some(now);
+                        if req.force_smart {
+                            update.smart_refresh_done = true;
+                            changed = true;
+                        }
                     }
-                    Err(_) => {}
                 }
             }
         }
@@ -741,29 +778,60 @@ impl ColdDbusRunner {
                 || self
                     .last_wifi_refresh
                     .is_none_or(|t| now.saturating_duration_since(t) >= COLD_META_MIN_INTERVAL);
-            if due && self.net.refresh_wifi_dbus(&conn).await.is_ok() {
+            if due {
                 self.last_wifi_refresh = Some(now);
-                let entries: Vec<(String, WifiInfo)> = self
-                    .net
-                    .cached_wifi_iter()
-                    .map(|(iface, info)| (iface.to_owned(), info.clone()))
-                    .collect();
-                update.wifi = Some(entries);
-                changed = true;
+                match self.net.refresh_wifi_dbus(&conn).await {
+                    Ok(()) => {
+                        let entries: Vec<(String, WifiInfo)> = self
+                            .net
+                            .cached_wifi_iter()
+                            .map(|(iface, info)| (iface.to_owned(), info.clone()))
+                            .collect();
+                        // Avoid triggering spurious sweeps or overriding `/proc/net/wireless`
+                        // with repeated empty slices on hosts without NetworkManager.
+                        let non_empty_or_changed = !entries.is_empty()
+                            || self
+                                .last_wifi_entries
+                                .as_ref()
+                                .is_some_and(|prev| !prev.is_empty());
+                        if non_empty_or_changed {
+                            self.last_wifi_entries = Some(entries.clone());
+                            update.wifi = Some(entries);
+                            changed = true;
+                        }
+                    }
+                    Err(err) => {
+                        self.invalidate_connection_if_transport_err(&err);
+                    }
+                }
             }
         }
 
         if req.mask.contains(PollMask::POWER_PROFILES) {
-            let due = req.force_meta
+            let cooldown = if self.last_power_failed {
+                COLD_DBUS_ERROR_BACKOFF
+            } else {
+                COLD_META_MIN_INTERVAL
+            };
+            let due = (req.force_meta && !self.last_power_failed)
                 || self
                     .last_power_refresh
-                    .is_none_or(|t| now.saturating_duration_since(t) >= COLD_META_MIN_INTERVAL);
-            if due && self.power.refresh_profiles_dbus(&conn).await.is_ok() {
+                    .is_none_or(|t| now.saturating_duration_since(t) >= cooldown);
+            if due {
                 self.last_power_refresh = Some(now);
-                let mut snap = PowerSnapshot::default();
-                self.power.sync_cached_profiles(&mut snap);
-                update.power = Some(snap);
-                changed = true;
+                match self.power.refresh_profiles_dbus(&conn).await {
+                    Ok(()) => {
+                        self.last_power_failed = false;
+                        let mut snap = PowerSnapshot::default();
+                        self.power.sync_cached_profiles(&mut snap);
+                        update.power = Some(snap);
+                        changed = true;
+                    }
+                    Err(err) => {
+                        self.invalidate_connection_if_transport_err(&err);
+                        self.last_power_failed = true;
+                    }
+                }
             }
         }
 

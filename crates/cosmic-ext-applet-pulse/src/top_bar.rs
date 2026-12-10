@@ -117,9 +117,23 @@ pub(crate) fn compute_panel_budget_px(
 
 /// Computes the live [`TopBarFitPlan`] for `config` against `core`'s active panel geometry,
 /// live `suggested_bounds`, and popup-safe width guard.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn compute_top_bar_fit(
     core: &Core,
     config: &PulseConfig,
+    popup_open: bool,
+    popup_open_locked_budget: Option<f32>,
+) -> TopBarFitPlan {
+    compute_top_bar_fit_for_frame(core, config, None, popup_open, popup_open_locked_budget)
+}
+
+/// Computes the live [`TopBarFitPlan`] for `config`, excluding pills currently hidden at runtime
+/// in `frame` (such as auto-hidden Battery on desktops, `D3SleepMode::HidePill`, or unsupported
+/// VM GPU pills) so invisible pills consume `0 px` and never shed trailing visible pills.
+pub(crate) fn compute_top_bar_fit_for_frame(
+    core: &Core,
+    config: &PulseConfig,
+    frame: Option<&PanelFrame>,
     popup_open: bool,
     popup_open_locked_budget: Option<f32>,
 ) -> TopBarFitPlan {
@@ -135,9 +149,15 @@ pub(crate) fn compute_top_bar_fit(
     let icon_cross = if is_horizontal { icon_h } else { icon_w };
     let cross_axis_px = f32::from(icon_cross.saturating_add(pad_minor.saturating_mul(2)));
 
-    config
-        .top_bar
-        .fit_to_budget_with_cross(&config.units, budget_px, orientation, cross_axis_px)
+    let runtime_hidden = frame.map_or_default(|f| f.runtime_hidden_flags(config));
+
+    config.top_bar.fit_to_budget_with_visibility(
+        &config.units,
+        budget_px,
+        orientation,
+        cross_axis_px,
+        &runtime_hidden,
+    )
 }
 
 /// Computes the total horizontal width in logical pixels of currently visible items in `frame`
@@ -321,10 +341,15 @@ pub(crate) fn visible_vertical_bar_height_px(
                 let mut child_h = 0.0_f32;
                 let mut children = 0_usize;
 
+                let show_custom_label = pill.label.is_some()
+                    && (pill.icon.is_none()
+                        || (pill.target_tab == TabId::Sensors
+                            && pill.active_segments().len() <= 1));
                 if pill.icon.is_some() {
                     child_h += metrics.icon_px;
                     children += 1;
-                } else if pill.active_segments().is_empty() && pill.label.is_some() {
+                }
+                if show_custom_label {
                     child_h += line_h;
                     children += 1;
                 }
@@ -346,7 +371,7 @@ pub(crate) fn visible_vertical_bar_height_px(
 
                 #[allow(clippy::cast_precision_loss)]
                 let spacing = children.saturating_sub(1) as f32 * 2.0;
-                (f32::from(metrics.pad_y) * 2.0 + child_h + spacing)
+                (f32::from(metrics.pad_y) * 2.0 + child_h + spacing + PILL_BORDER_ALLOWANCE_PX)
                     .max(metrics.icon_px + f32::from(metrics.pad_y) * 2.0)
             }
         };
@@ -864,20 +889,77 @@ pub(crate) fn collect_visible_entries_for_fit(
     out
 }
 
+/// Visual active-highlight mode for the top bar while the popover is open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TopBarActiveVisual {
+    /// Popover is closed; no active highlight.
+    Closed,
+    /// `JumpToTab`: highlight only the active pill corresponding to the viewed tab (if any).
+    SinglePill(Option<usize>),
+    /// `OpenOverview`: the entire Pulse bar operates as a single unified popover toggle.
+    WholeBar,
+}
+
+/// Per-pill visual highlight and AccessKit selection state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PillActiveState {
+    visual: bool,
+    a11y_selected: bool,
+}
+
+const fn resolve_top_bar_active_visual(
+    popup_open: bool,
+    active_pill: Option<usize>,
+    click_behavior: ClickBehavior,
+) -> TopBarActiveVisual {
+    if !popup_open {
+        TopBarActiveVisual::Closed
+    } else if matches!(click_behavior, ClickBehavior::OpenOverview) {
+        TopBarActiveVisual::WholeBar
+    } else {
+        TopBarActiveVisual::SinglePill(active_pill)
+    }
+}
+
+const fn resolve_pill_active_state(
+    item_index: usize,
+    active_visual: TopBarActiveVisual,
+    container_style: PillContainerStyle,
+) -> PillActiveState {
+    match active_visual {
+        TopBarActiveVisual::Closed => PillActiveState {
+            visual: false,
+            a11y_selected: false,
+        },
+        TopBarActiveVisual::SinglePill(active_idx) => {
+            let active = matches!(active_idx, Some(idx) if idx == item_index);
+            PillActiveState {
+                visual: active,
+                a11y_selected: active,
+            }
+        }
+        // Individual capsules highlight together as one unified group; Unified and Borderless
+        // render a single outer bar highlight instead of per-pill inner borders.
+        TopBarActiveVisual::WholeBar => PillActiveState {
+            visual: matches!(container_style, PillContainerStyle::Individual),
+            a11y_selected: true,
+        },
+    }
+}
+
 /// Accessible action/state description for top-bar pill buttons.
 ///
 /// Compensates for `libcosmic@3479b2fd`'s `Button::a11y_nodes` not forwarding `self.selected`
 /// into AccessKit node state so screen readers always announce active/open popover state.
 fn pill_a11y_description(
-    is_active: bool,
+    is_active_pill: bool,
     popup_open: bool,
     click_behavior: ClickBehavior,
 ) -> String {
-    if is_active {
-        fl!("panel-pill-desc-selected")
-    } else if popup_open {
+    if popup_open {
         match click_behavior {
             ClickBehavior::OpenOverview => fl!("panel-pill-desc-open-close"),
+            ClickBehavior::JumpToTab(_) if is_active_pill => fl!("panel-pill-desc-selected"),
             ClickBehavior::JumpToTab(_) => fl!("panel-pill-desc-switch-tab"),
         }
     } else {
@@ -967,6 +1049,10 @@ fn render_horizontal_bar_inner<'a, Message: Clone + 'static>(
     let single_font_px = (11.0 * scale).clamp(9.0, 15.0);
     let stacked_font_px = compute_stacked_font_px(scale, inner_pill_height);
 
+    let active_visual =
+        resolve_top_bar_active_visual(popup_open, active_pill, config.click_behavior);
+    let whole_bar_active = active_visual == TopBarActiveVisual::WholeBar;
+
     let mut row = widget::row::with_capacity(visible_indices.len())
         .align_y(Alignment::Center)
         .spacing(match style {
@@ -994,7 +1080,7 @@ fn render_horizontal_bar_inner<'a, Message: Clone + 'static>(
                     .max(icon_px + f32::from(item_padding) * 2.0 + PILL_BORDER_ALLOWANCE_PX);
 
                 let cache = visual_caches.get(pill.item_index);
-                let is_active = popup_open && active_pill == Some(pill.item_index);
+                let active_state = resolve_pill_active_state(pill.item_index, active_visual, style);
 
                 let pill_el = render_horizontal_pill(
                     pill,
@@ -1009,8 +1095,12 @@ fn render_horizontal_bar_inner<'a, Message: Clone + 'static>(
                     mono_font,
                     single_font_px,
                     stacked_font_px,
-                    is_active,
-                    pill_a11y_description(is_active, popup_open, config.click_behavior),
+                    active_state,
+                    pill_a11y_description(
+                        active_state.a11y_selected,
+                        popup_open,
+                        config.click_behavior,
+                    ),
                     on_pill_click(pill.item_index, pill.target_tab),
                 );
                 row = row.push(pill_el);
@@ -1018,7 +1108,33 @@ fn render_horizontal_bar_inner<'a, Message: Clone + 'static>(
         }
     }
 
-    let wrapped: Element<'a, Message> = match style {
+    let wrapped = wrap_horizontal_bar_container(
+        row.into(),
+        style,
+        frame,
+        pad,
+        pill_height,
+        radius,
+        whole_bar_active,
+    );
+
+    widget::container(wrapped)
+        .height(Length::Fixed(panel_height))
+        .align_y(Vertical::Center)
+        .padding([0, 2])
+        .into()
+}
+
+fn wrap_horizontal_bar_container<'a, Message: 'a>(
+    row: Element<'a, Message>,
+    style: PillContainerStyle,
+    frame: &PanelFrame,
+    pad: u16,
+    pill_height: f32,
+    radius: f32,
+    whole_bar_active: bool,
+) -> Element<'a, Message> {
+    match style {
         PillContainerStyle::Unified => {
             let bg = rgba8_to_color(frame.unified_bg);
             let border_color = rgba8_to_color(frame.unified_border);
@@ -1026,28 +1142,18 @@ fn render_horizontal_bar_inner<'a, Message: Clone + 'static>(
                 .padding([0, pad])
                 .height(Length::Fixed(pill_height))
                 .align_y(Vertical::Center)
-                .class(theme::Container::custom(move |_| {
-                    cosmic::iced::widget::container::Style {
-                        background: Some(Background::Color(bg)),
-                        border: Border {
-                            radius: radius.into(),
-                            width: if border_color.a > 0.01 { 1.0 } else { 0.0 },
-                            color: border_color,
-                        },
-                        snap: true,
-                        ..Default::default()
-                    }
+                .class(theme::Container::custom(move |theme| {
+                    unified_bar_container_style(theme, bg, border_color, radius, whole_bar_active)
                 }))
                 .into()
         }
-        PillContainerStyle::Individual | PillContainerStyle::Borderless => row.into(),
-    };
-
-    widget::container(wrapped)
-        .height(Length::Fixed(panel_height))
-        .align_y(Vertical::Center)
-        .padding([0, 2])
-        .into()
+        PillContainerStyle::Borderless if whole_bar_active => widget::container(row)
+            .height(Length::Fixed(pill_height))
+            .align_y(Vertical::Center)
+            .class(theme::Container::custom(borderless_active_bar_style))
+            .into(),
+        PillContainerStyle::Individual | PillContainerStyle::Borderless => row,
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1064,7 +1170,7 @@ fn render_horizontal_pill<'a, Message: Clone + 'static>(
     mono_font: font::Font,
     single_font_px: f32,
     stacked_font_px: f32,
-    is_active: bool,
+    active_state: PillActiveState,
     a11y_description: String,
     on_press: Option<Message>,
 ) -> Element<'a, Message> {
@@ -1129,7 +1235,7 @@ fn render_horizontal_pill<'a, Message: Clone + 'static>(
     let mut btn = widget::button::custom(centered)
         .name(pill.a11y_summary.as_str())
         .description(a11y_description)
-        .selected(is_active)
+        .selected(active_state.a11y_selected)
         .width(Length::Fixed(slot_w))
         .height(Length::Fixed(pill_height))
         .padding(Padding::from([0, item_padding]))
@@ -1138,7 +1244,7 @@ fn render_horizontal_pill<'a, Message: Clone + 'static>(
             pill_bg,
             pill_border,
             inner_radius,
-            is_active,
+            active_state.visual,
         ));
     if let Some(msg) = on_press {
         btn = btn.on_press(msg);
@@ -1300,6 +1406,10 @@ fn render_vertical_bar<'a, Message: Clone + 'static>(
     let metrics = compute_vertical_pill_metrics(panel_width, suggested_icon_px, scale, style);
     let mono_font = font::mono();
 
+    let active_visual =
+        resolve_top_bar_active_visual(popup_open, active_pill, config.click_behavior);
+    let whole_bar_active = active_visual == TopBarActiveVisual::WholeBar;
+
     let mut col = widget::column::with_capacity(visible_indices.len())
         .align_x(Alignment::Center)
         .spacing(match style {
@@ -1318,7 +1428,7 @@ fn render_vertical_bar<'a, Message: Clone + 'static>(
             }
             PanelEntry::Pill(pill) => {
                 let cache = visual_caches.get(pill.item_index);
-                let is_active = popup_open && active_pill == Some(pill.item_index);
+                let active_state = resolve_pill_active_state(pill.item_index, active_visual, style);
                 let pill_el = render_vertical_pill(
                     pill,
                     cache,
@@ -1327,8 +1437,12 @@ fn render_vertical_bar<'a, Message: Clone + 'static>(
                     style,
                     scale,
                     mono_font,
-                    is_active,
-                    pill_a11y_description(is_active, popup_open, config.click_behavior),
+                    active_state,
+                    pill_a11y_description(
+                        active_state.a11y_selected,
+                        popup_open,
+                        config.click_behavior,
+                    ),
                     on_pill_click(pill.item_index, pill.target_tab),
                 );
                 col = col.push(pill_el);
@@ -1344,20 +1458,16 @@ fn render_vertical_bar<'a, Message: Clone + 'static>(
                 .padding([metrics.unified_pad_y, metrics.unified_pad_x])
                 .width(Length::Fixed(metrics.pill_w))
                 .align_x(Horizontal::Center)
-                .class(theme::Container::custom(move |_| {
-                    cosmic::iced::widget::container::Style {
-                        background: Some(Background::Color(bg)),
-                        border: Border {
-                            radius: radius.into(),
-                            width: if border_color.a > 0.01 { 1.0 } else { 0.0 },
-                            color: border_color,
-                        },
-                        snap: true,
-                        ..Default::default()
-                    }
+                .class(theme::Container::custom(move |theme| {
+                    unified_bar_container_style(theme, bg, border_color, radius, whole_bar_active)
                 }))
                 .into()
         }
+        PillContainerStyle::Borderless if whole_bar_active => widget::container(col)
+            .width(Length::Fixed(metrics.pill_w))
+            .align_x(Horizontal::Center)
+            .class(theme::Container::custom(borderless_active_bar_style))
+            .into(),
         PillContainerStyle::Individual | PillContainerStyle::Borderless => col.into(),
     };
 
@@ -1377,7 +1487,7 @@ fn render_vertical_pill<'a, Message: Clone + 'static>(
     container_style: PillContainerStyle,
     scale: f32,
     mono_font: font::Font,
-    is_active: bool,
+    active_state: PillActiveState,
     a11y_description: String,
     on_press: Message,
 ) -> Element<'a, Message> {
@@ -1385,15 +1495,18 @@ fn render_vertical_pill<'a, Message: Clone + 'static>(
         .align_x(Alignment::Center)
         .spacing(2);
 
+    let show_vertical_label = pill.label.is_some()
+        && ((pill.icon.is_none() && pill.active_segments().is_empty())
+            || (pill.target_tab == TabId::Sensors && pill.active_segments().len() <= 1));
+
     if let Some((icon_kind, color)) = pill.icon {
         inner = inner.push(tinted_icon(icon_kind, color, metrics.icon_px));
-    } else if pill.active_segments().is_empty()
-        && let Some((ref label, color)) = pill.label
-    {
+    }
+    if show_vertical_label && let Some((ref label, color)) = pill.label {
         inner = inner.push(
             widget::text(fit_vertical_text(label.as_str(), metrics.max_chars))
                 .font(mono_font)
-                .size(metrics.font_px)
+                .size((metrics.font_px - 0.5).max(7.5))
                 .line_height(LineHeight::Relative(1.05))
                 .wrapping(Wrapping::None)
                 .class(theme::Text::Color(rgba8_to_color(color))),
@@ -1435,7 +1548,7 @@ fn render_vertical_pill<'a, Message: Clone + 'static>(
     widget::button::custom(centered)
         .name(pill.a11y_summary.as_str())
         .description(a11y_description)
-        .selected(is_active)
+        .selected(active_state.a11y_selected)
         .width(Length::Fixed(metrics.inner_pill_w))
         .padding(Padding::from([metrics.pad_y, metrics.pad_x]))
         .on_press(on_press)
@@ -1444,7 +1557,7 @@ fn render_vertical_pill<'a, Message: Clone + 'static>(
             pill_bg,
             pill_border,
             inner_radius,
-            is_active,
+            active_state.visual,
         ))
         .into()
 }
@@ -1518,6 +1631,78 @@ fn tinted_icon<'a, Message: 'a>(
         .into()
 }
 
+/// Standard Porter-Duff `source-over` alpha composite of `fg` over `bg`.
+fn alpha_blend_over(fg: Color, bg: Color) -> Color {
+    let fg_a = fg.a.clamp(0.0, 1.0);
+    let bg_a = bg.a.clamp(0.0, 1.0);
+    let out_a = fg_a + bg_a * (1.0 - fg_a);
+    if out_a <= 1e-6 {
+        return Color::TRANSPARENT;
+    }
+    Color {
+        r: (fg.r * fg_a + bg.r * bg_a * (1.0 - fg_a)) / out_a,
+        g: (fg.g * fg_a + bg.g * bg_a * (1.0 - fg_a)) / out_a,
+        b: (fg.b * fg_a + bg.b * bg_a * (1.0 - fg_a)) / out_a,
+        a: out_a,
+    }
+}
+
+/// Container style for [`PillContainerStyle::Unified`], preserving exact border width (`0 px`
+/// layout shift) while applying a unified COSMIC accent wash & border tint in `OpenOverview`.
+fn unified_bar_container_style(
+    theme: &cosmic::Theme,
+    base_bg: Color,
+    base_border: Color,
+    radius: f32,
+    whole_bar_active: bool,
+) -> cosmic::iced::widget::container::Style {
+    let has_border = base_border.a > 0.01;
+    let (background, border_color) = if whole_bar_active {
+        let cosmic = theme.cosmic();
+        let accent = Color::from(cosmic.accent.base);
+        let wash_alpha = if cosmic.is_high_contrast { 0.32 } else { 0.22 };
+        let border_alpha = if cosmic.is_high_contrast { 0.90 } else { 0.65 };
+        (
+            alpha_blend_over(accent.scale_alpha(wash_alpha), base_bg),
+            if has_border {
+                accent.scale_alpha(border_alpha)
+            } else {
+                base_border
+            },
+        )
+    } else {
+        (base_bg, base_border)
+    };
+
+    cosmic::iced::widget::container::Style {
+        background: Some(Background::Color(background)),
+        border: Border {
+            radius: radius.into(),
+            width: if has_border { 1.0 } else { 0.0 },
+            color: border_color,
+        },
+        snap: true,
+        ..Default::default()
+    }
+}
+
+/// Zero-wobble active backdrop for [`PillContainerStyle::Borderless`] under `OpenOverview`.
+fn borderless_active_bar_style(theme: &cosmic::Theme) -> cosmic::iced::widget::container::Style {
+    let cosmic = theme.cosmic();
+    let accent = Color::from(cosmic.accent.base);
+    let alpha = if cosmic.is_high_contrast { 0.32 } else { 0.22 };
+    cosmic::iced::widget::container::Style {
+        background: Some(Background::Color(accent.scale_alpha(alpha))),
+        border: Border {
+            radius: 6.0.into(),
+            width: 0.0,
+            color: Color::TRANSPARENT,
+        },
+        snap: true,
+        ..Default::default()
+    }
+}
+
 fn pill_button_class(
     container_style: PillContainerStyle,
     pill_bg: Color,
@@ -1538,7 +1723,17 @@ fn pill_button_class(
         let bg = if pressed {
             Some(Color::from(cosmic.text_button.pressed))
         } else if is_active {
-            Some(Color::from(cosmic.accent.base).scale_alpha(0.22))
+            let wash_alpha = match (cosmic.is_high_contrast, hovered) {
+                (true, true) => 0.40,
+                (true, false) => 0.32,
+                (false, true) => 0.28,
+                (false, false) => 0.22,
+            };
+            let wash = Color::from(cosmic.accent.base).scale_alpha(wash_alpha);
+            Some(match base_bg {
+                Some(base) => alpha_blend_over(wash, base),
+                None => wash,
+            })
         } else if hovered {
             Some(Color::from(cosmic.text_button.hover))
         } else {
@@ -1549,7 +1744,8 @@ fn pill_button_class(
 
         if is_active {
             s.border_width = 1.0;
-            s.border_color = Color::from(cosmic.accent.base).scale_alpha(0.65);
+            s.border_color = Color::from(cosmic.accent.base)
+                .scale_alpha(if cosmic.is_high_contrast { 0.90 } else { 0.65 });
         } else if matches!(container_style, PillContainerStyle::Individual) && pill_border.a > 0.01
         {
             s.border_width = 1.0;
@@ -1583,6 +1779,7 @@ mod tests {
             item_index: idx,
             target_tab: TabId::Cpu,
             visible,
+            transiently_hidden: false,
             icon: None,
             label: None,
             segment_count: 0,
@@ -1846,17 +2043,152 @@ mod tests {
             "Open Pulse popover"
         );
         assert_eq!(
+            pill_a11y_description(false, false, ClickBehavior::JumpToTab(TabId::Overview)),
+            "Open Pulse popover"
+        );
+        // Under OpenOverview, every pill acts as a unified close toggle while open.
+        assert_eq!(
             pill_a11y_description(true, true, ClickBehavior::OpenOverview),
-            "Selected; press to close Pulse popover"
+            "Pulse popover open; press to close"
         );
         assert_eq!(
             pill_a11y_description(false, true, ClickBehavior::OpenOverview),
             "Pulse popover open; press to close"
         );
+        // Under JumpToTab, the active pill closes while sibling pills switch tabs.
+        assert_eq!(
+            pill_a11y_description(true, true, ClickBehavior::JumpToTab(TabId::Overview)),
+            "Selected; press to close Pulse popover"
+        );
         assert_eq!(
             pill_a11y_description(false, true, ClickBehavior::JumpToTab(TabId::Overview)),
             "Switch Pulse popover tab"
         );
+    }
+
+    #[test]
+    fn top_bar_active_visual_and_pill_state_cover_jump_to_tab_and_open_overview() {
+        let jump = ClickBehavior::JumpToTab(TabId::Overview);
+
+        // Closed popover highlights nothing in either mode.
+        assert_eq!(
+            resolve_top_bar_active_visual(false, Some(1), jump),
+            TopBarActiveVisual::Closed
+        );
+        assert_eq!(
+            resolve_top_bar_active_visual(false, None, ClickBehavior::OpenOverview),
+            TopBarActiveVisual::Closed
+        );
+        for style in [
+            PillContainerStyle::Unified,
+            PillContainerStyle::Individual,
+            PillContainerStyle::Borderless,
+        ] {
+            assert_eq!(
+                resolve_pill_active_state(0, TopBarActiveVisual::Closed, style),
+                PillActiveState {
+                    visual: false,
+                    a11y_selected: false,
+                }
+            );
+        }
+
+        // JumpToTab highlights strictly the active pill across all container styles.
+        let single = resolve_top_bar_active_visual(true, Some(1), jump);
+        assert_eq!(single, TopBarActiveVisual::SinglePill(Some(1)));
+        for style in [
+            PillContainerStyle::Unified,
+            PillContainerStyle::Individual,
+            PillContainerStyle::Borderless,
+        ] {
+            assert_eq!(
+                resolve_pill_active_state(1, single, style),
+                PillActiveState {
+                    visual: true,
+                    a11y_selected: true,
+                }
+            );
+            assert_eq!(
+                resolve_pill_active_state(0, single, style),
+                PillActiveState {
+                    visual: false,
+                    a11y_selected: false,
+                }
+            );
+        }
+
+        // JumpToTab with no matching pill (e.g. viewing Overview/Settings) highlights no pill.
+        let no_pill = resolve_top_bar_active_visual(true, None, jump);
+        assert_eq!(no_pill, TopBarActiveVisual::SinglePill(None));
+        assert_eq!(
+            resolve_pill_active_state(0, no_pill, PillContainerStyle::Unified),
+            PillActiveState {
+                visual: false,
+                a11y_selected: false,
+            }
+        );
+
+        // OpenOverview uses WholeBar: Unified/Borderless highlight outer surface (per-pill visual
+        // false), Individual lights up all capsules together, and a11y_selected is true for all.
+        let whole = resolve_top_bar_active_visual(true, Some(2), ClickBehavior::OpenOverview);
+        assert_eq!(whole, TopBarActiveVisual::WholeBar);
+        assert_eq!(
+            resolve_pill_active_state(0, whole, PillContainerStyle::Unified),
+            PillActiveState {
+                visual: false,
+                a11y_selected: true,
+            }
+        );
+        assert_eq!(
+            resolve_pill_active_state(0, whole, PillContainerStyle::Borderless),
+            PillActiveState {
+                visual: false,
+                a11y_selected: true,
+            }
+        );
+        assert_eq!(
+            resolve_pill_active_state(0, whole, PillContainerStyle::Individual),
+            PillActiveState {
+                visual: true,
+                a11y_selected: true,
+            }
+        );
+    }
+
+    #[test]
+    fn alpha_blend_over_and_unified_container_style_preserve_zero_wobble_border_width() {
+        let fg = Color::from_rgba(1.0, 0.0, 0.0, 0.5);
+        let transparent_blend = alpha_blend_over(fg, Color::TRANSPARENT);
+        assert!((transparent_blend.r - 1.0).abs() < 1e-5);
+        assert!((transparent_blend.a - 0.5).abs() < 1e-5);
+
+        let opaque_blend = alpha_blend_over(fg, Color::from_rgba(0.0, 0.0, 1.0, 1.0));
+        assert!((opaque_blend.r - 0.5).abs() < 1e-5);
+        assert!((opaque_blend.b - 0.5).abs() < 1e-5);
+        assert!((opaque_blend.a - 1.0).abs() < 1e-5);
+
+        let theme = cosmic::theme::system_dark();
+        let base_bg = Color::from_rgba(0.12, 0.14, 0.16, 0.80);
+        let bordered = Color::from_rgba(0.30, 0.35, 0.40, 0.90);
+
+        let idle_bordered = unified_bar_container_style(&theme, base_bg, bordered, 8.0, false);
+        let active_bordered = unified_bar_container_style(&theme, base_bg, bordered, 8.0, true);
+        assert!((idle_bordered.border.width - 1.0).abs() < f32::EPSILON);
+        assert!((active_bordered.border.width - 1.0).abs() < f32::EPSILON);
+        assert_ne!(idle_bordered.background, active_bordered.background);
+        assert_ne!(idle_bordered.border.color, active_bordered.border.color);
+
+        let idle_unbordered =
+            unified_bar_container_style(&theme, base_bg, Color::TRANSPARENT, 8.0, false);
+        let active_unbordered =
+            unified_bar_container_style(&theme, base_bg, Color::TRANSPARENT, 8.0, true);
+        assert!(idle_unbordered.border.width.abs() < f32::EPSILON);
+        assert!(active_unbordered.border.width.abs() < f32::EPSILON);
+        assert_ne!(idle_unbordered.background, active_unbordered.background);
+
+        let borderless_active = borderless_active_bar_style(&theme);
+        assert!(borderless_active.border.width.abs() < f32::EPSILON);
+        assert!(borderless_active.background.is_some());
     }
 
     #[test]

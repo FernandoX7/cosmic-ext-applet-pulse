@@ -276,7 +276,6 @@ impl PulseApplet {
             return Task::none();
         }
         self.config = Arc::new(updated);
-        self.nav.clamp_active_pill(self.config.top_bar.items.len());
         self.render_generation = self.render_generation.wrapping_add(1);
         self.sync_visual_cache_count(true);
         self.rebuild_panel_frame_sync();
@@ -314,7 +313,6 @@ impl PulseApplet {
         self.settings_ui
             .color_studio
             .sync_from_config(self.appearance.panel, &self.config.theme);
-        self.nav.clamp_active_pill(self.config.top_bar.items.len());
         self.render_generation = self.render_generation.wrapping_add(1);
         self.sync_visual_cache_count(true);
         self.rebuild_panel_frame_sync();

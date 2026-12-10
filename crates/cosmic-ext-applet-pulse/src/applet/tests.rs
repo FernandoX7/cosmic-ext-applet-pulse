@@ -64,28 +64,29 @@ fn panel_custom_background_updates_backdrop_and_darkness_flag() {
 }
 
 #[test]
-fn popover_nav_open_overview_opens_overview_and_reclick_closes() {
+fn popover_nav_open_overview_uses_unified_toggle_without_single_pill_highlight() {
     let mut nav = PopoverNavState::default();
     let popup_id = window::Id::unique();
 
-    // Clicking GPU pill under OpenOverview opens Overview anchored to pill 2.
+    // Clicking GPU pill under OpenOverview opens Overview with no single-pill highlight.
     assert_eq!(
         nav.on_pill_clicked(2, TabId::Gpu, ClickBehavior::OpenOverview),
         NavAction::Open {
             tab: TabId::Overview,
-            active_pill: Some(2),
+            active_pill: None,
         }
     );
-    nav.on_opened(popup_id, TabId::Overview, Some(2));
+    nav.on_opened(popup_id, TabId::Overview, None);
     assert!(nav.is_open());
+    assert_eq!(nav.active_pill, None);
 
-    // Switching tabs inside popover keeps active_pill under OpenOverview.
+    // Switching tabs inside popover keeps active_pill cleared under OpenOverview.
     assert_eq!(
         nav.on_select_tab(TabId::Memory, ClickBehavior::OpenOverview),
         NavAction::Resync
     );
     assert_eq!(nav.active_tab, TabId::Memory);
-    assert_eq!(nav.active_pill, Some(2));
+    assert_eq!(nav.active_pill, None);
 
     // Selecting the already-active tab is a no-op.
     assert_eq!(
@@ -93,7 +94,7 @@ fn popover_nav_open_overview_opens_overview_and_reclick_closes() {
         NavAction::None
     );
 
-    // Clicking any pill while open under OpenOverview closes the popover.
+    // Clicking any pill while open under OpenOverview closes the popover cleanly.
     assert_eq!(
         nav.on_pill_clicked(0, TabId::Cpu, ClickBehavior::OpenOverview),
         NavAction::Close(popup_id)
@@ -103,10 +104,11 @@ fn popover_nav_open_overview_opens_overview_and_reclick_closes() {
 }
 
 #[test]
-fn popover_nav_jump_to_tab_switches_pills_clears_stale_pill_and_reclick_closes() {
+fn popover_nav_jump_to_tab_switches_pills_handles_shared_tab_and_reclick_closes() {
     let mut nav = PopoverNavState::default();
     let popup_id = window::Id::unique();
-    let jump = ClickBehavior::JumpToTab(TabId::Overview);
+    let jump = ClickBehavior::default();
+    assert_eq!(jump, ClickBehavior::JumpToTab(TabId::Overview));
 
     // First click on CPU pill (0) opens directly on CPU tab.
     assert_eq!(
@@ -118,30 +120,43 @@ fn popover_nav_jump_to_tab_switches_pills_clears_stale_pill_and_reclick_closes()
     );
     nav.on_opened(popup_id, TabId::Cpu, Some(0));
 
-    // Clicking Memory pill (4) while open switches tab & active_pill without closing.
+    // Clicking GPU pill (2) while open switches tab & active_pill in-place without closing.
+    assert_eq!(nav.on_pill_clicked(2, TabId::Gpu, jump), NavAction::Resync);
+    assert_eq!(nav.active_tab, TabId::Gpu);
+    assert_eq!(nav.active_pill, Some(2));
+
+    // Clicking Temps pill (3) switches to Sensors; clicking sibling Fans pill (4) targeting the
+    // same Sensors tab stays open and shifts active_pill without a redundant Resync.
     assert_eq!(
-        nav.on_pill_clicked(4, TabId::Memory, jump),
+        nav.on_pill_clicked(3, TabId::Sensors, jump),
         NavAction::Resync
     );
-    assert_eq!(nav.active_tab, TabId::Memory);
+    assert_eq!(nav.active_tab, TabId::Sensors);
+    assert_eq!(nav.active_pill, Some(3));
+    assert_eq!(
+        nav.on_pill_clicked(4, TabId::Sensors, jump),
+        NavAction::None
+    );
+    assert!(nav.is_open());
+    assert_eq!(nav.active_tab, TabId::Sensors);
     assert_eq!(nav.active_pill, Some(4));
 
     // Selecting Settings tab inside popover clears stale active_pill so clicking
-    // Memory pill again jumps back to Memory rather than closing.
+    // Memory pill jumps straight to Memory rather than closing.
     assert_eq!(nav.on_select_tab(TabId::Settings, jump), NavAction::Resync);
     assert_eq!(nav.active_tab, TabId::Settings);
     assert_eq!(nav.active_pill, None);
 
     assert_eq!(
-        nav.on_pill_clicked(4, TabId::Memory, jump),
+        nav.on_pill_clicked(5, TabId::Memory, jump),
         NavAction::Resync
     );
     assert_eq!(nav.active_tab, TabId::Memory);
-    assert_eq!(nav.active_pill, Some(4));
+    assert_eq!(nav.active_pill, Some(5));
 
-    // Re-clicking the active Memory pill (4) now closes the popover.
+    // Re-clicking the active Memory pill (5) now closes the popover.
     assert_eq!(
-        nav.on_pill_clicked(4, TabId::Memory, jump),
+        nav.on_pill_clicked(5, TabId::Memory, jump),
         NavAction::Close(popup_id)
     );
     assert!(!nav.is_open());
@@ -149,7 +164,63 @@ fn popover_nav_jump_to_tab_switches_pills_clears_stale_pill_and_reclick_closes()
 }
 
 #[test]
-fn popover_nav_handles_fallback_config_shrink_and_unrelated_close_events() {
+fn popover_nav_sync_active_pill_tracks_tabs_shared_pills_reorders_shedding_and_modes() {
+    let mut nav = PopoverNavState::default();
+    let popup_id = window::Id::unique();
+    let jump = ClickBehavior::JumpToTab(TabId::Overview);
+    let visible = [
+        (0, TabId::Cpu),
+        (2, TabId::Gpu),
+        (4, TabId::Sensors),
+        (5, TabId::Sensors),
+        (6, TabId::Memory),
+    ];
+
+    // Closed popover never highlights a pill.
+    nav.sync_active_pill_for_visible(jump, visible);
+    assert_eq!(nav.active_pill, None);
+
+    // Open on CPU (0), then switch to GPU inside popover -> highlight syncs to GPU (2).
+    nav.on_opened(popup_id, TabId::Cpu, Some(0));
+    assert_eq!(nav.on_select_tab(TabId::Gpu, jump), NavAction::Resync);
+    nav.sync_active_pill_for_visible(jump, visible);
+    assert_eq!(nav.active_pill, Some(2));
+
+    // Selecting Overview or a tab without a visible pill clears active_pill cleanly.
+    assert_eq!(nav.on_select_tab(TabId::Overview, jump), NavAction::Resync);
+    nav.sync_active_pill_for_visible(jump, visible);
+    assert_eq!(nav.active_pill, None);
+
+    assert_eq!(nav.on_select_tab(TabId::Power, jump), NavAction::Resync);
+    nav.sync_active_pill_for_visible(jump, visible);
+    assert_eq!(nav.active_pill, None);
+
+    // Shared-tab pills: clicking Fans (5) keeps (5) highlighted across syncs instead of snapping
+    // back to Temps (4), while reordering Sensors to index 1 follows it cleanly.
+    assert_eq!(
+        nav.on_pill_clicked(5, TabId::Sensors, jump),
+        NavAction::Resync
+    );
+    nav.sync_active_pill_for_visible(jump, visible);
+    assert_eq!(nav.active_pill, Some(5));
+
+    let reordered = [(0, TabId::Cpu), (1, TabId::Sensors), (2, TabId::Gpu)];
+    nav.sync_active_pill_for_visible(jump, reordered);
+    assert_eq!(nav.active_pill, Some(1));
+
+    // Space-shedding the active Sensors pill clears active_pill cleanly.
+    let shed = [(0, TabId::Cpu), (2, TabId::Gpu)];
+    nav.sync_active_pill_for_visible(jump, shed);
+    assert_eq!(nav.active_pill, None);
+
+    // Switching live to OpenOverview clears active_pill even when a matching pill is visible.
+    nav.on_opened(popup_id, TabId::Gpu, Some(2));
+    nav.sync_active_pill_for_visible(ClickBehavior::OpenOverview, visible);
+    assert_eq!(nav.active_pill, None);
+}
+
+#[test]
+fn popover_nav_handles_fallback_and_unrelated_close_events() {
     let mut nav = PopoverNavState::default();
     let popup_id = window::Id::unique();
     let stale_id = window::Id::unique();
@@ -164,12 +235,6 @@ fn popover_nav_handles_fallback_config_shrink_and_unrelated_close_events() {
         }
     );
     nav.on_opened(popup_id, TabId::Sensors, Some(6));
-
-    // Config shrink clearing out-of-bounds active_pill while preserving in-bounds index.
-    nav.clamp_active_pill(7);
-    assert_eq!(nav.active_pill, Some(6));
-    nav.clamp_active_pill(4);
-    assert_eq!(nav.active_pill, None);
 
     // Unrelated PopupClosed event must NOT tear down the live popup.
     assert!(!nav.on_popup_closed(stale_id));
@@ -1114,4 +1179,95 @@ fn bridge_frame_selectively_invalidates_active_tab_and_guards_overview_caches() 
         after_return.any(),
         "switching back to TabId::Overview must reset overview_caches for a fresh render"
     );
+}
+
+#[test]
+fn applet_pill_clicks_sync_tabs_and_respect_live_click_behavior_changes() {
+    let mut applet = test_applet();
+    assert_eq!(
+        applet.config.click_behavior,
+        ClickBehavior::JumpToTab(TabId::Overview)
+    );
+
+    let find_pill = |applet: &PulseApplet, target: TabId| -> usize {
+        applet
+            .panel_frame
+            .entries
+            .iter()
+            .find_map(|entry| match entry {
+                crate::model::PanelEntry::Pill(pill)
+                    if pill.visible && pill.target_tab == target =>
+                {
+                    Some(pill.item_index)
+                }
+                _ => None,
+            })
+            .expect("expected visible pill for target tab")
+    };
+
+    let cpu_idx = find_pill(&applet, TabId::Cpu);
+    let gpu_idx = find_pill(&applet, TabId::Gpu);
+    let mem_idx = find_pill(&applet, TabId::Memory);
+
+    // Simulate popover opened via clicking the CPU pill.
+    let popup_id = window::Id::unique();
+    applet.nav.on_opened(popup_id, TabId::Cpu, Some(cpu_idx));
+    applet.sync_active_pill();
+    assert_eq!(applet.nav.active_tab, TabId::Cpu);
+    assert_eq!(applet.nav.active_pill, Some(cpu_idx));
+
+    // Clicking GPU pill while open switches in-place to GPU and highlights GPU pill.
+    let _ = applet.update(Message::PillClicked {
+        pill_index: gpu_idx,
+        target_tab: TabId::Gpu,
+    });
+    assert!(applet.nav.is_open());
+    assert_eq!(applet.nav.active_tab, TabId::Gpu);
+    assert_eq!(applet.nav.active_pill, Some(gpu_idx));
+
+    // Selecting Memory tab inside popover syncs top-bar active highlight to the Memory pill.
+    let _ = applet.update(Message::SelectTab(TabId::Memory));
+    assert!(applet.nav.is_open());
+    assert_eq!(applet.nav.active_tab, TabId::Memory);
+    assert_eq!(applet.nav.active_pill, Some(mem_idx));
+
+    // Selecting Overview clears active_pill; clicking CPU pill from Overview jumps to CPU.
+    let _ = applet.update(Message::SelectTab(TabId::Overview));
+    assert_eq!(applet.nav.active_tab, TabId::Overview);
+    assert_eq!(applet.nav.active_pill, None);
+
+    let _ = applet.update(Message::PillClicked {
+        pill_index: cpu_idx,
+        target_tab: TabId::Cpu,
+    });
+    assert!(applet.nav.is_open());
+    assert_eq!(applet.nav.active_tab, TabId::Cpu);
+    assert_eq!(applet.nav.active_pill, Some(cpu_idx));
+
+    // Opening Settings clears active_pill; clicking GPU pill jumps straight back to GPU.
+    let _ = applet.update(Message::OpenSettings);
+    assert_eq!(applet.nav.active_tab, TabId::Settings);
+    assert_eq!(applet.nav.active_pill, None);
+
+    let _ = applet.update(Message::PillClicked {
+        pill_index: gpu_idx,
+        target_tab: TabId::Gpu,
+    });
+    assert_eq!(applet.nav.active_tab, TabId::Gpu);
+    assert_eq!(applet.nav.active_pill, Some(gpu_idx));
+
+    // Switching live to OpenOverview clears single-pill highlight immediately, and clicking
+    // any pill closes the popover cleanly.
+    let _ = applet.update(Message::Settings(SettingsMessage::SetClickBehavior(
+        ClickBehavior::OpenOverview,
+    )));
+    assert!(applet.nav.is_open());
+    assert_eq!(applet.nav.active_pill, None);
+
+    let _ = applet.update(Message::PillClicked {
+        pill_index: cpu_idx,
+        target_tab: TabId::Cpu,
+    });
+    assert!(!applet.nav.is_open());
+    assert_eq!(applet.nav.active_pill, None);
 }

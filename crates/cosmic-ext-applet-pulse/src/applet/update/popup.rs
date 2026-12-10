@@ -19,7 +19,7 @@ use pulse_telemetry::CoretempMode;
 use crate::bridge::PollerSchedule;
 use crate::popup::popup_positioner_limits;
 use crate::top_bar::{
-    compute_panel_budget_px, compute_top_bar_fit, visible_horizontal_bar_width_px,
+    compute_panel_budget_px, compute_top_bar_fit_for_frame, visible_horizontal_bar_width_px,
     visible_vertical_bar_height_px,
 };
 use crate::views::settings::SettingsTab;
@@ -81,9 +81,10 @@ impl SystemMonitorCommandSpec {
 
 impl PulseApplet {
     pub(in crate::applet) fn current_panel_fit(&self) -> TopBarFitPlan {
-        compute_top_bar_fit(
+        compute_top_bar_fit_for_frame(
             &self.core,
             &self.config,
+            Some(&self.panel_frame),
             self.nav.is_open(),
             self.popup_safe_budget_px,
         )
@@ -95,9 +96,18 @@ impl PulseApplet {
         popover_open: bool,
         active_tab: Option<TabId>,
     ) -> PollPlan {
-        let mut poll_plan = self
-            .config
-            .required_poll_plan_for_fit(fit, popover_open, active_tab);
+        let transient_hidden = self.panel_frame.transient_hidden_indices(&self.config);
+        let caps = self
+            .popup_snapshot
+            .as_deref()
+            .map(pulse_config::DeviceCapabilities::from_snapshot);
+        let mut poll_plan = self.config.required_poll_plan_for_fit_with_context(
+            fit,
+            &transient_hidden,
+            caps.as_ref(),
+            popover_open,
+            active_tab,
+        );
         if popover_open && active_tab == Some(TabId::Settings) {
             match self.settings_ui.active_tab {
                 SettingsTab::Sensors => {
@@ -141,6 +151,7 @@ impl PulseApplet {
         let fit_changed = self.settings_ui.panel_fit.as_ref() != Some(&fit);
         self.last_synced_bounds = self.core.applet.suggested_bounds;
         self.settings_ui.panel_fit = Some(fit.clone());
+        self.sync_active_pill_for_fit(&fit);
         (fit, bounds_changed || fit_changed)
     }
 
@@ -454,12 +465,38 @@ pub(in crate::applet) fn build_system_monitor_command(
 
 /// Spawns the configured system monitor (or `flatpak-spawn --host ...`) on the existing
 /// Tokio runtime and reaps the child cleanly with zero zombies and zero extra OS threads.
+///
+/// When the default `"cosmic-monitor"` binary is unavailable on minimal/non-Pop!_OS COSMIC
+/// installations, falls back read-only across common Linux desktop system monitors.
 pub(super) fn spawn_system_monitor_task(command_line: &str, token: Option<&str>) -> Task<Message> {
-    let spec = build_system_monitor_command(command_line, crate::sandbox::is_flatpak(), token);
+    let is_flatpak = crate::sandbox::is_flatpak();
+    let trimmed = command_line.trim();
+    let is_default = trimmed.is_empty() || trimmed == SYSTEM_MONITOR_EXEC;
+    let primary = build_system_monitor_command(command_line, is_flatpak, token);
+    let fallbacks: Vec<SystemMonitorCommandSpec> = if is_default && !is_flatpak {
+        ["gnome-system-monitor", "missioncenter", "resources"]
+            .into_iter()
+            .map(|bin| build_system_monitor_command(bin, false, token))
+            .collect()
+    } else {
+        Vec::new()
+    };
+
     cosmic::iced::Task::future(async move {
-        let mut cmd = spec.into_std_command();
-        if let Ok(child) = cmd.spawn() {
-            reap_child_async(child).await;
+        let mut cmd = primary.into_std_command();
+        match cmd.spawn() {
+            Ok(child) => {
+                reap_child_async(child).await;
+            }
+            Err(_) => {
+                for spec in fallbacks {
+                    let mut fb_cmd = spec.into_std_command();
+                    if let Ok(child) = fb_cmd.spawn() {
+                        reap_child_async(child).await;
+                        break;
+                    }
+                }
+            }
         }
     })
     .discard()
