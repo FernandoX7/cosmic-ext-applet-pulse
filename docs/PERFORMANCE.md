@@ -38,7 +38,7 @@ Built with workspace `[profile.release]`: `opt-level = 3`, `lto = "fat"`, `codeg
 | **Native `.deb` (`cargo-deb`)** | — | **`6,370,004` B (`6.07 MiB`)**, `Depends: libc6, libxkbcommon0` | Verified (`dpkg-deb -I/-c`) |
 | **Dynamic shared libraries (`ldd`)** | `libxkbcommon.so.0`, `libgcc_s.so.1`, `libm.so.6`, `libc.so.6` | **`libxkbcommon.so.0`, `libgcc_s.so.1`, `libm.so.6`, `libc.so.6`** (**zero** `libvulkan`, **zero** `libEGL`/`libGL`, **zero** hard-linked `libnvidia-ml`) | Zero new deps |
 
-> **Binary footprint note:** Despite adding the full panel Space Budget engine (`pulse-config::budget`), Top-Bar Space Budget Studio UI (`Hidden — no space` badges, live budget meter, preset width cards), quantized selective `TabChartCaches` invalidation, instant `PackageOnly` per-core FD release (`86c0533`), and 8 new Fluent keys, shared style primitives (`widgets/primitives.rs`), unified `ChartProgram` dispatch, and `.sort_unstable_by` held net release growth to **`+36.9 KiB` (`+0.18%`)**. Full live idle/`strace`/20×/open-popover measurements below were recorded on `5e87307`, and the instant `114 → 83` post-close FD drop was spot-checked across 5 live cycles directly on `86c0533`. For the subsequent 11-locale Wave-1 internationalization footprint (`22,297,312` B / `21.26 MiB` binary, `6,488,088` B / `6.19 MiB` `.deb`) and live `de_DE.UTF-8` closed-idle audit, see [Section 9](#9-11-locale-internationalization-footprint--live-non-english-idle-audit).
+> **Binary footprint note:** Despite adding the full panel Space Budget engine (`pulse-config::budget`), Top-Bar Space Budget Studio UI (`Hidden — no space` badges, live budget meter, preset width cards), quantized selective `TabChartCaches` invalidation, instant `PackageOnly` per-core FD release (`86c0533`), and 8 new Fluent keys, shared style primitives (`widgets/primitives.rs`), unified `ChartProgram` dispatch, and `.sort_unstable_by` held net release growth to **`+36.9 KiB` (`+0.18%`)**. Full live idle/`strace`/20×/open-popover measurements below were recorded on `5e87307`, and the instant `114 → 83` post-close FD drop was spot-checked across 5 live cycles directly on `86c0533`. For the subsequent 11-locale Wave-1 internationalization footprint (`22,297,312` B / `21.26 MiB` binary, `6,489,756` B / `6.19 MiB` `.deb`) and live `de_DE.UTF-8` closed-idle audit, see [Section 9](#9-11-locale-internationalization-footprint--live-non-english-idle-audit).
 
 ---
 
@@ -268,15 +268,15 @@ Measured live on `PID 3886162` (`440 px` logical width = `880 px` physical @ 200
 
 Following the 1-locale baseline (`86c0533`), Pulse added 10 complete Wave-1 LTR Fluent catalogs (`de`, `es`, `fr`, `pt-BR`, `ru`, `zh-Hans`, `pl`, `it`, `ja`, `ko`; `14,036` total embedded keys across 11 locales), localized `.desktop` metadata, and live 440 px visual-audit refinements (`cf39170`, `176def4`) with **zero `Cargo.lock` dependency changes** (`git diff e4b8498 -- Cargo.lock` empty; Flatpak `cargo-sources.json` unchanged).
 
-### 11-Locale Release Binary & `.deb` Delta (`176def4`)
+### 11-Locale Release Binary & `.deb` Delta
 
-| Metric | 1-Locale Baseline (`86c0533`) | 11-Locale Release (`176def4`) | Delta |
+| Metric | 1-Locale Baseline (`86c0533`) | 11-Locale Release | Delta |
 | :--- | :---: | :---: | :---: |
 | **Stripped Binary (`target/release/cosmic-ext-applet-pulse`)** | `21,491,552` B (`20.50 MiB`) | **`22,297,312` B (`21.26 MiB`)** | **`+805,760` B (`+786.88 KiB`, `+3.75%`)** |
 | **ELF `text` (`size`, incl. `.rodata`)** | `20,931,097` B | **`21,735,449` B** | `+804,352` B (`+3.84%`) |
 | **ELF `readelf -S` `.text` / `.rodata`** | — | **`.text = 15,948,121` B (`0xf35959`) / `.rodata = 3,843,532` B (`0x3aa5cc`)** | Embedded FTL catalogs live in `.rodata` |
 | **ELF `data` / `bss` (`size`)** | `556,472` B / `11,476` B | **`557,800` B / `8,596` B** | `+1,328` B / `-2,880` B |
-| **Native `.deb` (`cosmic-ext-applet-pulse_0.1.0-1_amd64.deb`)** | `6,370,004` B (`6.07 MiB`) | **`6,488,088` B (`6.19 MiB`)** | **`+118,084` B (`+115.32 KiB`, `+1.85%`)** |
+| **Native `.deb` (`cosmic-ext-applet-pulse_0.1.0-1_amd64.deb`)** | `6,370,004` B (`6.07 MiB`) | **`6,489,756` B (`6.19 MiB`)** | **`+119,752` B (`+116.95 KiB`, `+1.88%`)** |
 | **Dynamic shared libraries (`ldd`)** | `libxkbcommon.so.0`, `libgcc_s.so.1`, `libm.so.6`, `libc.so.6` | **Identical** (`0` new deps) | Zero new deps |
 
 ### Live Non-English Closed-Idle Spot-Check (`de_DE.UTF-8`, Cold Start, 25 s Strictly Closed)
