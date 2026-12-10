@@ -1,5 +1,19 @@
 # Publishing Pulse (`cosmic-ext-applet-pulse`)
 
+<p align="center">
+  <strong>English</strong> |
+  <a href="i18n/de/PUBLISHING.md">Deutsch</a> |
+  <a href="i18n/es/PUBLISHING.md">Español</a> |
+  <a href="i18n/fr/PUBLISHING.md">Français</a> |
+  <a href="i18n/it/PUBLISHING.md">Italiano</a> |
+  <a href="i18n/ja/PUBLISHING.md">日本語</a> |
+  <a href="i18n/ko/PUBLISHING.md">한국어</a> |
+  <a href="i18n/pl/PUBLISHING.md">Polski</a> |
+  <a href="i18n/pt-BR/PUBLISHING.md">Português (Brasil)</a> |
+  <a href="i18n/ru/PUBLISHING.md">Русский</a> |
+  <a href="i18n/zh-Hans/PUBLISHING.md">简体中文</a>
+</p>
+
 This guide is the canonical launch checklist for publishing **Pulse** (`v0.1.0` and future releases) while preserving its permanent identity across GitHub, COSMIC Store / `pop-os/cosmic-flatpak`, and COSMIC Orbit.
 
 ## Canonical Identity (Do Not Change)
@@ -27,19 +41,29 @@ just verify-agents
 just lint
 just test
 just check-metainfo
-desktop-file-validate data/io.github.fernandox7.CosmicExtAppletPulse.desktop
+just check-flatpak-sources
 ! grep -qi "X-HostWaylandDisplay" data/io.github.fernandox7.CosmicExtAppletPulse.desktop
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 just deb
 dpkg-deb -c target/debian/cosmic-ext-applet-pulse_*.deb
 ```
 
-Ensure `packaging/flatpak/cargo-sources.json` was regenerated from the final release `Cargo.lock`:
+Ensure `packaging/flatpak/cargo-sources.json` is regenerated and 100% synchronized with the final release `Cargo.lock`:
 
 ```bash
 just flatpak-sources
+just check-flatpak-sources
 ```
 
-Confirm `CHANGELOG.md` and `data/io.github.fernandox7.CosmicExtAppletPulse.metainfo.xml` have matching version (`0.1.0`) and release date.
+Optionally verify the offline distro vendored build and run `flatpak-builder-lint` on the manifest and AppStream metadata:
+
+```bash
+just vendor && just build-vendored
+flatpak run --command=flatpak-builder-lint org.flatpak.Builder manifest packaging/flatpak/io.github.fernandox7.CosmicExtAppletPulse.json
+flatpak run --command=flatpak-builder-lint org.flatpak.Builder appstream data/io.github.fernandox7.CosmicExtAppletPulse.metainfo.xml
+```
+
+Confirm `CHANGELOG.md` and `data/io.github.fernandox7.CosmicExtAppletPulse.metainfo.xml` have matching version (`0.1.0`) and release date (`2026-12-10`).
 
 ---
 
@@ -123,9 +147,31 @@ COSMIC Store distributes community COSMIC applets via the `pop-os/cosmic-flatpak
       app/io.github.fernandox7.CosmicExtAppletPulse/
    ```
 
-3. Verify the git source entry in `app/io.github.fernandox7.CosmicExtAppletPulse/io.github.fernandox7.CosmicExtAppletPulse.json` references `"tag": "v0.1.0"` (and optionally add `"commit"` with the Step 1 SHA if reviewers request commit pinning), and double-check the least-privilege `finish-args` (`--device=dri` only, `--filesystem=xdg-config/cosmic:ro` + Pulse `:create`, zero `--filesystem=/sys/*`, zero `org.freedesktop.Notifications`, zero unused `org.freedesktop.UPower`).
+3. Pin the exact release commit SHA from Step 1 in `app/io.github.fernandox7.CosmicExtAppletPulse/io.github.fernandox7.CosmicExtAppletPulse.json` alongside `"tag": "v0.1.0"` so the manifest source is immutable and reproducible:
 
-4. Commit with DCO sign-off (`-s`) and push your fork branch:
+   ```json
+   {
+     "type": "git",
+     "url": "https://github.com/FernandoX7/cosmic-ext-applet-pulse.git",
+     "tag": "v0.1.0",
+     "commit": "<40-char-sha-from-step-1>"
+   }
+   ```
+
+   Double-check the manifest hardening invariants verified by `just check-flatpak-sources`:
+   - Official `$schema` (`flatpak-manifest.schema.json`), `CARGO_NET_OFFLINE: "true"`, `cargo --offline fetch --manifest-path Cargo.toml --locked --verbose`, and `cargo --offline build --release --locked -p cosmic-ext-applet-pulse --verbose`.
+   - License files installed into `/app/share/licenses/io.github.fernandox7.CosmicExtAppletPulse/` (`LICENSE-GPL-3.0`, `LICENSE-MPL-2.0`, `NOTICE`).
+   - Least-privilege `finish-args` (`--device=dri` only, `--filesystem=xdg-config/cosmic:ro` + Pulse `:create`, `--share=network` strictly for `/proc/net/dev` host NIC visibility, zero `--filesystem=/sys/*` or `--filesystem=host`, zero `--socket=x11`, zero `org.freedesktop.Notifications`, zero unused `org.freedesktop.UPower`).
+
+4. Run `flatpak-builder-lint` locally against the manifest, AppStream metainfo, and (after a local `flatpak-builder` test build) the build directory or exported OSTree repo:
+
+   ```bash
+   flatpak run --command=flatpak-builder-lint org.flatpak.Builder manifest app/io.github.fernandox7.CosmicExtAppletPulse/io.github.fernandox7.CosmicExtAppletPulse.json
+   flatpak run --command=flatpak-builder-lint org.flatpak.Builder appstream /path/to/cosmic-ext-applet-pulse/data/io.github.fernandox7.CosmicExtAppletPulse.metainfo.xml
+   flatpak run --command=flatpak-builder-lint org.flatpak.Builder builddir build-dir
+   ```
+
+5. Commit with DCO sign-off (`-s`) and push your fork branch:
 
    ```bash
    git add app/io.github.fernandox7.CosmicExtAppletPulse/
@@ -133,7 +179,7 @@ COSMIC Store distributes community COSMIC applets via the `pop-os/cosmic-flatpak
    git push -u origin add-pulse-applet
    ```
 
-5. Open a Pull Request against `pop-os/cosmic-flatpak`'s **`master`** branch, fill in every checkbox in `.github/PULL_REQUEST_TEMPLATE.md` in your own words, and monitor CI build checks (`flatpak-builder` on `x86_64` and `aarch64`).
+6. Open a Pull Request against `pop-os/cosmic-flatpak`'s **`master`** branch, fill in every checkbox in `.github/PULL_REQUEST_TEMPLATE.md` in your own words, and monitor CI build checks (`flatpak-builder` on `x86_64` and `aarch64`).
 
 ---
 
